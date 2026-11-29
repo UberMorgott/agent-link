@@ -38,6 +38,10 @@ const (
 	// TempChatIdle is how long a temporary chat stays after its last activity
 	// once none of its sessions is live and nothing in it is pending.
 	TempChatIdle = 24 * time.Hour
+	// StaleUnreadTTL is how long an unread reply (or a seat's failed pending
+	// messages on a removed folder) keeps a retired, expired temporary,
+	// finished, or folder_missing local binding before GC collects it.
+	StaleUnreadTTL = 7 * 24 * time.Hour
 	// EmptyChatGrace is how long a temporary chat with no seat and no message
 	// stays after its last use, even while its owner lives: nothing in it
 	// is worth keeping.
@@ -235,7 +239,9 @@ func (a *App) discussContextLocked(ctx context.Context, req discussRequest, dir 
 		}
 	}
 	if err := settings.CanAddBinding(a.s.Bindings, true); err != nil {
-		return pid, created, err
+		if !a.retireIdleLocalChatLocked(time.Now()) {
+			return pid, created, err
+		}
 	}
 	// A temporary chat of no owner says so, for an older build that takes
 	// its first session for one (settings.LocalChat.OwnerOf).
@@ -299,28 +305,61 @@ func (a *App) addLocalLocked(ctx context.Context, dir string, lc *settings.Local
 		Dir: dir, Scope: settings.ProjectScopeLocal, Chat: lc}, name)
 }
 
-// retireIdleLocalProjectLocked makes room for a new local project at the
-// MaxProjects cap: the least recently used idle local project (one a discuss
-// made: no chat of it, no seat, nothing unread, running or waiting) leaves,
-// its data to .left as the GC's. A network project never does. It reports
-// whether one left.
+// hasSeatPending reports whether any seat of c still holds pending messages.
+func hasSeatPending(c *appContext) bool {
+	return c != nil && slices.ContainsFunc(c.n.Seats(), func(s node.SeatView) bool { return len(s.Pending) > 0 })
+}
+
+// chatHasLiveSession reports whether local chat lc still has a live owner or
+// session in live. A retired chat never does.
+func chatHasLiveSession(lc *settings.LocalChat, live map[string]map[string]bool) bool {
+	if lc == nil || !lc.Retired.IsZero() {
+		return false
+	}
+	if o := chatOwner(lc); o != nil && o.Agent != "" {
+		return live[o.Session][o.Agent]
+	}
+	return slices.ContainsFunc(lc.Sessions, func(s string) bool { _, ok := live[s]; return ok })
+}
+
+// retireIdleLocalProjectLocked makes room for a new project at the MaxProjects
+// cap: folder_missing local projects leave first, then the least recently used
+// idle local project (no chat of it, no seat, nothing unread, running or
+// waiting), its data to .left as the GC's. A network project never does. It
+// reports whether one left.
 func (a *App) retireIdleLocalProjectLocked() bool {
 	type cand struct {
 		pid  string
+		tier int
 		last time.Time
 	}
 	var cs []cand
 	for _, b := range a.s.Bindings {
 		c := a.projects[b.ID]
 		if b.Chat != nil || b.ScopeOf() != settings.ProjectScopeLocal || c == nil || a.retiring[b.ID] || a.discussWaiters[b.ID] > 0 ||
-			len(c.n.Seats()) > 0 || slices.ContainsFunc(a.s.Bindings, func(o settings.ProjectBinding) bool { return o.Chat != nil && o.Chat.Project == b.ID }) {
+			slices.ContainsFunc(a.s.Bindings, func(o settings.ProjectBinding) bool { return o.Chat != nil && o.Chat.Project == b.ID }) {
 			continue
 		}
-		if st := localChatState(c, nil); !st.waiting && !st.running && !st.unread {
-			cs = append(cs, cand{b.ID, st.last})
+		gone := folderGone(b.Dir)
+		if !gone && len(c.n.Seats()) > 0 {
+			continue
+		}
+		st := localChatState(c, nil)
+		if st.waiting || st.running {
+			continue
+		}
+		switch {
+		case gone && !st.unread && !hasSeatPending(c):
+			cs = append(cs, cand{b.ID, 0, st.last})
+		case gone:
+			cs = append(cs, cand{b.ID, 1, st.last})
+		case !st.unread:
+			cs = append(cs, cand{b.ID, 2, st.last})
 		}
 	}
-	slices.SortFunc(cs, func(x, y cand) int { return x.last.Compare(y.last) })
+	slices.SortFunc(cs, func(x, y cand) int {
+		return cmp.Or(cmp.Compare(x.tier, y.tier), x.last.Compare(y.last))
+	})
 	for _, c := range cs {
 		if err := a.leaveProjectLocked(c.pid); err != nil {
 			a.log.Warn("retire idle local project", "project", c.pid, "err", err)
@@ -329,6 +368,77 @@ func (a *App) retireIdleLocalProjectLocked() bool {
 		a.forgetOwnerLocked(c.pid)
 		delete(a.chatLive, c.pid)
 		a.log.Info("idle local project retired to make room", "project", c.pid)
+		go a.events.publish("projects", projectTopic(c.pid), "status")
+		return true
+	}
+	return false
+}
+
+// retireIdleLocalChatLocked makes room for a new local chat at the
+// MaxLocalChats cap: dead chats (retired, folder_missing, or expired temporary)
+// leave first (clean ones before those with unread/pending), then the least
+// recently used idle local chat (temporary before named shared topics). Live,
+// busy, UntilDone, and healthy chats with a live session or unread/pending work
+// never leave. It reports whether one left.
+func (a *App) retireIdleLocalChatLocked(now time.Time) bool {
+	type cand struct {
+		pid  string
+		tier int
+		last time.Time
+	}
+	var live map[string]map[string]bool
+	var cs []cand
+	for _, b := range a.s.Bindings {
+		lc := b.Chat
+		if lc == nil || b.ScopeOf() != settings.ProjectScopeLocal || lc.UntilDone || a.retiring[b.ID] || a.discussWaiters[b.ID] > 0 {
+			continue
+		}
+		c := a.projects[b.ID]
+		if c == nil {
+			continue
+		}
+		st := localChatState(c, lc)
+		if st.waiting || st.running {
+			continue
+		}
+		retired := !lc.Retired.IsZero()
+		gone := folderGone(b.WorkDir())
+		sessionLive := false
+		if !retired {
+			if live == nil {
+				live = a.liveAgentsLocked()
+			}
+			sessionLive = chatHasLiveSession(lc, live)
+		}
+		expired := lc.Temporary && !sessionLive && !st.last.IsZero() && now.Sub(st.last) >= TempChatIdle
+		dead := retired || gone || expired
+		pending := hasSeatPending(c)
+		var tier int
+		switch {
+		case dead && !st.unread && !pending:
+			tier = 0
+		case dead:
+			tier = 1
+		case sessionLive || st.unread || pending:
+			continue
+		case lc.Temporary:
+			tier = 2
+		default:
+			tier = 3
+		}
+		cs = append(cs, cand{b.ID, tier, st.last})
+	}
+	slices.SortFunc(cs, func(x, y cand) int {
+		return cmp.Or(cmp.Compare(x.tier, y.tier), x.last.Compare(y.last))
+	})
+	for _, c := range cs {
+		if err := a.leaveProjectLocked(c.pid); err != nil {
+			a.log.Warn("retire idle local chat", "project", c.pid, "err", err)
+			continue
+		}
+		a.forgetOwnerLocked(c.pid)
+		delete(a.chatLive, c.pid)
+		a.log.Info("idle local chat retired to make room", "project", c.pid, "tier", c.tier)
 		go a.events.publish("projects", projectTopic(c.pid), "status")
 		return true
 	}
@@ -442,8 +552,8 @@ func (a *App) gcLoop(ctx context.Context) {
 //     stays. Until then the project list shows it as folder_missing.
 //
 // Its data goes to .left, as a leave's. An unread reply whose session ended
-// (ChatInfo.NeedsHuman) keeps the chat until a person reads it or reassigns
-// it: it is never dropped unseen.
+// (ChatInfo.NeedsHuman) keeps a dead binding for up to StaleUnreadTTL so a
+// person can read or reassign it without permanently pinning the cap.
 func (a *App) gcLocalChats(now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -460,13 +570,21 @@ func (a *App) gcLocalChats(now time.Time) {
 		}
 		c := a.projects[b.ID]
 		st := localChatState(c, lc)
-		if st.waiting || st.running || st.unread {
+		if st.waiting || st.running {
+			continue
+		}
+		last := st.last
+		if last.IsZero() && lc != nil {
+			last = lc.Retired
+		}
+		staleUnread := !last.IsZero() && now.Sub(last) >= StaleUnreadTTL
+		if st.unread && !staleUnread {
 			continue
 		}
 		switch {
 		case gone || lc != nil && lc.FinishRequested:
 			// Nothing is known of a context that is not running: keep it.
-			if c == nil || slices.ContainsFunc(c.n.Seats(), func(s node.SeatView) bool { return len(s.Pending) > 0 }) {
+			if c == nil || hasSeatPending(c) && (!gone || !staleUnread) {
 				continue
 			}
 		case !lc.Retired.IsZero():
@@ -475,7 +593,7 @@ func (a *App) gcLocalChats(now time.Time) {
 			if live == nil {
 				live = a.liveAgentsLocked()
 			}
-			if slices.ContainsFunc(lc.Sessions, func(s string) bool { _, ok := live[s]; return ok }) {
+			if chatHasLiveSession(lc, live) {
 				continue
 			}
 		default:

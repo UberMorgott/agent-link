@@ -443,7 +443,9 @@ func (a *App) createProject(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	err = a.checkDirLocked("", dir, settings.ProjectScopeNetwork)
 	if err == nil {
-		err = settings.CanAddBinding(a.s.Bindings, false)
+		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && a.retireIdleLocalProjectLocked() {
+			err = nil
+		}
 	}
 	if err == nil {
 		b := settings.ProjectBinding{ID: pid, Epoch: config.ProjectEpoch, Secret: secret, Alias: alias, Dir: filepathClean(dir)}
@@ -517,7 +519,7 @@ func (a *App) joinByInvite(w http.ResponseWriter, r *http.Request, inv config.In
 		return
 	case i >= 0:
 	default:
-		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil {
+		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && !a.retireIdleLocalProjectLocked() {
 			break
 		}
 		b := settings.ProjectBinding{ID: inv.ProjectID, Epoch: inv.Epoch, Secret: inv.Secret}
