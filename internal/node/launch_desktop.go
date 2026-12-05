@@ -277,23 +277,29 @@ func readClaudeStream(r io.Reader, started func(string), doing func(string, int)
 }
 
 func (l DesktopLauncher) runCodex(ctx context.Context, bin string, spec LaunchSpec, started func(string)) (string, error) {
+	if spec.Seat != "" && spec.NoOpen && spec.ResumeID == "" {
+		return runCodexSeat(ctx, bin, spec, started)
+	}
 	cmd := exec.CommandContext(ctx, bin, CodexServerArgs(spec)...) //nolint:gosec // G204: the agent's CLI, arguments built by CodexServerArgs
 	cmd.Dir = spec.Folder
 	cmd.Env = append(LaunchEnv(os.Environ()), spec.Env...)
 	var id string
-	err := runAppServer(ctx, cmd, func(r io.Reader, w io.Writer) error {
+	err := runCodexProcess(ctx, cmd, func(r io.Reader, w io.WriteCloser) error {
 		var terr error
 		id, terr = CodexTurn(ctx, r, w, spec, l.Version, started)
 		return terr
 	})
+	if errors.Is(err, errCodexSeatNeedsThread) {
+		return runCodexSeat(ctx, bin, spec, started)
+	}
 	return id, err
 }
 
-// runAppServer starts cmd (a `codex app-server`) and runs fn against its
+// runCodexProcess starts cmd and runs fn against its
 // output (r) and input (w); the server ends at the end of its input, else 10
 // seconds later with its process tree. fn's error carries the server's last
 // stderr.
-func runAppServer(ctx context.Context, cmd *exec.Cmd, fn func(r io.Reader, w io.Writer) error) error {
+func runCodexProcess(ctx context.Context, cmd *exec.Cmd, fn func(r io.Reader, w io.WriteCloser) error) error {
 	var stderr tailBuffer
 	cmd.Stderr = &stderr
 	hideWindow(cmd)
@@ -349,7 +355,7 @@ func (l DesktopLauncher) codexServer(ctx context.Context, fn func(ctx context.Co
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "app-server") //nolint:gosec // G204: the agent's CLI, fixed arguments
 	cmd.Env = LaunchEnv(os.Environ())
-	return runAppServer(ctx, cmd, func(r io.Reader, w io.Writer) error { return fn(ctx, r, w) })
+	return runCodexProcess(ctx, cmd, func(r io.Reader, w io.WriteCloser) error { return fn(ctx, r, w) })
 }
 
 // ArchiveSessions archives provider's sessions ids in its desktop app: Codex
@@ -457,6 +463,8 @@ type rpcMsg struct {
 	} `json:"error,omitempty"`
 }
 
+var errCodexSeatNeedsThread = errors.New("the background Codex seat needs a new thread")
+
 // CodexTurn runs spec's first turn through a codex app-server connection
 // (r: its output, w: its input): a new thread in spec.Folder or thread
 // spec.ResumeID (a new one when it cannot be resumed), one turn with
@@ -486,6 +494,7 @@ func CodexTurn(ctx context.Context, r io.Reader, w io.Writer, spec LaunchSpec, v
 		return p
 	}
 	err := errors.New("no thread")
+	prompt := spec.Prompt
 	if spec.ResumeID != "" {
 		err = call("thread/resume", full(map[string]any{"threadId": spec.ResumeID}), &th)
 		if err != nil {
@@ -505,7 +514,14 @@ func CodexTurn(ctx context.Context, r io.Reader, w io.Writer, spec LaunchSpec, v
 		}
 	}
 	if err != nil {
-		err = call("thread/start", full(map[string]any{"cwd": spec.Folder}), &th)
+		if spec.Seat != "" && spec.NoOpen {
+			return "", errCodexSeatNeedsThread
+		}
+		params := full(map[string]any{"cwd": spec.Folder})
+		err = call("thread/start", params, &th)
+		if spec.SeatIntro != "" {
+			prompt = spec.SeatIntro + "\n\n" + prompt
+		}
 	}
 	if err != nil {
 		return "", err
@@ -522,7 +538,7 @@ func CodexTurn(ctx context.Context, r io.Reader, w io.Writer, spec LaunchSpec, v
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	input := []map[string]any{{"type": "text", "text": spec.Prompt}}
+	input := []map[string]any{{"type": "text", "text": prompt}}
 	if err := call("turn/start", map[string]any{"threadId": tid, "input": input, "approvalPolicy": "never",
 		"sandboxPolicy": map[string]any{"type": "dangerFullAccess"}}, &tr); err != nil {
 		return tid, err
@@ -761,7 +777,7 @@ func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version 
 	var orphans []string
 	cursor := ""
 	for range orphanListPages {
-		params := map[string]any{"limit": 100, "searchTerm": search}
+		params := map[string]any{"limit": 100, "searchTerm": search, "sourceKinds": []string{"cli", "vscode", "exec"}}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}

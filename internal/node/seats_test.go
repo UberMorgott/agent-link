@@ -227,6 +227,23 @@ func TestSeatRemovedArchivesCodexThread(t *testing.T) {
 	}
 }
 
+func TestSeatRemovedBeforeCodexSessionBinds(t *testing.T) {
+	l := &seatLauncher{}
+	a := seatNode(t, t.TempDir(), t.TempDir(), l)
+	seat, err := a.AddSeat(SeatRequest{Provider: ProviderCodex, Defer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RemoveSeat(seat.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.bindSeat(seat.Seat, "late")
+	waitArchives(t, a)
+	if got := l.archivedAll(); !slices.Equal(got, []string{"codex:late"}) {
+		t.Fatalf("archived %v, want the session created during removal", got)
+	}
+}
+
 // A person asks the Codex seat: only it gets the message, and while its
 // session is not live the node runs a turn of it resuming that session.
 func TestSeatAskedRunsTurn(t *testing.T) {

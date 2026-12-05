@@ -128,6 +128,8 @@ type LaunchSpec struct {
 	Seat   string
 	NoOpen bool
 	Env    []string
+	// SeatIntro supplies the introduction if Codex must replace the seat's session.
+	SeatIntro string
 	// Doing, when set, hears what a direct turn's agent does as its stream
 	// shows it: a ToolKind state and its running subagents (tool names only).
 	Doing func(kind string, subagents int)
@@ -249,9 +251,8 @@ func LaunchCommand(spec LaunchSpec) []string {
 }
 
 // LaunchEnv is env (os.Environ) without what ties a process to an agent
-// session it runs in (CLAUDECODE, CLAUDE_CODE_*, CLAUDE_PID, CODEX_* but
-// CODEX_HOME, AGENTLINK_JOB_ID): an opened session is a new top-level one
-// (a child session would, for one, keep no transcript to resume).
+// session it runs in. Codex's home and SQLite location select the shared
+// session store, not the caller's active session.
 func LaunchEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
@@ -259,7 +260,7 @@ func LaunchEnv(env []string) []string {
 		u := strings.ToUpper(name)
 		switch {
 		case u == "CLAUDECODE", u == "CLAUDE_PID", u == "CLAUDE_AGENT_SDK_VERSION", u == "AGENTLINK_JOB_ID",
-			strings.HasPrefix(u, "CLAUDE_CODE_"), strings.HasPrefix(u, "CODEX_") && u != "CODEX_HOME":
+			strings.HasPrefix(u, "CLAUDE_CODE_"), strings.HasPrefix(u, "CODEX_") && u != "CODEX_HOME" && u != "CODEX_SQLITE_HOME":
 			continue
 		}
 		out = append(out, kv)

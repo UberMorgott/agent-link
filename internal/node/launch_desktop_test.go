@@ -96,7 +96,7 @@ func TestReadClaudeStream(t *testing.T) {
 // fakeAppServer answers CodexTurn like codex app-server: it records the
 // requests, asks one approval mid-turn and completes the turn with status;
 // with early, it completes the turn before it answers turn/start.
-func fakeAppServer(t *testing.T, r io.Reader, w io.Writer, status string, early bool, seen *[]string) {
+func fakeAppServer(t *testing.T, r io.Reader, w io.Writer, status string, early bool, wantPrompt string, seen *[]string) {
 	t.Helper()
 	sc := bufio.NewScanner(r)
 	enc := json.NewEncoder(w)
@@ -158,7 +158,7 @@ func fakeAppServer(t *testing.T, r io.Reader, w io.Writer, status string, early 
 				in, _ = input[0].(map[string]any)
 			}
 			sandbox, _ := params["sandboxPolicy"].(map[string]any)
-			if params["threadId"] != "th-1" || in["type"] != "text" || in["text"] != "line1\n\"q\"" ||
+			if params["threadId"] != "th-1" || in["type"] != "text" || in["text"] != wantPrompt ||
 				params["approvalPolicy"] != "never" || sandbox["type"] != "dangerFullAccess" {
 				t.Errorf("turn/start %v", params)
 			}
@@ -176,30 +176,108 @@ func fakeAppServer(t *testing.T, r io.Reader, w io.Writer, status string, early 
 	}
 }
 
+func TestReadCodexSeat(t *testing.T) {
+	const start = `{"type":"thread.started","thread_id":"exec-1"}
+{"type":"turn.started"}
+`
+	for _, c := range []struct {
+		name, stream, answer string
+		wantStart, wantError bool
+	}{
+		{"complete", start + `{"type":"item.started","item":{"type":"mcp_tool_call","server":"agentlink","tool":"discuss"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"working"}}
+{"type":"item.completed","item":{"type":"agent_message","text":"done"}}
+{"type":"turn.completed"}`, "done", true, false},
+		{"failed", start + `{"type":"turn.failed","error":{"message":"quota"}}`, "", true, true},
+		{"unstarted", `{"type":"thread.started","thread_id":"exec-1"}
+{"type":"turn.completed"}`, "", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var started, answer string
+			var states []string
+			spec := LaunchSpec{Answer: func(value string) { answer = value },
+				Doing: func(kind string, _ int) { states = append(states, kind) }}
+			id, err := readCodexSeat(strings.NewReader(c.stream), spec, func(id string) { started = id })
+			if id != "exec-1" || (started == id) != c.wantStart || (err != nil) != c.wantError || answer != c.answer {
+				t.Fatalf("id %q, started %q, err %v, answer %q", id, started, err, answer)
+			}
+			if !c.wantError && !slices.Equal(states, []string{AgentWaiting, AgentThinking}) {
+				t.Fatalf("states %v", states)
+			}
+		})
+	}
+}
+
+func TestReportCodexSeatModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	err := os.WriteFile(path, []byte(`{"type":"session_meta","payload":{"model_provider":"openai"}}
+{"type":"turn_context","payload":{"model":"gpt-5.4","effort":"low"}}
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	reportCodexSeatModel(path, func(model, effort string) { got = model + "/" + effort })
+	if got != "gpt-5.4/low" {
+		t.Fatalf("reported %q", got)
+	}
+}
+
 func TestCodexTurn(t *testing.T) {
+	const prompt = "line1\n\"q\""
+	const intro = SeatIntroPrefix + "Codex»"
 	for _, c := range []struct {
 		resume, status string
 		early, wantErr bool
-	}{{"", "completed", false, false}, {"th-1", "completed", false, false}, {"busy", "completed", false, false}, {"arch", "completed", false, false}, {"", "failed", false, true},
-		{"", "interrupted", false, true}, {"", "completed", true, false}, {"", "interrupted", true, true}} {
+		seat, noOpen   bool
+	}{
+		{status: "completed"},
+		{status: "completed", seat: true},
+		{resume: "th-1", status: "completed", seat: true, noOpen: true},
+		{resume: "busy", status: "completed", seat: true},
+		{resume: "busy", status: "completed", seat: true, noOpen: true},
+		{resume: "arch", status: "completed"},
+		{status: "failed", wantErr: true},
+		{status: "interrupted", wantErr: true},
+		{status: "completed", early: true},
+		{status: "interrupted", early: true, wantErr: true},
+	} {
 		sr, cw := io.Pipe() // client -> server
 		cr, sw := io.Pipe() // server -> client
 		var seen []string
 		done := make(chan struct{})
+		spec := LaunchSpec{Provider: ProviderCodex, Folder: `C:\p`, ResumeID: c.resume, Prompt: prompt, NoOpen: c.noOpen}
+		if c.seat {
+			spec.Seat = "seat-1"
+			if c.resume != "" {
+				spec.SeatIntro = intro
+			}
+		}
+		wantPrompt := prompt
+		if c.resume == "busy" {
+			wantPrompt = intro + "\n\n" + prompt
+		}
 		go func() {
 			defer close(done)
-			fakeAppServer(t, sr, sw, c.status, c.early, &seen)
+			fakeAppServer(t, sr, sw, c.status, c.early, wantPrompt, &seen)
 			_ = sw.Close()
 		}()
 		var started, ran []string
 		var logs strings.Builder
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		id, err := CodexTurn(ctx, cr, cw, LaunchSpec{Provider: ProviderCodex, Folder: `C:\p`, ResumeID: c.resume, Prompt: "line1\n\"q\"",
-			Ran: func(model, effort string) { ran = append(ran, model+"/"+effort) }, Log: slog.New(slog.NewTextHandler(&logs, nil))},
-			"1.0", func(s string) { started = append(started, s) })
+		spec.Ran = func(model, effort string) { ran = append(ran, model+"/"+effort) }
+		spec.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		id, err := CodexTurn(ctx, cr, cw, spec, "1.0", func(s string) { started = append(started, s) })
 		cancel()
 		_ = cw.Close()
 		<-done
+		if c.resume == "busy" && c.noOpen {
+			want := []string{"initialize", "initialized", "thread/resume", "thread/unarchive"}
+			if !errors.Is(err, errCodexSeatNeedsThread) || id != "" || len(started) != 0 || !slices.Equal(seen, want) {
+				t.Fatalf("background replacement: id %q, err %v, started %v, requests %v", id, err, started, seen)
+			}
+			continue
+		}
 		if id != "th-1" || (err != nil) != c.wantErr || !slices.Equal(started, []string{"th-1"}) {
 			t.Fatalf("%+v: id %q err %v started %v", c, id, err, started)
 		}
@@ -317,6 +395,9 @@ func threadServer(t *testing.T, r io.Reader, w io.Writer, threads [][]map[string
 			*seen = append(*seen, method+":"+cursor)
 			if params["searchTerm"] != "agent-link: вы — агент" {
 				t.Errorf("thread/list %v", params)
+			}
+			if kinds, _ := params["sourceKinds"].([]any); !slices.Equal(kinds, []any{"cli", "vscode", "exec"}) {
+				t.Errorf("thread/list sourceKinds = %v", kinds)
 			}
 			page, next := threads[0], any("p2")
 			if cursor == "p2" {

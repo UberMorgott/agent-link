@@ -1719,9 +1719,12 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 		Doing:  func(kind string, subs int) { n.setSeatDoing(seat.ID, kind, subs) },
 		Ran:    func(model, effort string) { n.setSeatRan(seat.ID, model, effort) },
 		Answer: func(text string) { answer, reported = text, true }, Log: n.log.With("seat", seat.ID)}
+	if seat.Provider == ProviderCodex && !intro {
+		spec.SeatIntro = n.seatIntro(seat, chat, false)
+	}
 	n.log.Info("running a seat's turn", "seat", seat.ID, "provider", seat.Provider, "resume", seat.SessionID, "messages", len(msgs))
 	err := dl.Run(ctx, spec, func(id string) {
-		n.bindSeat(seat.ID, id)
+		n.bindSeat(seat, id)
 		if _, err := n.leases.start(owner, "", "", ids(msgs), time.Now()); err != nil {
 			n.log.Warn("save leases", "err", err)
 		}
@@ -1888,11 +1891,11 @@ func (n *Node) endTurnClaims(seat string, msgs []UnreadMessage) {
 	delete(st.quiet, seat)
 }
 
-// bindSeat keeps session id as seat's session.
-func (n *Node) bindSeat(seat, id string) {
+// bindSeat keeps the session id, or archives a new one returned after the seat was removed.
+func (n *Node) bindSeat(seat Seat, id string) {
 	st := n.seats
 	st.mu.Lock()
-	s := st.getLocked(seat)
+	s := st.getLocked(seat.ID)
 	changed := s != nil && s.SessionID != id
 	if changed {
 		s.SessionID = id
@@ -1901,8 +1904,12 @@ func (n *Node) bindSeat(seat, id string) {
 		}
 	}
 	st.mu.Unlock()
+	if s == nil && id != seat.SessionID {
+		seat.SessionID = id
+		n.archiveSeatSessions([]Seat{seat})
+	}
 	if changed {
-		n.log.Info("seat session", "seat", seat, "session", id)
+		n.log.Info("seat session", "seat", seat.ID, "session", id)
 		n.changed("seats")
 	}
 }

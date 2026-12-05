@@ -252,8 +252,8 @@ func TestLaunchCommand(t *testing.T) {
 		t.Errorf("launchSafe %q", got)
 	}
 	env := LaunchEnv([]string{"PATH=x", "CLAUDECODE=1", "CLAUDE_CODE_CHILD_SESSION=1", "claude_code_messaging_token=t",
-		"CODEX_HOME=h", "CODEX_THREAD_ID=1", "AGENTLINK_JOB_ID=j", "CLAUDE_PID=3", "ANTHROPIC_BASE_URL=u"})
-	if !slices.Equal(env, []string{"PATH=x", "CODEX_HOME=h", "ANTHROPIC_BASE_URL=u"}) {
+		"CODEX_HOME=h", "CODEX_SQLITE_HOME=db", "CODEX_THREAD_ID=1", "AGENTLINK_JOB_ID=j", "CLAUDE_PID=3", "ANTHROPIC_BASE_URL=u"})
+	if !slices.Equal(env, []string{"PATH=x", "CODEX_HOME=h", "CODEX_SQLITE_HOME=db", "ANTHROPIC_BASE_URL=u"}) {
 		t.Errorf("LaunchEnv %q", env)
 	}
 }
