@@ -361,7 +361,7 @@ func (a *App) ensureHubLocked(ctx context.Context) error {
 func (a *App) addProjectLocked(ctx context.Context, b settings.ProjectBinding, name string) error {
 	s := a.s
 	s.Bindings = append(slices.Clone(s.Bindings), b)
-	if err := s.Validate(); err != nil {
+	if err := s.ValidateState(); err != nil {
 		return err
 	}
 	if err := a.ensureHubLocked(ctx); err != nil {
@@ -400,7 +400,7 @@ func (a *App) addProjectLocked(ctx context.Context, b settings.ProjectBinding, n
 		return undo(err)
 	}
 	started = true
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		return undo(err)
 	}
 	a.s, a.configured = s, true
@@ -575,7 +575,7 @@ func (a *App) startLegacyLocked(ctx context.Context, code, addr, dir string) err
 	if addr != "" {
 		s = s.WithPeer(addr)
 	}
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		return err
 	}
 	a.s, a.configured = s, true
@@ -703,7 +703,7 @@ func (a *App) bindLocked(pid string, req bindRequest) (changed bool, err error) 
 	if err != nil || !edited {
 		return changed, err
 	}
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		return changed, err
 	}
 	a.s = s
@@ -735,7 +735,7 @@ func (a *App) bindingEditsLocked(pid string, req bindRequest) (s settings.Settin
 	}
 	s.Bindings[i] = b
 	if edited {
-		err = s.Validate()
+		err = s.ValidateState()
 	}
 	return s, edited, err
 }
@@ -812,7 +812,7 @@ func (a *App) addBindingPeer(pid, addr string) error {
 		s := a.s
 		s.Bindings = slices.Clone(s.Bindings)
 		s.Bindings[i].Peers = append(slices.Clone(s.Bindings[i].Peers), addr)
-		if err := settings.Save(a.path, s); err != nil {
+		if err := settings.SaveState(a.path, s); err != nil {
 			return err
 		}
 		a.s = s
@@ -894,11 +894,11 @@ func (a *App) removeBindingMember(pid, name string) error {
 	old, s := a.s, a.s
 	s.Bindings = slices.Clone(s.Bindings)
 	s.Bindings[i].Peers = peers
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		return err
 	}
 	if err := c.n.RemoveMember(name); err != nil {
-		if rerr := settings.Save(a.path, old); rerr != nil {
+		if rerr := settings.SaveState(a.path, old); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 		return err

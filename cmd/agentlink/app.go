@@ -95,10 +95,7 @@ func runApp(args []string) error {
 	a.Worker.IdleTimeout = *idle
 	a.Waker = codexqueue.New()
 	a.Poster = node.PipePoster{}
-	programPath := func(provider string) string {
-		return a.Settings().ProgramPath(provider)
-	}
-	a.Launcher = node.DesktopLauncher{Terminal: node.TerminalLauncher{ProgramPath: programPath}, Version: selfupdate.Version, ProgramPath: programPath}
+	a.Launcher = node.DesktopLauncher{Terminal: node.TerminalLauncher{ProgramPath: a.ProgramPath}, Version: selfupdate.Version, ProgramPath: a.ProgramPath}
 	if *apiAddr != "" {
 		if err := a.SetAPIAddr(*apiAddr); err != nil {
 			return err

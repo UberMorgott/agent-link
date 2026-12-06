@@ -314,7 +314,7 @@ func (a *App) persistAutoUpdate(on bool) error {
 	s := a.s
 	s.AutoUpdate = &on
 	if a.configured {
-		if err := settings.Save(a.path, s); err != nil {
+		if err := settings.SaveState(a.path, s); err != nil {
 			return err
 		}
 	}

@@ -42,7 +42,7 @@ func (a *App) addMember(addr string) error {
 		return &settings.Problem{Key: "peer_addr"}
 	}
 	s := a.s.WithPeer(norm)
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		return err
 	}
 	a.s = s
@@ -86,11 +86,11 @@ func (a *App) removeMember(name string) error {
 	if len(s.Peers) == 0 {
 		s.Peers = nil
 	}
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		return err
 	}
 	if err := a.n.RemoveMember(name); err != nil {
-		if rerr := settings.Save(a.path, old); rerr != nil {
+		if rerr := settings.SaveState(a.path, old); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 		return err
@@ -156,7 +156,7 @@ func (a *App) SetProfile(nickname, color string) error {
 	}
 	s.Nickname, s.ChatColor = nickname, color
 	if a.configured {
-		if err := settings.Save(a.path, s); err != nil {
+		if err := settings.SaveState(a.path, s); err != nil {
 			a.mu.Unlock()
 			return err
 		}

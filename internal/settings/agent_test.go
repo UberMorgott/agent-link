@@ -355,3 +355,50 @@ func TestResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateStateAndSaveState(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	s := valid(t)
+	s.Handler = worker.HandlerCodex
+	s.WorkDir = filepath.Join(dir, "missing-dir")
+	s.AgentPath = filepath.Join(dir, "missing-agent.exe")
+	s.ClaudePath = filepath.Join(dir, "missing-claude.exe")
+	s.CodexPath = filepath.Join(dir, "missing-codex.exe")
+	if err := s.Validate(); err == nil {
+		t.Fatal("Validate() must fail when host paths are missing")
+	}
+	if err := s.ValidateState(); err != nil {
+		t.Fatalf("ValidateState() rejected missing host paths: %v", err)
+	}
+	path := filepath.Join(dir, "config.json")
+	if err := SaveState(path, s); err != nil {
+		t.Fatalf("SaveState() failed on missing host paths: %v", err)
+	}
+	if got, ok, err := Load(path); err != nil || !ok || got.ClaudePath != s.ClaudePath || got.CodexPath != s.CodexPath {
+		t.Fatalf("Load after SaveState: %+v ok=%v err=%v", got, ok, err)
+	}
+	// Handler missing from PATH is allowed in ValidateState too.
+	noPath := s
+	noPath.AgentPath, noPath.CodexPath = "", ""
+	if err := noPath.ValidateState(); err != nil {
+		t.Fatalf("ValidateState() rejected handler off PATH: %v", err)
+	}
+	// Structural checks (relative program paths) still fail ValidateState.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Settings)
+		want   string
+	}{
+		{"relative claude", func(x *Settings) { x.ClaudePath = "claude.exe" }, "claude_path"},
+		{"relative codex", func(x *Settings) { x.CodexPath = "codex.exe" }, "codex_path"},
+		{"relative agent", func(x *Settings) { x.CodexPath, x.AgentPath = "", "codex.cmd" }, "agent_path"},
+	} {
+		x := s
+		tc.mutate(&x)
+		var pr *Problem
+		if err := x.ValidateState(); !errors.As(err, &pr) || pr.Key != tc.want {
+			t.Errorf("%s: ValidateState() = %v, want %s", tc.name, err, tc.want)
+		}
+	}
+}

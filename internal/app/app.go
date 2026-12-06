@@ -188,7 +188,7 @@ func New(path string, log *slog.Logger) (*App, error) {
 	}
 	if m, changed := migrateChatOwners(s); changed && ok {
 		// Unsaved, the next save stores it; the app reads it from memory.
-		if err := settings.Save(path, m); err != nil {
+		if err := settings.SaveState(path, m); err != nil {
 			log.Warn("store local chat owners", "err", err)
 		}
 		s = m
@@ -407,27 +407,36 @@ func (a *App) apply(ctx context.Context, s settings.Settings) (found settings.Fo
 	s.ChatColor, s.Nickname, s.NicknameAliases = a.s.ChatColor, a.s.Nickname, a.s.NicknameAliases
 	// The in-process module's switch has no control on the page.
 	s.NativeClaude = a.s.NativeClaude
-	if s.Handler != worker.HandlerNone && len(s.HandlerCommand) == 0 && a.Agents.LookPath != nil && !a.agentPresent(s.ProgramPath(s.Handler)) {
-		if f, ok := a.Agents.Discover(s.Handler); ok {
-			s.AgentPath, found = "", f
-			if f.Kind != settings.KindPath {
-				s.AgentPath = f.Path
-			}
-		}
-	}
 	// Seats can run both providers independently of the legacy auto-answer
-	// handler. Resolve both programs once, including installs outside PATH.
+	// handler. Resolve each provider at most once, including installs outside PATH.
 	if a.Agents.LookPath != nil {
 		for _, provider := range []string{worker.HandlerClaude, worker.HandlerCodex} {
+			isHandler := provider == s.Handler && len(s.HandlerCommand) == 0
 			if a.agentPresent(s.ProgramPath(provider)) {
 				continue
 			}
-			if f, ok := a.Agents.Discover(provider); ok && f.Kind != settings.KindPath {
-				if provider == worker.HandlerClaude {
-					s.ClaudePath = f.Path
-				} else {
-					s.CodexPath = f.Path
+			dst, prev := &s.CodexPath, a.s.CodexPath
+			if provider == worker.HandlerClaude {
+				dst, prev = &s.ClaudePath, a.s.ClaudePath
+			}
+			if f, ok := a.Agents.Discover(provider); ok {
+				saved := f.Path
+				if f.Kind == settings.KindPath {
+					saved = ""
 				}
+				if isHandler {
+					found = f
+				}
+				if isHandler && *dst == "" {
+					s.AgentPath = saved
+				} else {
+					*dst = saved
+					if isHandler {
+						s.AgentPath = ""
+					}
+				}
+			} else if !isHandler && *dst != "" && *dst == prev {
+				*dst = ""
 			}
 		}
 	}
@@ -448,6 +457,37 @@ func (a *App) apply(ctx context.Context, s settings.Settings) (found settings.Fo
 		return found, fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
 	return found, nil
+}
+
+// ProgramPath resolves provider's executable for seat launches. When the saved
+// path disappeared (an update moved its versioned folder) or the provider is
+// not on PATH, it rediscovers the install and persists the new path.
+func (a *App) ProgramPath(provider string) string {
+	path := a.Settings().ProgramPath(provider)
+	if a.Agents.Stat == nil || a.Agents.LookPath == nil || a.Agents.Getenv == nil {
+		return path
+	}
+	if path != "" {
+		if a.agentPresent(path) {
+			return path
+		}
+	} else {
+		if cands := a.Agents.Candidates(provider); len(cands) > 0 && cands[0].Kind == settings.KindPath {
+			return ""
+		}
+	}
+	f, ok := a.Agents.Discover(provider)
+	if !ok {
+		return path
+	}
+	saved := f.Path
+	if f.Kind == settings.KindPath {
+		saved = ""
+	}
+	if saved != path {
+		a.saveAgentPath(provider, path, saved)
+	}
+	return f.Path
 }
 
 // agentPresent reports a set AgentPath that is a file.
@@ -489,24 +529,37 @@ func (a *App) agentCommand(cmd worker.Command, handler string, fromSetting bool)
 	}
 }
 
-// saveAgentPath replaces the stored AgentPath old with p, unless the settings
-// changed meanwhile. The running node keeps going: its runner already uses p.
-func (a *App) saveAgentPath(handler, old, p string) {
+// saveAgentPath replaces the stored program path old for provider with p,
+// unless the settings changed meanwhile. The running node keeps going: its
+// runner already uses p.
+func (a *App) saveAgentPath(provider, old, p string) {
+	if p == old {
+		return
+	}
 	a.mu.Lock()
-	if !a.configured || a.s.Handler != handler || a.s.ProgramPath(handler) != old || len(a.s.HandlerCommand) > 0 {
+	if !a.configured || a.s.ProgramPath(provider) != old {
 		a.mu.Unlock()
 		return
 	}
 	s := a.s
 	switch {
-	case handler == worker.HandlerClaude && s.ClaudePath == old:
+	case provider == worker.HandlerClaude && (s.ClaudePath == old || s.Handler != provider):
 		s.ClaudePath = p
-	case handler == worker.HandlerCodex && s.CodexPath == old:
+		if s.Handler == provider && (s.AgentPath == old || (p == "" && !a.agentPresent(s.AgentPath))) {
+			s.AgentPath = ""
+		}
+	case provider == worker.HandlerCodex && (s.CodexPath == old || s.Handler != provider):
 		s.CodexPath = p
-	default:
+		if s.Handler == provider && (s.AgentPath == old || (p == "" && !a.agentPresent(s.AgentPath))) {
+			s.AgentPath = ""
+		}
+	case len(s.HandlerCommand) == 0:
 		s.AgentPath = p
+	default:
+		a.mu.Unlock()
+		return
 	}
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		a.log.Warn("save rediscovered agent path", "err", err)
 		a.mu.Unlock()
 		return

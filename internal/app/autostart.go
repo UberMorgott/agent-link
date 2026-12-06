@@ -54,7 +54,7 @@ func (a *App) setAutostartNow(on bool) error {
 	s := a.s
 	s.Autostart = on
 	if a.configured {
-		if err := settings.Save(a.path, s); err != nil {
+		if err := settings.SaveState(a.path, s); err != nil {
 			return err
 		}
 	}

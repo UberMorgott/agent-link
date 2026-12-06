@@ -581,6 +581,16 @@ func Save(path string, s Settings) error {
 	return writeFile(path, s)
 }
 
+// SaveState validates settings structurally (without host path probes) and
+// writes them atomically with owner-only permissions.
+func SaveState(path string, s Settings) error {
+	if err := s.ValidateState(); err != nil {
+		return err
+	}
+	s.Version = Version
+	return writeFile(path, s)
+}
+
 // writeFile writes s atomically, owner-only, unless the file there is from a
 // newer agentlink.
 func writeFile(path string, s Settings) error {
@@ -712,7 +722,13 @@ func (s Settings) Command() (worker.Command, bool) {
 
 // Validate reports the first problem, in page order. Empty code and empty
 // peer address are allowed: the node then waits for them.
-func (s Settings) Validate() error {
+func (s Settings) Validate() error { return s.validate(true) }
+
+// ValidateState reports the first structural problem, skipping host filesystem
+// and PATH probes so internal state saves survive moved or removed binaries.
+func (s Settings) ValidateState() error { return s.validate(false) }
+
+func (s Settings) validate(checkHost bool) error {
 	if !config.ValidName(s.Node) {
 		return problem("node")
 	}
@@ -736,14 +752,21 @@ func (s Settings) Validate() error {
 	case worker.HandlerClaude, worker.HandlerCodex:
 		// The working folder serves the legacy network only; projects bring
 		// their own folders.
-		if st, err := os.Stat(s.WorkDir); s.Key() != nil && (s.WorkDir == "" || err != nil || !st.IsDir()) {
-			return problem("work_dir")
+		if s.Key() != nil {
+			if s.WorkDir == "" {
+				return problem("work_dir")
+			}
+			if checkHost {
+				if st, err := os.Stat(s.WorkDir); err != nil || !st.IsDir() {
+					return problem("work_dir")
+				}
+			}
 		}
 		switch {
 		case len(s.HandlerCommand) > 0:
 		case s.ProgramPath(s.Handler) != "":
 			path := s.ProgramPath(s.Handler)
-			if st, err := os.Stat(path); !filepath.IsAbs(path) || err != nil || !st.Mode().IsRegular() {
+			if !validProgramPath(path, checkHost) {
 				key := "agent_path"
 				if s.Handler == worker.HandlerClaude && s.ClaudePath != "" {
 					key = "claude_path"
@@ -752,7 +775,7 @@ func (s Settings) Validate() error {
 				}
 				return problem(key)
 			}
-		default:
+		case checkHost:
 			if _, err := exec.LookPath(s.Handler); err != nil {
 				return problem("handler_missing")
 			}
@@ -764,8 +787,7 @@ func (s Settings) Validate() error {
 		if p.path == "" {
 			continue
 		}
-		st, err := os.Stat(p.path)
-		if !filepath.IsAbs(p.path) || err != nil || !st.Mode().IsRegular() {
+		if !validProgramPath(p.path, checkHost) {
 			return problem(p.key)
 		}
 	}
@@ -809,6 +831,17 @@ func (s Settings) Validate() error {
 		seen[name] = true
 	}
 	return validateBindings(s.Bindings)
+}
+
+func validProgramPath(path string, checkHost bool) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	if !checkHost {
+		return true
+	}
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
 }
 
 // validateBindings checks every binding and permits one local and one network

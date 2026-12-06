@@ -486,7 +486,7 @@ func (a *App) saveLocalChatLocked(i int, lc settings.LocalChat) error {
 	s := a.s
 	s.Bindings = slices.Clone(s.Bindings)
 	s.Bindings[i].Chat = &lc
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		return err
 	}
 	a.s = s

@@ -426,7 +426,7 @@ func (a *App) leaveProjectLocked(pid string) error {
 	if len(s.Bindings) == 0 {
 		s.Bindings = nil
 	}
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		resume(c)
 		return err
 	}
@@ -460,7 +460,7 @@ func (a *App) leaveLegacyLocked() error {
 	}
 	s := a.s
 	s.Code, s.Secret = "", ""
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		resume(c)
 		return err
 	}
@@ -515,7 +515,7 @@ func (a *App) setProjectDirLocked(pid, dir string) error {
 	if err := quiesce(c); err != nil {
 		return err
 	}
-	if err := settings.Save(a.path, s); err != nil {
+	if err := settings.SaveState(a.path, s); err != nil {
 		resume(c)
 		return err
 	}
@@ -533,7 +533,7 @@ func (a *App) setProjectDirLocked(pid, dir string) error {
 	if err != nil {
 		a.log.Warn("project did not start in its new folder; the old one is kept", "project", pid, "dir", dir, "err", err)
 		a.s = old
-		if serr := settings.Save(a.path, old); serr != nil {
+		if serr := settings.SaveState(a.path, old); serr != nil {
 			a.log.Error("restore the old folder", "project", pid, "err", serr)
 		}
 		_ = os.RemoveAll(sessions)

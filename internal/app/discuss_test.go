@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -81,6 +83,57 @@ func TestDiscussSurvivesRemovedProjectFolder(t *testing.T) {
 	}
 	if code, raw := call(repoDir(t)); code != http.StatusOK {
 		t.Fatalf("discuss beside a project whose folder is gone: %d %s", code, raw)
+	}
+}
+
+func TestDiscussWithCodexSurvivesStaleClaudePath(t *testing.T) {
+	dir := t.TempDir()
+	codex := filepath.Join(dir, "codex.exe")
+	if err := os.WriteFile(codex, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleClaude := filepath.Join(dir, "deleted-claude.exe")
+	cfgPath := filepath.Join(dir, "config.json")
+	s := settings.Settings{
+		Node: "alice", Listen: "127.0.0.1:0",
+		Handler: "codex", WorkDir: dir, CodexPath: codex, ClaudePath: staleClaude,
+	}
+	if err := settings.SaveState(cfgPath, s); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(cfgPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.SetAutostart = func(bool) error { return nil }
+	a.AutostartState = nil
+	a.Discovery = false
+	a.Launcher = &seatRunner{}
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(a.Handler())
+	t.Cleanup(func() { srv.Close(); a.Stop() })
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/discuss", strings.NewReader(jsonOf(t, map[string]string{
+		"folder": repoDir(t), "provider": node.ProviderCodex, "body": "Second opinion",
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("discuss with stale claude_path: %d %s", resp.StatusCode, raw)
+	}
+	var got discussResultAPI
+	if err := json.Unmarshal(raw, &got); err != nil || got.Project == "" || got.Chat == "" || got.Seat == "" {
+		t.Fatalf("unexpected discuss result: %+v (%v)", got, err)
 	}
 }
 

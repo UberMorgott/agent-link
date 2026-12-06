@@ -133,6 +133,117 @@ func TestJobRediscoversMovedAgent(t *testing.T) {
 	}
 }
 
+func TestProgramPathSelfHealsStaleProvider(t *testing.T) {
+	appdata := t.TempDir()
+	onPath := map[string]string{}
+	h := newHarness(t, func(a *App) {
+		f := offPathFinder(appdata) // Version == nil: Discover accepts existing files
+		f.LookPath = func(name string) (string, error) {
+			if p := onPath[name]; p != "" {
+				return p, nil
+			}
+			return "", errors.New("not found")
+		}
+		a.Agents = f
+	})
+	codex := filepath.Join(t.TempDir(), "codex.exe")
+	if err := os.WriteFile(codex, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleClaude := filepath.Join(t.TempDir(), "old-claude.exe")
+	s := settings.Settings{Node: "alice", Handler: "codex", WorkDir: t.TempDir(), CodexPath: codex, AgentPath: codex, ClaudePath: staleClaude}
+	if err := settings.SaveState(h.path, s); err != nil {
+		t.Fatal(err)
+	}
+	h.app.mu.Lock()
+	h.app.s, h.app.configured = s, true
+	h.app.mu.Unlock()
+
+	moved := filepath.Join(appdata, `npm\claude.cmd`)
+	if err := os.MkdirAll(filepath.Dir(moved), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(moved, []byte("@echo off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.app.ProgramPath("claude"); got != moved {
+		t.Fatalf("moved binary (Version == nil): ProgramPath = %q, want %q", got, moved)
+	}
+	if saved, _, _ := settings.Load(h.path); saved.ClaudePath != moved || h.app.Settings().ClaudePath != moved {
+		t.Fatalf("moved binary persisted as %q (mem %q), want %q", saved.ClaudePath, h.app.Settings().ClaudePath, moved)
+	}
+
+	// Moved onto PATH: old path disappears, ProgramPath returns PATH binary and clears ClaudePath.
+	if err := os.Remove(moved); err != nil {
+		t.Fatal(err)
+	}
+	claudeOnPath := filepath.Join(t.TempDir(), "claude.exe")
+	if err := os.WriteFile(claudeOnPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onPath["claude"] = claudeOnPath
+	if got := h.app.ProgramPath("claude"); got != claudeOnPath {
+		t.Fatalf("moved to PATH: ProgramPath = %q, want %q", got, claudeOnPath)
+	}
+	if saved, _, _ := settings.Load(h.path); saved.ClaudePath != "" || h.app.Settings().ClaudePath != "" {
+		t.Fatalf("moved to PATH persisted as %q (mem %q), want empty", saved.ClaudePath, h.app.Settings().ClaudePath)
+	}
+
+	// Handler CodexPath moves onto PATH while legacy AgentPath also held the old path:
+	// both CodexPath and AgentPath are cleared so ProgramPath never resurrects the stale AgentPath.
+	if err := os.Remove(codex); err != nil {
+		t.Fatal(err)
+	}
+	codexOnPath := filepath.Join(t.TempDir(), "codex-on-path.exe")
+	if err := os.WriteFile(codexOnPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	onPath["codex"] = codexOnPath
+	if got := h.app.ProgramPath("codex"); got != codexOnPath {
+		t.Fatalf("codex moved to PATH: ProgramPath = %q, want %q", got, codexOnPath)
+	}
+	if saved, _, _ := settings.Load(h.path); saved.CodexPath != "" || saved.AgentPath != "" || h.app.Settings().ProgramPath("codex") != "" {
+		t.Fatalf("stale AgentPath resurrected: saved=(codex=%q agent=%q) mem=%q", saved.CodexPath, saved.AgentPath, h.app.Settings().ProgramPath("codex"))
+	}
+}
+
+func TestApplyClearsUnchangedStaleNonHandlerPath(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	appdata := t.TempDir()
+	h := newHarness(t, func(a *App) { a.Agents = offPathFinder(appdata) })
+	codex := filepath.Join(t.TempDir(), "codex.exe")
+	if err := os.WriteFile(codex, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleClaude := filepath.Join(t.TempDir(), "gone-claude.exe")
+	initial := settings.Settings{
+		Node: "alice", Listen: "127.0.0.1:0", Code: "ABC123",
+		Handler: "codex", WorkDir: t.TempDir(), CodexPath: codex, ClaudePath: staleClaude,
+	}
+	if err := settings.SaveState(h.path, initial); err != nil {
+		t.Fatal(err)
+	}
+	h.app.mu.Lock()
+	h.app.s, h.app.configured = initial, true
+	h.app.mu.Unlock()
+
+	// Unchanged stale non-handler ClaudePath is cleared on unrelated save.
+	if _, err := h.app.Apply(t.Context(), initial); err != nil {
+		t.Fatalf("Apply with unchanged stale non-handler ClaudePath: %v", err)
+	}
+	if saved, _, _ := settings.Load(h.path); saved.ClaudePath != "" || h.app.Settings().ClaudePath != "" {
+		t.Fatalf("stale ClaudePath not cleared: saved=%q mem=%q", saved.ClaudePath, h.app.Settings().ClaudePath)
+	}
+
+	// Explicitly changed invalid ClaudePath still fails validation.
+	changed := h.app.Settings()
+	changed.ClaudePath = filepath.Join(t.TempDir(), "explicit-missing-claude.exe")
+	var pr *settings.Problem
+	if _, err := h.app.Apply(t.Context(), changed); !errors.As(err, &pr) || pr.Key != "claude_path" {
+		t.Fatalf("Apply with explicitly changed missing ClaudePath = %v, want claude_path", err)
+	}
+}
+
 func TestFindAgent(t *testing.T) {
 	appdata := t.TempDir()
 	h := newHarness(t, func(a *App) { a.Agents = offPathFinder(appdata) })

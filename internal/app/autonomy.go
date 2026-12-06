@@ -156,7 +156,7 @@ func (a *App) SetStopAll(on bool) error {
 	s := a.s
 	s.StopAll = on
 	if a.configured {
-		if err := settings.Save(a.path, s); err != nil {
+		if err := settings.SaveState(a.path, s); err != nil {
 			a.mu.Unlock()
 			return err
 		}
@@ -201,7 +201,7 @@ func (a *App) stopProjectAgents(w http.ResponseWriter, r *http.Request) {
 		s := a.s
 		s.Bindings = slices.Clone(s.Bindings)
 		s.Bindings[i].StopAgents = req.On
-		if err := settings.Save(a.path, s); err != nil {
+		if err := settings.SaveState(a.path, s); err != nil {
 			a.mu.Unlock()
 			a.failed(w, "save project agent pause", err)
 			return

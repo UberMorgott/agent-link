@@ -227,7 +227,7 @@ func (a *App) retireChat(pid string) {
 		s := a.s
 		s.Bindings = append([]settings.ProjectBinding(nil), s.Bindings...)
 		s.Bindings[i].Chat = &lc
-		if err := settings.Save(a.path, s); err != nil {
+		if err := settings.SaveState(a.path, s); err != nil {
 			a.log.Warn("retire chat", "project", pid, "err", err)
 			return
 		}
