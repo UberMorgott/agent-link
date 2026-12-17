@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/UberMorgott/agent-link/internal/config"
 	"github.com/UberMorgott/agent-link/internal/node"
@@ -443,7 +444,7 @@ func (a *App) createProject(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	err = a.checkDirLocked("", dir, settings.ProjectScopeNetwork)
 	if err == nil {
-		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && a.retireIdleLocalProjectLocked() {
+		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && a.retireIdleLocalProjectLocked(time.Now()) {
 			err = nil
 		}
 	}
@@ -519,7 +520,7 @@ func (a *App) joinByInvite(w http.ResponseWriter, r *http.Request, inv config.In
 		return
 	case i >= 0:
 	default:
-		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && !a.retireIdleLocalProjectLocked() {
+		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && !a.retireIdleLocalProjectLocked(time.Now()) {
 			break
 		}
 		b := settings.ProjectBinding{ID: inv.ProjectID, Epoch: inv.Epoch, Secret: inv.Secret}

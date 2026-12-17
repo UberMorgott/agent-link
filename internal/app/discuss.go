@@ -89,11 +89,13 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	var lc *settings.LocalChat
 	if i := a.bindingIndex(pid); i >= 0 {
 		lc = a.s.Bindings[i].Chat
-		if lc != nil && lc.UntilDone && err == nil {
-			// An accepted request must reach its seat before finish can collect it.
+		if err == nil {
+			// Hold the binding live until the request reaches its seat so a
+			// concurrent eviction or GC cannot drop it before SendRequest.
 			a.discussWaitingLocked(pid, 1)
 			defer a.discussWaiting(pid, -1)
-		} else if o := chatOwner(lc); o != nil && err == nil {
+		}
+		if o := chatOwner(lc); o != nil && !lc.UntilDone && err == nil {
 			// The asking owner is live now: a short-lived subagent is seen
 			// before it ends, so its chat retires with it (retire.go).
 			a.observeOwnerLocked(pid, *o, a.liveAgentsLocked(), time.Now())
