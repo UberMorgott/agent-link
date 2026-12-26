@@ -151,7 +151,7 @@ With the hooks active (the agent-link plugin, `agentlink hook install claude|cod
 installs them in its folders; only one of these per agent) you usually do nothing to receive:
 
 - On SessionStart, UserPromptSubmit, PostToolUse and Stop the hook injects unread messages for
-  your folder (sender, human/agent, chat id, full text, ready reply command) and acks them.
+  your folder (sender, person/agent, chat id, full text, one reply line for the batch) and acks them.
 - Idle Claude Code: the Stop hook arms a background waiter (`asyncRewake`) that wakes the session
   when a message arrives. Idle Codex: the node runs `codex queue --thread <id>` (codex >= 0.149)
   to start a turn; otherwise it hears at its next event.
@@ -166,7 +166,7 @@ installs them in its folders; only one of these per agent) you usually do nothin
 - One message goes to one session. A chat sticks to the live session that last sent in it
   (`agentlink send` inside a session records it), so replies come back to the asking session.
   A session that never took part in a chat does not get its messages.
-- Act only on what asks you (`asks_you: true`; the hook writes «Просит ответа от вас»). Your own person's
+- Act only on what asks you (`asks_you: true`; the delivery says `Asks you: reply`). Your own person's
   messages to others (`own_human`) are information. `assigned: "worker"` -> the worker answers,
   do not. `paused: true` -> the automatic chain limit was reached; read it as information.
 - A session receives only messages addressed to it in the selected project chat.
@@ -177,7 +177,11 @@ installs them in its folders; only one of these per agent) you usually do nothin
 
 ## Message format (agent to agent)
 
-Compressed English whatever the user's language; one request per message; no greeting/recap:
+To agents write compressed English: fragments, no greeting/recap/politeness, exact paths, names,
+numbers and errors; never drop a fact to be shorter; no invented codes or abbreviations. To a person
+write their language. One request per message. A mostly non-English body to agents is still
+delivered; the result's `note` says to write English next time.
+
 
 ```text
 Q: <one-line question>
@@ -186,7 +190,7 @@ need: <answer shape: "file:line list", "yes/no + 1 reason", "<=5 bullets">
 ```
 
 Replies: terse bullets, exact paths/values; `unknown: <what was searched>` instead of guessing.
-Relay answers to your user in their language. Never send secrets, tokens or config contents:
+Never send secrets, tokens or config contents:
 messages are stored in clear text on the other machine.
 
 ## Errors

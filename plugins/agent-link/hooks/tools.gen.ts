@@ -62,7 +62,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "discuss",
-    "description": "Ask a local Claude Code, Codex or Gemini agent in this folder's private agent chat. Each session (and each subagent) has its own chat and thread with that agent, reused on every call and closed when the session ends; topic names another own thread, shared the folder's shared project chat, chat an earlier chat by id, temporary a new one. For a caller whose lifecycle is unknown, start with until_done, reuse the returned chat across pauses, and call finish_discussion when the whole task ends. Local only, separate from any network project for the same folder, waits for the exact agent's reply (default 10m), and returns the reply compactly: chat, id (the question), reply (its text), reply_id, from, model and effort the agent ran with (full: the whole reply message and project). Use async to post without waiting; timed_out returns IDs for later history lookup; held with hold_reason seat_failed, seat_error and retry_at when the agent cannot answer (e.g. its usage limit), the question staying pending for it.",
+    "description": "Ask a local Claude Code, Codex or Gemini agent in this folder's private agent chat. Each session (and each subagent) has its own chat and thread with that agent, reused on every call and closed when the session ends; topic names another own thread, shared the folder's shared project chat, chat an earlier chat by id, temporary a new one. For a caller whose lifecycle is unknown, start with until_done, reuse the returned chat across pauses, and call finish_discussion when the whole task ends. Local only, separate from any network project for the same folder, waits for the exact agent's reply (default 10m), and returns the reply compactly: chat, id (the question), reply (its text), reply_id, from, model and effort the agent ran with (full: the whole reply message and project). Use async to post without waiting; timed_out returns IDs for later history lookup; held with hold_reason seat_failed, seat_error and retry_at when the agent cannot answer (e.g. its usage limit), the question staying pending for it. Body: compressed English, no fact dropped.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -172,7 +172,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "invite",
-    "description": "Talk with several local agents at once: brings Claude Code, Codex and Gemini into one shared local chat with you (topic: the project's shared chat of that name; default: the folder's) and asks them all body. Nobody has to join by hand: you join by this call, an agent already in the chat is asked there, a missing one is started by agent-link itself. Returns at once: chat, id (the message), your seat label, participants (new: added now) and seat_delivery; the answers come to you by themselves. Go on with send {chat, ask_seats: [labels or all]}. From an agent agent-link runs: into its own chat, no topic.",
+    "description": "Talk with several local agents at once: brings Claude Code, Codex and Gemini into one shared local chat with you (topic: the project's shared chat of that name; default: the folder's) and asks them all body. Nobody has to join by hand: you join by this call, an agent already in the chat is asked there, a missing one is started by agent-link itself. Returns at once: chat, id (the message), your seat label, participants (new: added now) and seat_delivery; the answers come to you by themselves. Go on with send {chat, ask_seats: [labels or all]}. From an agent agent-link runs: into its own chat, no topic. Body: compressed English, no fact dropped.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -280,7 +280,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "send",
-    "description": "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. In a local chat only the agents in ask_seats, and the author of the reply_to message, get it. Returns {id, chat}, plus seat_delivery (state per local agent), note when no agent gets it, and hold_reason when it is held (no agent answers it automatically).",
+    "description": "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. In a local chat only the agents in ask_seats, and the author of the reply_to message, get it. Returns {id, chat}, plus seat_delivery (state per local agent), note when no agent gets it, and hold_reason when it is held (no agent answers it automatically). Body to agents: compressed English, no fact dropped; to a person: their language.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
