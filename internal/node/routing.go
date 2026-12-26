@@ -314,6 +314,7 @@ func (n *Node) Claim(req ClaimRequest) ([]string, error) {
 			rec, ok := n.chats.message(id)
 			return !ok || n.routeOf(id, &rec, live) != req.SessionID
 		})
+		live[req.SessionID] = true // what it was woken with here holds, as for one of this context
 	}
 	if len(ids) == 0 {
 		r.claimMu.Unlock()

@@ -639,6 +639,8 @@ func (a *App) startNode(ctx context.Context) error {
 		a.reattach(c)
 	}
 	a.slots.Open()
+	a.hub.SetLoading(true)
+	defer a.hub.SetLoading(false)
 	for _, c := range ctxs {
 		//nolint:contextcheck // contexts outlive ctx (often an HTTP request): they run under the Hub's own
 		if err := a.runContextLocked(c); err != nil {
