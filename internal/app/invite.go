@@ -122,8 +122,8 @@ func (a *App) invite(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, again)
 		return
 	}
-	post := func(p chatPlace) bool {
-		out := a.inviteInto(w, p, req, with) //nolint:contextcheck // the seats' turns outlive the request and run under the node's own context
+	post := func(p chatPlace) bool { //nolint:contextcheck // the seats' turns outlive the request and run under the node's own context
+		out := a.inviteInto(w, p, req, with)
 		if out == nil {
 			return false
 		}

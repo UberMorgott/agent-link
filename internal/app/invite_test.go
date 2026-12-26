@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -182,9 +183,7 @@ func TestInviteLeavesNothingHalfMade(t *testing.T) {
 	dir := repoDir(t)
 	req := func(more map[string]any) map[string]any {
 		out := map[string]any{"session_id": "s-1", "source": "claude", "folder": dir, "with": []string{"codex"}, "body": "q"}
-		for k, v := range more {
-			out[k] = v
-		}
+		maps.Copy(out, more)
 		return out
 	}
 	h.wantCode(t, "/invite", req(map[string]any{"with": []string{"codex", "gpt"}}), http.StatusBadRequest, "invite_with")
