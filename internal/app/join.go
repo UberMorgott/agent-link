@@ -292,14 +292,14 @@ func (a *App) managedSession(sid string) (managed bool, unknown string) {
 }
 
 // registerJoined makes joined session sid live in n now: as it is registered in
-// another context, else (its hooks do not run) from folder, taking its messages
-// at its next event.
+// the context where it was active last (lastSession), else (its hooks do not
+// run) from folder, taking its messages at its next event.
 func (a *App) registerJoined(n *node.Node, sid, provider, folder string) error {
 	if _, live := n.SessionLive(sid); live {
 		return nil
 	}
-	for _, c := range a.routeContexts() {
-		if ok, err := n.AdoptSession(c.n, sid); ok || err != nil {
+	if from, _ := a.lastSession(sid); from != nil {
+		if ok, err := n.AdoptSession(from, sid); ok || err != nil {
 			return err
 		}
 	}
@@ -430,23 +430,31 @@ func joinedContexts(ctxs []routeCtx, session string) []routeCtx {
 	return out
 }
 
-// sessionFolder is the folder live session sid works in, "" for a session no
-// context has. A context it only joined may name the chat's folder instead
-// (node.RegisterSession), so the others come first.
-func (a *App) sessionFolder(sid string) string {
-	joined := ""
+// lastSession is where live session sid was active last (nil: in no context):
+// one that moved to another folder stays registered in the former's too until
+// that expires. LastActive tells, not LastSeen, which the node itself renews
+// (keepPinned). A registration that names the chat's folder instead of the
+// session's (node.Session.Guest) counts only when there is no other.
+func (a *App) lastSession(sid string) (*node.Node, node.Session) {
+	var from *node.Node
+	var last node.Session
 	for _, c := range a.routeContexts() {
 		s, ok := c.n.SessionLive(sid)
-		switch {
-		case !ok:
-		case c.n.JoinedSeat(sid) == "":
-			return s.Folder
-		case joined == "":
-			joined = s.Folder
+		if ok && (from == nil || last.Guest && !s.Guest || last.Guest == s.Guest && s.LastActive.After(last.LastActive)) {
+			from, last = c.n, s
 		}
 	}
-	if o, ok := a.openAgySession(sid); ok {
-		return o.Folder
+	return from, last
+}
+
+// sessionFolder is the folder live session sid works in, "" for a session no
+// context has.
+func (a *App) sessionFolder(sid string) string {
+	from, s := a.lastSession(sid)
+	if from == nil || s.Guest {
+		if o, ok := a.openAgySession(sid); ok {
+			return o.Folder
+		}
 	}
-	return joined
+	return s.Folder
 }

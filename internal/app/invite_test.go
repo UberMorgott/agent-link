@@ -412,10 +412,24 @@ func TestInviteRetryIsOfOnePlace(t *testing.T) {
 	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": one})
 	first := inviteAs(t, h, req)
 	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": two})
-	_ = h.app.projects[h.app.localProjectOfLocked(one)].n.EndSession("s-1")
-	if second := inviteAs(t, h, req); second.Repeated || second.Project == first.Project {
+	second := inviteAs(t, h, req) // still registered in the first project
+	if second.Repeated || second.Project == first.Project {
 		t.Fatalf("first %+v, second %+v", first, second)
 	}
+	if again := inviteAs(t, h, req); !again.Repeated || again.ID != second.ID {
+		t.Fatalf("second %+v, again %+v", second, again)
+	}
+
+	// The project it moved to is one whose own chat it joins.
+	req["session_id"] = "s-3"
+	delete(req, "topic")
+	hookSession(t, h, map[string]any{"session_id": "s-3", "provider": "claude", "folder": one})
+	hookSession(t, h, map[string]any{"session_id": "s-3", "provider": "claude", "folder": two})
+	first = inviteAs(t, h, req)
+	if again := inviteAs(t, h, req); first.Project != h.app.localProjectOfLocked(two) || !again.Repeated || again.ID != first.ID {
+		t.Fatalf("moved %+v, again %+v", first, again)
+	}
+	req["topic"] = "plan"
 
 	sub := filepath.Join(repoDir(t), "sub") // no project yet, a session not registered
 	if err := os.Mkdir(sub, 0o700); err != nil {

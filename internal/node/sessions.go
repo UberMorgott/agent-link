@@ -100,9 +100,11 @@ type SessionRequest struct {
 
 // Session is one registered live session.
 type Session struct {
-	SessionID    string    `json:"session_id"`
-	Provider     string    `json:"provider"`
-	Folder       string    `json:"folder"`
+	SessionID string `json:"session_id"`
+	Provider  string `json:"provider"`
+	Folder    string `json:"folder"`
+	// Guest: Folder is the chat's, not the session's own, which is elsewhere.
+	Guest        bool      `json:"guest,omitempty"`
 	Area         string    `json:"area"` // "" is the working folder (direct messages)
 	Wake         string    `json:"wake"`
 	TTLSec       int       `json:"ttl_sec"`
@@ -557,6 +559,7 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		req.Wake = WakeNextEvent
 	}
 	area, ok := n.FolderArea(req.Folder)
+	guest := !ok
 	if !ok && !n.NeedsFolder() && n.JoinedSeat(req.SessionID) != "" {
 		// It joined this chat from another folder (a linked worktree, another
 		// project): here it is a session of the chat's own folder.
@@ -619,6 +622,7 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		r.gone = slices.DeleteFunc(r.gone, func(id string) bool { return id == req.SessionID })
 	}
 	seen := s.LastSeen // before this registration
+	s.Guest = guest
 	s.Provider, s.Folder, s.Area, s.Wake, s.TTLSec, s.LastSeen = req.Provider, filepath.Clean(req.Folder), area, req.Wake, ttl, now
 	switch {
 	case !req.Heartbeat:
