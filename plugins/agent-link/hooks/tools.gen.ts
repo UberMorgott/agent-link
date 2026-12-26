@@ -212,7 +212,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "join",
-    "description": "Join the shared local chat of this folder (topic: the project's shared chat of that name) as this open session: Claude Code, Codex and Gemini sessions of this machine talk there, and the person too. Joining again changes nothing. Returns chat, this session's seat label and participants (labels to ask; status closed: out of contact now, its messages wait). Ask with send {chat, ask_seats: [labels or all]}; answer a message with send {chat, reply_to}.",
+    "description": "Join the shared local chat of this folder (topic: the project's shared chat of that name) as this open session: Claude Code, Codex and Gemini sessions of this machine talk there, and the person too. Joining again changes nothing. Returns chat, this session's seat label and participants (labels to ask). Ask with send {chat, ask_seats: [labels or all]}; answer a message with send {chat, reply_to}. Status closed: standby, agent-link starts it when asked; closed + joined: offline, session not connected, messages wait. running + turn_queued: waits for a free run slot. paused: asked past the auto-hop limit, waits for a person. needs_human: retries exhausted, owner must press Start.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -266,7 +266,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "seats",
-    "description": "List the local agents (seats: Claude Code, Codex, Gemini sessions) of this node in a project; ask one with send ask_seats.",
+    "description": "List the local agents (seats: Claude Code, Codex, Gemini sessions) of this node in a project; ask one with send ask_seats. Status closed: standby, agent-link starts it when asked; closed + joined: offline, session not connected, messages wait. running + turn_queued: waits for a free run slot. paused: asked past the auto-hop limit, waits for a person. needs_human: retries exhausted, owner must press Start.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

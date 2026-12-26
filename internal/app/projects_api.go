@@ -74,7 +74,7 @@ func (a *App) projectRoutes(api *http.ServeMux) {
 			Open bool `json:"open"`
 		}
 		_ = json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody)).Decode(&req) // an empty body is fine
-		return n.StartSeat(r.PathValue("sid"), req.Open)
+		return n.ResumeSeat(r.PathValue("sid"), req.Open)
 	}))
 	api.HandleFunc("POST "+p+"/{pid}/seats/{sid}/stop", a.projectSeats(true, func(n *node.Node, r *http.Request) (any, error) {
 		return n.StopSeat(r.PathValue("sid"))
