@@ -27,7 +27,7 @@ func askCodex(t *testing.T, during func(a *testNode, spec LaunchSpec)) (*testNod
 	a.seatsDue(context.Background(), time.Now())
 	eventually(t, "codex turn ran", func() bool {
 		s := seatByLabel(t, a, "Codex")
-		return s.Status != SeatRunning && (len(s.Pending) == 0 || s.Fails > 0)
+		return s.Status != SeatRunning && (len(s.Pending) == 0 || !s.RetryAt.IsZero())
 	})
 	runs := l.all()
 	if last := runs[len(runs)-1]; !strings.Contains(last.Prompt, "agent-link сам отправит его в чат ответом") || strings.Contains(last.Prompt, "--reply-to "+m.ID) {
@@ -91,7 +91,7 @@ func TestSeatOwnReplyNotDoubled(t *testing.T) {
 }
 
 // A turn that ends with no reply to its ask (no send, no final answer) is no
-// plain acknowledgement: the ask stays pending, the turn counts as failed and
+// plain acknowledgement: the ask stays pending, is tried again later and
 // a discuss waiting for it learns why at once.
 func TestSeatTurnWithoutReplyFails(t *testing.T) {
 	a, codex, chat, m := askCodex(t, func(_ *testNode, spec LaunchSpec) { spec.Answer("") })
@@ -99,7 +99,7 @@ func TestSeatTurnWithoutReplyFails(t *testing.T) {
 		t.Fatalf("replies %+v", got)
 	}
 	s := seatByLabel(t, a, "Codex")
-	if len(s.Pending) != 1 || s.Fails != 1 || !strings.Contains(s.Error, ErrNoReply.Error()) {
+	if len(s.Pending) != 1 || s.RetryAt.IsZero() || !strings.Contains(s.Error, ErrNoReply.Error()) {
 		t.Fatalf("seat %+v", s)
 	}
 	if l, ok := a.leases.get(leaseKey(codex.ID, m.ID)); ok && l.State == LeaseAcked {

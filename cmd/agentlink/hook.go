@@ -353,7 +353,10 @@ func hookRun(client, event string, stdin io.Reader, stdout io.Writer, env hookEn
 	// A subagent's event (SubagentStop, or a background subagent's tool call
 	// after the parent's turn ended) keeps the parent's idle state: only the
 	// main agent's own events begin a turn.
-	if !heartbeat(env, &st, client, in.SessionID, folder, event == evSessionStart || agents, (event == evStop || event == evSubagentStop || in.AgentID != "") && st.Idle) {
+	// The main agent's Stop asks again for a folder refused before: the session
+	// may have joined a chat since, and nothing wakes it unregistered.
+	recheck := event == evStop && in.AgentID == "" && st.Unbound
+	if !heartbeat(env, &st, client, in.SessionID, folder, event == evSessionStart || agents || recheck, (event == evStop || event == evSubagentStop || in.AgentID != "") && st.Idle) {
 		quiet()
 		return nil
 	}

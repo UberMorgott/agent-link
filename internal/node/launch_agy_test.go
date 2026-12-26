@@ -154,7 +154,7 @@ func TestAgyTurnFailures(t *testing.T) {
 
 // A Gemini seat through the real launcher: its answer is posted with its model,
 // the next turn resumes its conversation; an empty or failed turn keeps the
-// question and counts toward the retries.
+// question and is tried again.
 func TestAgySeatTurns(t *testing.T) {
 	spec := agySpec(t, "ok")
 	a := newProjectNodeAt(t, "morgott", newTestProject(t), t.TempDir(), listen(t), nil)
@@ -193,7 +193,7 @@ func TestAgySeatTurns(t *testing.T) {
 	for mode, want := range map[string]string{"empty": ErrNoReply.Error(), "error": "quota exceeded"} {
 		a.SetSeatEnv([]string{fakeAgyEnv + "=" + mode})
 		q := ask()
-		eventually(t, mode+" turn fails", func() bool { return seatByLabel(t, a, "Gemini").Fails == 1 && idle() })
+		eventually(t, mode+" turn fails", func() bool { return !seatByLabel(t, a, "Gemini").RetryAt.IsZero() && idle() })
 		if s := seatByLabel(t, a, "Gemini"); !strings.Contains(s.Error, want) || !slices.Contains(pendingIDs(s), q.ID) || s.RetryAt.IsZero() {
 			t.Fatalf("%s: %+v", mode, s)
 		}

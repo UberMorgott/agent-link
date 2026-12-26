@@ -682,8 +682,8 @@ func TestSeatAsksWithoutReplyToCountDepth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.seatsDue(context.Background(), time.Now())
-	eventually(t, "the turn", func() bool {
+	eventually(t, "the turns", func() bool { // one per ask
+		a.seatsDue(context.Background(), time.Now())
 		s := seatByLabel(t, a, to.Label)
 		return !slices.Contains(pendingIDs(s), fresh.ID) && s.Status != SeatRunning
 	})
@@ -771,8 +771,10 @@ func TestSeatRetriesFailedTurn(t *testing.T) {
 	if _, err := a.SendRequest(SendRequest{ChatID: chat.ID, Body: "again", AuthorKind: AuthorHuman, AskSeats: []string{codex.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	a.seatsDue(ctx, time.Now())
-	eventually(t, "answered after a new message", func() bool { return len(seatByLabel(t, a, "Codex").Pending) == 0 })
+	eventually(t, "answered after a new message", func() bool { // a turn per ask
+		a.seatsDue(ctx, time.Now())
+		return len(seatByLabel(t, a, "Codex").Pending) == 0
+	})
 }
 
 // A send whose seats' queue cannot be saved reports it, and the queue reaches
@@ -1100,15 +1102,19 @@ func TestSeatLongTurnLoopBounded(t *testing.T) {
 	}
 }
 
-// A turn handling both an agent request at the hop limit and a new prompt of
+// A turn handling both an agent's reply at the hop limit and a new prompt of
 // a person: the answer without a reply starts over from the prompt, the
-// reply to the request continues its chain past the limit (held).
+// reply to the agent continues its chain past the limit (held).
 func TestSeatMixedTurnChainBase(t *testing.T) {
 	l := &seatLauncher{}
 	a := seatNode(t, t.TempDir(), t.TempDir(), l)
 	claude, codex := addSeats(t, a)
 	chat, _ := a.NewProjectChat(nil)
-	deep, err := a.SendMessage(Message{ChatID: chat.ID, Body: "codex, last round", AskSeats: []string{codex.ID},
+	q, err := a.SendRequest(SendRequest{ChatID: chat.ID, Body: "a question of codex", Seat: codex.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep, err := a.SendMessage(Message{ChatID: chat.ID, Body: "codex, last round", ReplyTo: q.ID,
 		Agent: &AgentRef{Seat: claude.ID, Label: claude.Label, Provider: claude.Provider}, RootID: newID(), AutoDepth: MaxAutoDepth})
 	if err != nil {
 		t.Fatal(err)

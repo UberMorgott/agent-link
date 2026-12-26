@@ -400,13 +400,13 @@ func (n *Node) orphanPointers(now time.Time) {
 	}
 }
 
-// unfailed are the ids whose lease did not fail.
-func (n *Node) unfailed(ids []string) []string {
-	var out []string
-	for _, id := range ids {
-		if l, ok := n.leases.get(id); !ok || !l.Failed {
-			out = append(out, id)
+// unfailed are the ids whose lease of owner (a seat's too) did not fail.
+func (n *Node) unfailed(owner string, ids []string) []string {
+	failed := map[string]bool{}
+	for _, l := range n.leases.all() {
+		if l.Owner == owner && l.Failed {
+			failed[l.ID] = true
 		}
 	}
-	return out
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return failed[id] })
 }
