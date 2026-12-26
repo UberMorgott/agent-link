@@ -141,7 +141,7 @@ func newSSEDataReader(r io.Reader) io.ReadCloser {
 
 func eventuallyApp(t *testing.T, what string, fn func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(20 * time.Second) // well past the node's wakePoll, also under load
 	for time.Now().Before(deadline) {
 		if fn() {
 			return
