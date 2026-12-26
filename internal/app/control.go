@@ -204,6 +204,8 @@ func (a *App) controlAPI() http.Handler {
 	mux.HandleFunc("POST /discuss/until-done", a.discuss)
 	mux.HandleFunc("POST /discuss/finish", a.finishDiscuss)
 	mux.HandleFunc("GET /discuss/reply", a.discussReply)
+	mux.HandleFunc("POST /join", a.join)
+	mux.HandleFunc("POST /leave", a.leaveChat)
 	mux.HandleFunc("POST /send", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Project  string   `json:"project"`
@@ -248,11 +250,19 @@ func (a *App) controlAPI() http.Handler {
 			sel := selector{project: pick(r, body.Project), folder: body.Folder}
 			if sel.project == "" {
 				ctxs := a.routeContexts()
-				if _, rerr := route(ctxs, sel); rerr != nil {
+				c, rerr := route(ctxs, sel)
+				if rerr != nil {
 					if chats := sessionChats(ctxs, body.SessionID); len(chats) > 0 {
 						registerInChats(w, r, chats)
 						return
 					}
+				} else if joined := joinedContexts(ctxs, body.SessionID); len(joined) > 0 {
+					// Beside its folder's context, in every chat it joined.
+					if folderScoped(c, sel.folder) == nil {
+						joined = append([]routeCtx{c}, slices.DeleteFunc(joined, func(x routeCtx) bool { return x.id == c.id })...)
+					}
+					registerInChats(w, r, joined)
+					return
 				}
 			}
 			a.forward(w, r, sel, true)
@@ -448,7 +458,7 @@ func (a *App) forward(w http.ResponseWriter, r *http.Request, sel selector, scop
 // local project (its private chat, discuss) it takes only the replies to its
 // own messages there (UnreadQuery exact), each claimed and acknowledged in
 // its own context (UnreadMessage.Project). Without a selector the local chats
-// session used (settings.LocalChat.Sessions) are added the same way; outside
+// session used or joined (ownChat) are added the same way; outside
 // any project they are all its contexts. exact is the index from which only
 // the session's own replies are taken.
 func (a *App) sessionContexts(sel selector, session string) (out []routeCtx, exact int, rerr *routeError) {
@@ -456,6 +466,7 @@ func (a *App) sessionContexts(sel selector, session string) (out []routeCtx, exa
 	var chats []routeCtx
 	if sel.project == "" {
 		chats = sessionChats(ctxs, session)
+
 	}
 	c, err := route(ctxs, sel)
 	if err == nil {
@@ -487,7 +498,7 @@ func (a *App) sessionContexts(sel selector, session string) (out []routeCtx, exa
 		out = append(out, ctxs[best])
 	}
 	for _, x := range chats {
-		if x.id != c.id {
+		if !slices.ContainsFunc(out, func(o routeCtx) bool { return o.id == x.id }) {
 			out = append(out, x)
 		}
 	}
@@ -495,9 +506,9 @@ func (a *App) sessionContexts(sel selector, session string) (out []routeCtx, exa
 }
 
 // ownChat reports whether c is a local chat session used
-// (settings.LocalChat.Sessions).
+// (settings.LocalChat.Sessions) or joined (node.JoinSeat).
 func ownChat(c routeCtx, session string) bool {
-	return session != "" && c.chat != nil && slices.Contains(c.chat.Sessions, session)
+	return session != "" && (c.chat != nil && slices.Contains(c.chat.Sessions, session) || c.n.JoinedSeat(session) != "")
 }
 
 // sessionChats is the local chats of ctxs session used (ownChat).
@@ -557,13 +568,18 @@ func (a *App) controlUnread(w http.ResponseWriter, r *http.Request) {
 		// Its own listing that names no folder is of its own folder's
 		// messages, whatever directory the call came from (a pointer's CLI
 		// command names none).
+		// A context it only joined knows the chat's folder, not its own.
 		for _, c := range a.routeContexts() {
-			if folder, ok := c.n.FetchFolder(session); ok && folder != "" {
-				q.Set("folder", folder)
-				r.URL.RawQuery = q.Encode()
+			folder, ok := c.n.FetchFolder(session)
+			if !ok || folder == "" {
+				continue
+			}
+			q.Set("folder", folder)
+			if c.n.JoinedSeat(session) == "" {
 				break
 			}
 		}
+		r.URL.RawQuery = q.Encode()
 	}
 	ctxs, from, rerr := a.sessionContexts(selector{project: q.Get("project"), folder: q.Get("folder"), cwd: q.Get("cwd")}, session)
 	if rerr != nil {

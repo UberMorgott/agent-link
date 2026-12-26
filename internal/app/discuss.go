@@ -42,6 +42,8 @@ type discussRequest struct {
 	// Shared: an agent asks in the project's shared chat (the folder's
 	// project chat, or the Topic's persistent chat) instead of its own.
 	Shared bool `json:"shared"`
+	// join: a session joins the shared chat (App.join), it asks nothing.
+	join bool
 }
 
 // discuss posts to this machine's private agent chat for the caller: for an
@@ -58,6 +60,14 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	provider, known := node.ParseProvider(req.Provider)
 	req.Provider = provider
 	source, knownSource := node.ParseProvider(req.Source)
+	if req.Folder == "" && req.SessionID != "" {
+		// A caller that knows no folder (Gemini's MCP server) asks from its
+		// session's.
+		if req.Folder = a.sessionFolder(req.SessionID); req.Folder == "" {
+			writeCodedError(w, http.StatusBadRequest, "session_folder")
+			return
+		}
+	}
 	dir, err := filepath.Abs(strings.TrimSpace(req.Folder))
 	picks := 0
 	for _, set := range []bool{req.Chat != "", req.Topic != "", req.Temporary, req.UntilDone} {
@@ -141,6 +151,11 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	seat, err := c.n.DiscussSeat(req.Provider, chat.ID, send)
 	if err != nil {
 		mu.Unlock()
+		var several *node.SeveralJoinedError
+		if errors.As(err, &several) {
+			writeSeveralJoined(w, several.Labels)
+			return
+		}
 		a.failed(w, "discuss agent", err)
 		return
 	}
@@ -205,7 +220,15 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		Held bool   `json:"held,omitempty"`
 		Note string `json:"note,omitempty"`
 	}{pid, chat.ID, message.ID, seat, discussQueued(c.n, seat), view.Scope, view.Topic, view.ExpiresAt, message.HoldReason,
-		message.HoldReason != "", holdNote(message.HoldReason)})
+		message.HoldReason != "", cmp.Or(holdNote(message.HoldReason), c.n.SeatUnreachable(seat))})
+}
+
+// writeSeveralJoined refuses a discuss with an agent that several open sessions
+// of the chat are: the caller picks one of labels.
+func writeSeveralJoined(w http.ResponseWriter, labels []string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(apiError{Error: msg("error.discuss_several", map[string]string{"labels": strings.Join(labels, ", ")}), Code: "discuss_several"})
 }
 
 // holdNote is node.HoldText of a hold reason, "" for none.
@@ -344,6 +367,8 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 		// of its chain meanwhile (LendTurn).
 		defer c.n.LendTurn(ask.Agent.Seat)()
 	}
+	// And no one in that chain asks it back meanwhile (DiscussSeat).
+	defer c.n.WaitForReply(ask.Message)()
 	sub := a.events.subscribe()
 	defer sub.close()
 	deadline := time.Now().Add(timeout)
@@ -451,13 +476,15 @@ func writeDiscussHeld(w http.ResponseWriter, st node.SeatAskState) {
 	}{msg("error.seat_failed", map[string]string{"error": text}), node.HoldSeatFailed, node.HoldSeatFailed, st.Error, st.RetryAt})
 }
 
+// discussQueued reports whether seat takes nothing now: paused, or an open
+// session out of contact. The question waits for it.
 func discussQueued(n *node.Node, seat string) bool {
 	if n.Stopped() {
 		return true
 	}
 	for _, s := range n.Seats() {
 		if s.ID == seat {
-			return s.Stopped
+			return s.Stopped || s.Joined && s.Status == node.SeatOffline
 		}
 	}
 	return true // the selected seat was removed while this request was in flight

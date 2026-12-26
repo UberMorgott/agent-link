@@ -1,0 +1,266 @@
+package app
+
+import (
+	"cmp"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/UberMorgott/agent-link/internal/gitwt"
+	"github.com/UberMorgott/agent-link/internal/node"
+	"github.com/UberMorgott/agent-link/internal/settings"
+)
+
+// Joining the shared local chat (node.JoinSeat): an open Claude Code, Codex or
+// Gemini session becomes its own seat of the folder's shared local chat, or of
+// the project's shared chat of a topic. The session is then registered in that
+// chat's context too, beside the one its folder picks: joinedContexts keeps
+// every later registration there, so its hooks and wakes reach it in each
+// chat it joined.
+
+// joinRequest is the body of POST /join.
+type joinRequest struct {
+	Folder    string `json:"folder"` // default: the session's own
+	Cwd       string `json:"cwd"`    // where it runs, for a session not registered
+	Topic     string `json:"topic"`
+	SessionID string `json:"session_id"`
+	Source    string `json:"source"` // the session's provider
+	// Seat and AgentID: the caller is a turn agent-link runs, or a subagent of
+	// the session. Neither is the open session itself: refused.
+	Seat    string `json:"seat"`
+	AgentID string `json:"agent_id"`
+}
+
+// joinResult is the answer of POST /join: the chat, the session's seat and
+// whom it can ask there.
+type joinResult struct {
+	Project      string            `json:"project"`
+	Chat         string            `json:"chat"`
+	Topic        string            `json:"topic,omitempty"`
+	Seat         string            `json:"seat"`
+	Label        string            `json:"label"`
+	Participants []joinParticipant `json:"participants"`
+}
+
+type joinParticipant struct {
+	Seat     string `json:"seat"`
+	Label    string `json:"label"`
+	Provider string `json:"provider"`
+	Status   string `json:"status"`
+	Joined   bool   `json:"joined,omitempty"`
+	Self     bool   `json:"self,omitempty"`
+}
+
+// errTopicNeeded: a folder outside every project has no shared chat of its own.
+var errTopicNeeded = errors.New("a session outside project folders joins a topic")
+
+// joinCaller checks that a join or leave comes from an open session itself; it
+// answers the request and reports false when not.
+func joinCaller(w http.ResponseWriter, session, seat, agent string) bool {
+	switch {
+	case seat != "":
+		writeCodedError(w, http.StatusConflict, "join_managed")
+	case session == "":
+		writeCodedError(w, http.StatusBadRequest, "join_no_session")
+	case agent != "":
+		writeCodedError(w, http.StatusConflict, "join_subagent")
+	default:
+		return true
+	}
+	return false
+}
+
+// join serves POST /join: the calling open session joins the shared local chat.
+// Joining again changes nothing.
+func (a *App) join(w http.ResponseWriter, r *http.Request) {
+	var req joinRequest
+	if !decode(w, r, &req) || !joinCaller(w, req.SessionID, req.Seat, req.AgentID) {
+		return
+	}
+	provider, known := node.ParseProvider(req.Source)
+	req.Topic = strings.TrimSpace(req.Topic)
+	if !known || !settings.ValidAlias(req.Topic) {
+		writeCodedError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	// Under the session's owner lock, like its registrations: a leave or a
+	// retirement of its chats does not run in between.
+	mu := a.ownerLock(req.SessionID)
+	mu.Lock()
+	defer mu.Unlock()
+	folder := cmp.Or(strings.TrimSpace(req.Folder), a.sessionFolder(req.SessionID), req.Cwd)
+	if folder == "" {
+		writeCodedError(w, http.StatusBadRequest, "session_folder")
+		return
+	}
+	dir := filepath.Clean(folder)
+	if st, err := os.Stat(dir); err != nil || !filepath.IsAbs(dir) || !st.IsDir() {
+		writeCodedError(w, http.StatusBadRequest, "dir")
+		return
+	}
+	tree := gitwt.Of(r.Context(), dir)
+	a.mu.Lock()
+	pid, created, err := a.discussContextLocked(r.Context(), discussRequest{Topic: req.Topic, SessionID: req.SessionID, Source: provider,
+		Shared: true, join: true}, dir, tree)
+	c := a.projects[pid]
+	if err == nil {
+		// Hold the binding until the session is in it (discuss).
+		a.discussWaitingLocked(pid, 1)
+		defer a.discussWaiting(pid, -1)
+	}
+	a.mu.Unlock()
+	joined := false
+	if created {
+		defer func() {
+			if !joined {
+				a.dropIfEmpty(pid)
+			}
+		}()
+	}
+	switch {
+	case errors.Is(err, errTopicNeeded):
+		writeCodedError(w, http.StatusBadRequest, "join_topic")
+		return
+	case err != nil:
+		a.failed(w, "join project", err)
+		return
+	case c == nil:
+		writeCodedError(w, http.StatusServiceUnavailable, "not_running")
+		return
+	}
+	chat, err := c.n.NewProjectChat(nil)
+	if err != nil {
+		a.failed(w, "join chat", err)
+		return
+	}
+	dl := a.discussLock(pid)
+	dl.Lock()
+	seat, err := c.n.JoinSeat(provider, req.SessionID)
+	dl.Unlock()
+	switch {
+	case errors.Is(err, node.ErrSessionManaged):
+		writeCodedError(w, http.StatusConflict, "join_managed")
+		return
+	case errors.Is(err, node.ErrSeatLimit):
+		writeCodedError(w, http.StatusConflict, "join_full")
+		return
+	case err != nil:
+		a.failed(w, "join chat", err)
+		return
+	}
+	joined = true
+	if err := a.registerJoined(c.n, req.SessionID, provider, dir); err != nil {
+		// The seat stays: the session's next registration reaches it.
+		a.log.Warn("register a joined session", "session", req.SessionID, "project", pid, "err", err)
+	}
+	a.changed(pid)
+	out := joinResult{Project: pid, Chat: chat.ID, Topic: req.Topic, Seat: seat.ID, Label: seat.Label}
+	for _, s := range c.n.Seats() {
+		out.Participants = append(out.Participants, joinParticipant{Seat: s.ID, Label: s.Label, Provider: s.Provider, Status: s.Status,
+			Joined: s.Joined, Self: s.ID == seat.ID})
+	}
+	writeJSON(w, out)
+}
+
+// registerJoined makes joined session sid live in n now: as it is registered in
+// another context, else (its hooks do not run) from folder, taking its messages
+// at its next event.
+func (a *App) registerJoined(n *node.Node, sid, provider, folder string) error {
+	if _, live := n.SessionLive(sid); live {
+		return nil
+	}
+	for _, c := range a.routeContexts() {
+		if ok, err := n.AdoptSession(c.n, sid); ok || err != nil {
+			return err
+		}
+	}
+	_, err := n.RegisterSession(node.SessionRequest{SessionID: sid, Provider: provider, Folder: folder})
+	return err
+}
+
+// leaveChat serves POST /leave: the calling session leaves the shared local chats
+// it joined (chat: that one). Its messages there stay in history.
+func (a *App) leaveChat(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID string `json:"session_id"`
+		Seat      string `json:"seat"`
+		AgentID   string `json:"agent_id"`
+		Chat      string `json:"chat"`
+	}
+	if !decode(w, r, &req) || !joinCaller(w, req.SessionID, req.Seat, req.AgentID) {
+		return
+	}
+	mu := a.ownerLock(req.SessionID)
+	mu.Lock()
+	defer mu.Unlock()
+	type left struct {
+		Project string `json:"project"`
+		Label   string `json:"label"`
+	}
+	out := []left{}
+	ctxs := a.routeContexts()
+	for _, c := range joinedContexts(ctxs, req.SessionID) {
+		if req.Chat != "" && !c.n.OwnsChat(req.Chat) {
+			continue
+		}
+		seat := c.n.JoinedSeat(req.SessionID)
+		label := ""
+		for _, s := range c.n.Seats() {
+			if s.ID == seat {
+				label = s.Label
+			}
+		}
+		if err := c.n.RemoveSeat(seat); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
+			a.failed(w, "leave chat", err)
+			return
+		}
+		// Registered here only because it joined: over, when it lives elsewhere.
+		folder := a.sessionFolder(req.SessionID)
+		if own, rerr := route(ctxs, selector{folder: folder}); rerr == nil && own.id != c.id && !(c.chat != nil && slices.Contains(c.chat.Sessions, req.SessionID)) {
+			if _, live := own.n.SessionLive(req.SessionID); live {
+				if err := c.n.EndSession(req.SessionID); err != nil && !errors.Is(err, node.ErrUnknownSession) {
+					a.log.Warn("end a session that left", "session", req.SessionID, "project", c.id, "err", err)
+				}
+			}
+		}
+		a.changed(c.id)
+		out = append(out, left{Project: c.id, Label: label})
+	}
+	if len(out) == 0 {
+		writeCodedError(w, http.StatusNotFound, "not_joined")
+		return
+	}
+	writeJSON(w, map[string]any{"left": out})
+}
+
+// joinedContexts is the contexts of ctxs session joined (node.JoinSeat).
+func joinedContexts(ctxs []routeCtx, session string) []routeCtx {
+	var out []routeCtx
+	for _, c := range ctxs {
+		if c.n.JoinedSeat(session) != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// sessionFolder is the folder live session sid works in, "" for a session no
+// context has. A context it only joined may name the chat's folder instead
+// (node.RegisterSession), so the others come first.
+func (a *App) sessionFolder(sid string) string {
+	joined := ""
+	for _, c := range a.routeContexts() {
+		s, ok := c.n.SessionLive(sid)
+		switch {
+		case !ok:
+		case c.n.JoinedSeat(sid) == "":
+			return s.Folder
+		case joined == "":
+			joined = s.Folder
+		}
+	}
+	return joined
+}

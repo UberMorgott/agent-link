@@ -193,6 +193,9 @@ func (a *App) discussContextLocked(ctx context.Context, req discussRequest, dir 
 		pid = a.localProjectOfLocked(tree.Main)
 	}
 	folderless := pid == "" && !a.projectFolderLocked(dir) && tree.Top == ""
+	if req.join && folderless && req.Topic == "" {
+		return "", false, errTopicNeeded
+	}
 	owner := discussOwner(req)
 	needChat := owner != nil || req.Topic != "" || fresh || folderless
 	now := time.Now()
@@ -792,6 +795,8 @@ func seatWaits(s node.SeatView) bool {
 	switch {
 	case s.Status == node.SeatRunning || s.TurnQueued:
 		return true
+	case s.Joined && s.Status == node.SeatOffline:
+		return false // its session is gone: nothing runs for it
 	case s.Status == node.SeatNeedsHuman || s.Status == node.SeatPaused:
 		return false
 	}

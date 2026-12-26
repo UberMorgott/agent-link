@@ -271,6 +271,11 @@ func TestDiscussGeminiAndCallerKind(t *testing.T) {
 	if s := h.app.projects[person.Project].n.Seats(); len(s) != 1 || s[0].Provider != node.ProviderAgy || s[0].Label != "Gemini" {
 		t.Fatalf("seats %+v", s)
 	}
+	// While its turn answers this very chain the seat is not asked again (DiscussSeat).
+	eventuallyApp(t, "the first turn to end", func() bool {
+		s := h.app.projects[person.Project].n.Seats()[0]
+		return !s.LastTurn.IsZero() && s.Status != node.SeatRunning
+	})
 	code, agent, raw := post(map[string]any{"provider": "agy", "agent": true})
 	if code != http.StatusOK || kind(agent) != node.AuthorAgent || agent.Seat != person.Seat {
 		t.Fatalf("an agent without a session: %d %s", code, raw)
