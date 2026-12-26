@@ -6,7 +6,7 @@ import { defineStore } from 'pinia'
 import { useToast, type Toast } from '@nuxt/ui/composables/useToast'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { api, chatPath, projectPath } from '@/lib/api'
-import { authorLabel, isUnread, legacyPeerOld, others, preview } from '@/lib/chat'
+import { authorLabel, isNews, isUnread, legacyPeerOld, others, preview } from '@/lib/chat'
 import { currentRoute, openChat, openProject } from '@/lib/nav'
 import { confirmAction } from '@/lib/confirm'
 import { isShared } from '@/lib/localChats'
@@ -137,7 +137,8 @@ export const useInboxStore = defineStore('inbox', () => {
   function readOf(pid: string, id: string): number { return reads.value[chatKey(pid, id)] || 0 }
   // unreadCount is how many of a project's chats have news for this member.
   function unreadCount(pid: string): number {
-    return (projects.chats[pid] || []).filter((c) => isUnread(c, openKey() === chatKey(pid, c.id), readOf(pid, c.id))).length
+    const shared = isShared(projects.byID(pid))
+    return (projects.chats[pid] || []).filter((c) => isUnread(c, openKey() === chatKey(pid, c.id), readOf(pid, c.id), shared)).length
   }
 
   // Legacy two-person chats still ask their only peer by default. Project
@@ -461,13 +462,13 @@ export const useInboxStore = defineStore('inbox', () => {
     })
   }
 
-  // processIncomingChats announces the chats' new incoming messages, by project.
+  // processIncomingChats announces the chats' news (isNews), by project.
   function processIncomingChats(byProject: Record<string, ChatInfo[]>) {
     const node = app.self
     // Nothing is announced before the first chats have arrived: they seed.
     if (!node || !Object.keys(byProject).length) return
     const items = Object.entries(byProject).flatMap(([pid, list]) => (list || [])
-      .filter((c) => c.last_message && c.last_message.direction === 'in')
+      .filter((c) => isNews(c, isShared(projects.byID(pid))))
       .map((c) => ({
         notificationID: c.last_message!.id, project: pid, chat: c.id, message: c.last_message!.id,
         from: authorLabel(c.last_message!, node), body: preview(c.last_message!.body, 120),

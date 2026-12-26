@@ -114,7 +114,7 @@ describe('a shared local chat', () => {
       said('m1', 1, '', '', {
         ...ask, seat_delivery: [
           { seat: 'seat-a', label: 'Claude Code', state: 'delivered' },
-          { seat: 'seat-b', label: 'Codex', state: 'queued' },
+          { seat: 'seat-b', label: 'Codex', state: 'queued', paused: true, reason: 'лимит ходов' },
           { seat: 'seat-g', label: 'Gemini', state: 'failed', reason: 'сессия закрыта' },
         ],
       }),
@@ -126,7 +126,8 @@ describe('a shared local chat', () => {
     expect($$('[data-message-id="m1"] .msg-seats-sum > span').map((s) => [s.className, s.textContent!.trim()])).toEqual([
       ['delivered', '1 inbox.seats.delivered'], ['queued', '1 inbox.seats.queued'], ['failed', '1 inbox.seats.failed'],
     ])
-    expect(rows()).toEqual(['Codex: inbox.seats.queued', 'Gemini: inbox.seats.failed — сессия закрыта inbox.seats.open'])
+    expect(rows()).toEqual(['Codex: inbox.seats.queued — лимит ходов inbox.seats.open', 'Gemini: inbox.seats.failed — сессия закрыта'])
+    expect($('[data-seat-delivery="seat-b"]')!.classList.contains('paused')).toBe(true)
     expect(sum.getAttribute('aria-expanded')).toBe('false')
     sum.click()
     await settle()
@@ -279,6 +280,21 @@ describe('a shared local chat', () => {
     await settle()
     expect($('[data-seat="seat-a"]')!.textContent).toContain('project.agents.joined · project.agents.status.idle')
     expect($('#seat_start_seat-g')).toBeNull()
+  })
+
+  it('offers Start in the agents dialog for managed needs_human (without error) and paused seats', async () => {
+    const api = await openLocal()
+    api.backend.seats.LOCAL = [
+      { id: 'seat-h', provider: 'codex', label: 'Codex', status: 'needs_human', session_id: 'x', error: '' },
+      { id: 'seat-p', provider: 'claude', label: 'Claude', status: 'paused', session_id: 'c' },
+    ]
+    await useProjectsStore().refreshSeats('LOCAL')
+    $<HTMLButtonElement>('#chat_seats')!.click()
+    await settle()
+    expect($('#seat_start_seat-h')).not.toBeNull()
+    expect($('#seat_start_seat-p')).not.toBeNull()
+    expect($('[data-seat="seat-h"] .needs_human')).not.toBeNull()
+    expect($('[data-seat="seat-p"] .paused')).not.toBeNull()
   })
 
   it('opens a shared topic for writing, but not its archive snapshot', async () => {

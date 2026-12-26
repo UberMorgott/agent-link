@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { AGENT_STATUS_VERSION, SESSIONS, SUBAGENTS, activityDot, agentDot, agentName, agentStateText, agentTime, counted, countsText, duration, groupAgents, groupStateText, olderPeerRow, worstState } from '@/lib/agents'
+import { AGENT_STATUS_VERSION, SESSIONS, SUBAGENTS, activityDot, agentDot, agentName, agentStateText, agentTime, counted, countsText, duration, groupAgents, groupStateText, olderPeerRow, seatDoing, seatProblem, seatStartable, seatState, seatStatusText, worstState } from '@/lib/agents'
 import { runtime } from '@/lib/runtime'
+import type { SeatView } from '@/types'
 import { readFileSync } from 'node:fs'
 
 // The real strings (internal/app/strings.go).
@@ -16,6 +17,7 @@ const AGENT_STRINGS: Record<string, string> = {
   'inbox.agents.doing.queued': 'ждёт очереди',
   'inbox.agents.doing.idle': 'ждёт вопроса',
   'inbox.agents.doing.paused': 'на паузе',
+  'inbox.agents.doing.hop_limit': 'пауза (лимит ходов)',
   'inbox.agents.doing.stopped': 'остановлен',
   'inbox.agents.doing.off': 'запустится по вопросу',
   'inbox.agents.doing.needs_human': 'нужен человек',
@@ -41,6 +43,14 @@ const AGENT_STRINGS: Record<string, string> = {
   'inbox.agents.dur.m': '{n} мин',
   'inbox.agents.dur.h': '{n} ч',
   'inbox.agents.dur.d': '{n} дн',
+  'project.agents.joined': 'открытая сессия',
+  'project.agents.status.running': 'отвечает',
+  'project.agents.status.queued': 'ждёт очереди',
+  'project.agents.status.retry': 'прошлая попытка не дала ответа — повтор в {at}',
+  'project.agents.status.closed': 'не открыт — ответит, когда его спросят',
+  'project.agents.status.away': 'не на связи — сообщения подождут',
+  'project.agents.status.paused': 'пауза — цепочка агентов дошла до лимита, нужен человек',
+  'project.agents.status.needs_human': 'ходы не удались — нажмите «Запустить»',
 }
 
 beforeEach(() => { runtime.strings = { ...AGENT_STRINGS } })
@@ -71,18 +81,46 @@ describe('agent rows', () => {
     expect(countsText(undefined)).toBe('Количество неизвестно')
   })
 
-  it('color the dot green at work, yellow idle, grey with no session, and the button by the worst', () => {
+  it('color the dot green at work, yellow idle, amber paused, grey with no session, and the button by the worst', () => {
     expect(['thinking', 'edit', 'command', 'read', 'waiting', 'subagents', 'queued', 'idle', 'paused', 'needs_human', 'off', 'stopped'].map(agentDot))
-      .toEqual(['running', 'running', 'running', 'running', 'running', 'running', 'running', 'idle', 'idle', 'needs_human', 'off', 'off'])
+      .toEqual(['running', 'running', 'running', 'running', 'running', 'running', 'running', 'idle', 'paused', 'needs_human', 'off', 'off'])
     expect(['running', 'queued', 'stale', 'waiting', 'presence', 'idle'].map(activityDot))
       .toEqual(['running', 'running', 'idle', 'idle', 'idle', 'idle'])
     expect(worstState(['running', 'running'])).toBe('working')
     expect(worstState(['running', 'idle'])).toBe('idle')
     expect(worstState(['running', 'idle', 'off'])).toBe('off')
+    expect(worstState(['running', 'paused', 'off'])).toBe('paused')
     // One that needs a person comes before all of them.
-    expect(worstState(['running', 'needs_human', 'off'])).toBe('needs_human')
+    expect(worstState(['running', 'paused', 'needs_human', 'off'])).toBe('needs_human')
     expect(groupAgents([{ provider: 'codex', state: 'command' }, { provider: 'codex', state: 'needs_human' }], 'x', true)[0]!.agent.state).toBe('needs_human')
     expect(worstState([])).toBe('none')
+  })
+
+  it('format seat status, queued turns, retry time, hop-limit wording and startability', () => {
+    const now = Date.parse('2026-09-29T10:00:00Z')
+    vi.useFakeTimers({ now, toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const seat = (extra: Partial<SeatView>): SeatView => ({ id: 's1', provider: 'codex', label: 'Codex', status: 'closed', session_id: 'sid', ...extra })
+    expect(seatState(seat({ status: 'running', turn_queued: true }))).toBe('queued')
+    expect(seatStatusText(seat({ status: 'running', turn_queued: true }))).toBe('ждёт очереди')
+    expect(seatDoing(seat({ status: 'running', turn_queued: true }))).toBe('ждёт очереди')
+    expect(seatStatusText(seat({ status: 'running' }))).toBe('отвечает')
+    expect(seatStatusText(seat({ status: 'closed', retry_at: '2026-09-29T10:05:00Z' }))).toMatch(/^прошлая попытка не дала ответа — повтор в \d\d:\d\d$/)
+    expect(seatStatusText(seat({ status: 'closed', retry_at: '0001-01-01T00:00:00Z' }))).toBe('не открыт — ответит, когда его спросят')
+    expect(seatStatusText(seat({ status: 'closed', joined: true, retry_at: '2026-09-29T10:05:00Z' }))).toBe('открытая сессия · не на связи — сообщения подождут')
+    expect(seatDoing(seat({ status: 'paused' }))).toBe('пауза (лимит ходов)')
+    expect(seatProblem(seat({ status: 'paused' }))).toBe('пауза (лимит ходов)')
+    expect(seatDoing(seat({ status: 'closed', joined: true }))).toBe('не на связи')
+    expect(seatStartable(seat({ status: 'needs_human', error: '' }))).toBe(true)
+    expect(seatStartable(seat({ status: 'paused' }))).toBe(true)
+    expect(seatStartable(seat({ status: 'stopped' }))).toBe(true)
+    expect(seatStartable(seat({ status: 'stopped', joined: true }))).toBe(true)
+    expect(seatStartable(seat({ status: 'closed', session_id: '' }))).toBe(true)
+    expect(seatStartable(seat({ status: 'closed', error: 'boom' }))).toBe(true)
+    expect(seatStartable(seat({ status: 'closed' }))).toBe(false)
+    expect(seatStartable(seat({ status: 'needs_human', joined: true }))).toBe(false)
+    expect(seatStartable(seat({ status: 'paused', joined: true }))).toBe(false)
+    expect(seatStartable(seat({ status: 'closed', joined: true, session_id: '' }))).toBe(false)
   })
 
   it('say an idle agent waits for its subagents', () => {

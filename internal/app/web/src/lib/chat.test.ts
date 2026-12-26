@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
-  ACTIVITY_EXPIRE_MS, CHAT_COLORS, CONCURRENT_MS, activityLines, activityText, agentTree, attemptText, authorTitle, chatName, keepLastKnown, liveJobs, messageTick,
+  ACTIVITY_EXPIRE_MS, CHAT_COLORS, CONCURRENT_MS, activityLines, activityText, agentTree, attemptText, authorTitle, chatName, isNews, isUnread, keepLastKnown, liveJobs, messageTick,
   presenceLines, projectDot, ticksFor, whoColor, whoName, workingLines,
   type ActivityLine,
 } from './chat'
@@ -278,5 +278,30 @@ describe('member colors and authors', () => {
     expect(messageTick({ ...m, held: true }, info)!.state).toBe('held')
     expect(messageTick({ ...m, kind: 'chat_open' }, info)).toBeNull()
     expect(messageTick(m, { ...info, legacy: true })).toBeNull()
+  })
+})
+
+describe('news and unread predicates', () => {
+  const mk = (last_message?: Partial<ChatMessage>, last_seq = 2): ChatInfo => ({
+    id: 'c1', last_seq,
+    last_message: last_message ? { id: 'm1', seq: last_seq, from: 'me', created_at: '', ...last_message } : undefined,
+  })
+  it('treats local agent replies as news only in shared local chats and keeps network rules', () => {
+    const localAgent = mk({ direction: 'out', author_kind: 'agent' })
+    const localWorker = mk({ direction: 'out', author_kind: 'worker' })
+    const localHuman = mk({ direction: 'out', author_kind: 'human' })
+    const netIn = mk({ direction: 'in', from: 'bob', author_kind: 'human' })
+    expect(isNews(localAgent, true)).toBe(true)
+    expect(isNews(localWorker, true)).toBe(true)
+    expect(isNews(localAgent, false)).toBe(false)
+    expect(isNews(localHuman, true)).toBe(false)
+    expect(isNews(netIn, false)).toBe(true)
+    expect(isNews(mk(), true)).toBe(false)
+    expect(isUnread(localAgent, false, 1, true)).toBe(true)
+    expect(isUnread(localAgent, true, 1, true)).toBe(false)
+    expect(isUnread(localAgent, false, 2, true)).toBe(false)
+    expect(isUnread(localAgent, false, 1, false)).toBe(false)
+    expect(isUnread(localHuman, false, 1, true)).toBe(false)
+    expect(isUnread(netIn, false, 1, false)).toBe(true)
   })
 })
