@@ -467,6 +467,13 @@ func (n *Node) joinedReason(sid string) string {
 	return "сеанс сейчас разбудят"
 }
 
+// AnswersAlone reports whether joined session sid takes a message without its
+// person: it is live, and busy (at its next step) or can be woken (joinedReason).
+func (n *Node) AnswersAlone(sid string) bool {
+	s, live := n.SessionLive(sid)
+	return live && (!s.Idle || n.nudger != nil && s.Terminal != "" || s.Wake != WakeNextEvent || s.Inbox)
+}
+
 // SeatUnreachable is why joined seat takes nothing now, its session being out
 // of contact; "" while it is live, or for a seat the node runs.
 func (n *Node) SeatUnreachable(seat string) string {

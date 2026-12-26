@@ -157,6 +157,35 @@ func TestInviteReusesParticipants(t *testing.T) {
 	h.wantCode(t, "/invite", map[string]any{"session_id": "s-9", "source": "claude", "chat": in.Chat, "with": []string{"codex"}, "body": "q"}, http.StatusNotFound, "not_joined")
 }
 
+// A joined session that would wait for its person, its window closed or
+// nothing waking it, is not counted on: an agent agent-link runs answers.
+func TestInviteNeedsNoWindow(t *testing.T) {
+	runner := &answerRunner{}
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = runner })
+	dir := repoDir(t)
+	x := joinAs(t, h, map[string]any{"session_id": "x-1", "source": "codex", "folder": dir})
+	hookSession(t, h, map[string]any{"session_id": "x-1", "provider": "codex", "folder": dir, "wake": "next-event", "idle": true})
+	n := h.app.projects[x.Project].n
+	if s, live := n.SessionLive("x-1"); !live || !s.Idle || n.AnswersAlone("x-1") {
+		t.Fatalf("session %+v live %v", s, live)
+	}
+	me := map[string]any{"session_id": "s-1", "source": "claude", "folder": dir, "with": []string{"codex"}, "body": "one"}
+	in := inviteAs(t, h, me)
+	wantLabels(t, in, "Codex", "Claude Code", "Codex 2+")
+	if ask := posted(t, h, in, "one")[0].AskSeats; len(ask) != 1 || ask[0] == x.Seat {
+		t.Fatalf("asked %q", ask)
+	}
+	if err := n.EndSession("x-1"); err != nil {
+		t.Fatal(err)
+	}
+	me["body"] = "two"
+	in = inviteAs(t, h, me)
+	wantLabels(t, in, "Codex", "Claude Code", "Codex 2")
+	if ask := posted(t, h, in, "two")[0].AskSeats; len(ask) != 1 || ask[0] == x.Seat {
+		t.Fatalf("asked %q", ask)
+	}
+}
+
 // A turn agent-link runs invites into its own chat, named by its seat or by
 // its session alone.
 func TestInviteFromSeat(t *testing.T) {

@@ -359,7 +359,8 @@ There is no wait tool: the hooks tell a live session about new messages.
 
 1. The calling open session joins the shared local chat, as `join` does: the folder's, or the project's
    chat of `topic` (created when missing), or `chat`, one it joined before.
-2. For each provider in `with` an agent already in the chat is asked: every open session of it that joined,
+2. For each provider in `with` an agent already in the chat is asked: every open session of it that joined
+   (not one that would wait for its person: closed, or nothing wakes it),
    else the one agent-link runs. When there is none, agent-link adds one and runs it itself, no window
    needed. The caller's own provider means another agent of it.
 3. `body` is posted once and asks all of them. The answers reach the caller through its hooks; go on with

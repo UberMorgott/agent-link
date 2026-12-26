@@ -244,7 +244,7 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 		}
 	}
 	for _, provider := range with {
-		seats := seatsToInvite(p.n.Seats(), provider, p.seat)
+		seats := seatsToInvite(p.n, provider, p.seat)
 		if len(seats) == 0 {
 			// It starts once the message is queued for it (discuss).
 			view, err := p.n.AddSeat(node.SeatRequest{Provider: provider, Defer: true})
@@ -288,14 +288,16 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 }
 
 // seatsToInvite is who of provider is asked but self: the open sessions that
-// joined, all of them, else a seat agent-link runs. Unlike a discuss
-// (node.DiscussSeat) the caller waits for no one, so one that waits for an
-// answer itself, or is busy in the same chain, is asked too: it answers next.
-func seatsToInvite(seats []node.SeatView, provider, self string) []string {
+// joined, all of them, else a seat agent-link runs. A session that would wait
+// for its person (closed, or nothing wakes it) does not count: an invite needs
+// no one at a window. Unlike a discuss (node.DiscussSeat) the caller waits for
+// no one, so one that waits for an answer itself, or is busy in the same
+// chain, is asked too: it answers next.
+func seatsToInvite(n *node.Node, provider, self string) []string {
 	var joined, managed []string
-	for _, s := range seats {
+	for _, s := range n.Seats() {
 		switch {
-		case s.ID == self || s.Provider != provider:
+		case s.ID == self || s.Provider != provider || s.Joined && !n.AnswersAlone(s.SessionID):
 		case s.Joined:
 			joined = append(joined, s.ID)
 		case managed == nil:
