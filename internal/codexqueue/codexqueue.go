@@ -149,9 +149,12 @@ func (q *Queue) WakeImages(ctx context.Context, home, thread, text string, image
 		args = append(args, "--image", img)
 	}
 	msg, err := run(ctx, exe, home, args)
-	if err != nil && msg == daemonMissed {
+	if err != nil && !errors.Is(err, ErrUnconfirmed) && daemonRefused(msg) {
 		// Nothing was queued: name the daemon of this home, no look for it.
 		msg, err = run(ctx, exe, home, append(args, "--remote", "unix://"))
+	}
+	if errors.Is(err, ErrUnconfirmed) {
+		return fmt.Errorf("codex queue: %w", err)
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -167,6 +170,33 @@ func (q *Queue) WakeImages(ctx context.Context, home, thread, text string, image
 	return nil
 }
 
+// Startup warnings can precede the refusal. A second error makes retry unsafe.
+func daemonRefused(msg string) bool {
+	found := false
+	for line := range strings.Lines(msg) {
+		line = strings.TrimSpace(line)
+		if line == daemonMissed {
+			found = true
+		} else if strings.HasPrefix(strings.ToLower(line), "error:") {
+			return false
+		}
+	}
+	return found
+}
+
+func responseLost(msg string) bool {
+	msg = strings.ToLower(msg)
+	if i := strings.LastIndex(msg, "\nerror:"); i >= 0 {
+		msg = msg[i+1:]
+	}
+	for _, s := range []string{"response lost", "lost response", "broken pipe", "connection reset", "unexpected eof", "end of file", "timed out waiting for response"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return msg == "eof" || strings.HasSuffix(msg, ": eof")
+}
+
 // run returns stderr only. A failed start or the daemon refusal is known
 // to precede submission. A timeout or lost response can follow it.
 func run(ctx context.Context, exe, home string, args []string) (string, error) {
@@ -180,7 +210,8 @@ func run(ctx context.Context, exe, home string, args []string) (string, error) {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	msg := strings.TrimSpace(stderr.String())
-	if err != nil && cmd.Process != nil && msg != daemonMissed {
+	if err != nil && cmd.Process != nil && (ctx.Err() != nil || cmd.ProcessState == nil ||
+		!cmd.ProcessState.Exited() || runtime.GOOS == "windows" && int64(cmd.ProcessState.ExitCode()) >= 0x80000000 || responseLost(msg)) {
 		err = fmt.Errorf("%w: %w", ErrUnconfirmed, err)
 	}
 	return msg, err

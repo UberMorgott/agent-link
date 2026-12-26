@@ -34,12 +34,16 @@ func fakeCodex(version string, args []string) int {
 			return 1
 		}
 		if os.Getenv("FAKE_CODEX_DAEMON") != "" && !strings.HasSuffix(strings.Join(args, " "), " --remote unix://") {
+			fmt.Fprintln(os.Stderr, "warning: unexpected EOF on startup")
 			fmt.Fprintln(os.Stderr, "Error: cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote")
 			return 1
 		}
 		line := strings.Join(args, "|") + "|home=" + os.Getenv("CODEX_HOME")
 		if err := os.WriteFile(os.Getenv("FAKE_CODEX_OUT"), []byte(line), 0o600); err != nil {
 			return 2
+		}
+		if os.Getenv("FAKE_CODEX_HANG") != "" {
+			time.Sleep(time.Minute)
 		}
 		if os.Getenv("FAKE_CODEX_LOST") != "" {
 			fmt.Println(daemonMissed)
@@ -96,7 +100,7 @@ func TestQueueWake(t *testing.T) {
 	q.now = func() time.Time { return clock }
 	fail := func(wait time.Duration) {
 		t.Helper()
-		if err := q.Wake(context.Background(), "", "thread-1", "hi"); err == nil || !strings.Contains(err.Error(), "thread not found") {
+		if err := q.Wake(context.Background(), "", "thread-1", "hi"); err == nil || errors.Is(err, ErrUnconfirmed) || !strings.Contains(err.Error(), "thread not found") {
 			t.Fatalf("failed wake: %v", err)
 		}
 		clock = clock.Add(wait - time.Second)
@@ -216,11 +220,52 @@ func TestQueueLostResponseDoesNotResubmit(t *testing.T) {
 	q, out := fake(t, "0.180.0")
 	t.Setenv("FAKE_CODEX_LOST", "1")
 	err := q.Wake(t.Context(), t.TempDir(), "thread-1", "hi")
-	if !errors.Is(err, ErrUnconfirmed) {
+	if !errors.Is(err, ErrUnconfirmed) || !q.Ready() {
 		t.Fatalf("lost response: %v", err)
 	}
 	got, err := os.ReadFile(out)
 	if err != nil || strings.Contains(string(got), "--remote") {
 		t.Fatalf("unexpected submission %q: %v", got, err)
+	}
+}
+
+func TestQueueFailureClassification(t *testing.T) {
+	for _, msg := range []string{"Error: thread not found", "Error: connection refused", "SQLite error: database locked", "error: invalid argument"} {
+		if responseLost(msg) || daemonRefused(msg) {
+			t.Errorf("ordinary failure: %s", msg)
+		}
+	}
+	for _, msg := range []string{"Error: EOF", "unexpected EOF", "broken pipe", "lost response", "connection reset by peer"} {
+		if !responseLost(msg) {
+			t.Errorf("possible submission: %s", msg)
+		}
+	}
+	for _, msg := range []string{"prefix " + daemonMissed, daemonMissed + " suffix", daemonMissed + "\nError: other", "error: other\r\n" + daemonMissed} {
+		if daemonRefused(msg) {
+			t.Errorf("unsafe daemon retry: %s", msg)
+		}
+	}
+}
+
+func TestQueueCanceledAfterSubmit(t *testing.T) {
+	q, out := fake(t, "0.180.0")
+	t.Setenv("FAKE_CODEX_HANG", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- q.Wake(ctx, "", "thread-1", "hi") }()
+	for {
+		if _, err := os.Stat(out); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("queue stopped before submission: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("canceled after submission: %v", err)
 	}
 }
