@@ -224,7 +224,7 @@ func (r *ThreadRecord) Tick(now time.Time) bool {
 	}
 	jump := r.f.Swept.After(now) || now.Sub(r.f.Swept) > maxSweepGap
 	for _, e := range r.f.Threads {
-		jump = jump || e.Archived.After(now) || e.Counted.After(now)
+		jump = jump || !e.Keep && (e.Archived.After(now) || e.Counted.After(now)) // a kept one was dealt with
 	}
 	for id, e := range r.f.Threads {
 		if jump && !e.Archived.IsZero() {
