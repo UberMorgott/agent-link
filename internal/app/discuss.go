@@ -185,15 +185,18 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	}
 	send.AskSeats = []string{seat}
 	message, err := c.n.SendRequest(send)
-	if err != nil {
+	if message.ID == "" {
 		if added {
-			if removeErr := c.n.RemoveSeat(seat); removeErr != nil && !errors.Is(removeErr, node.ErrUnknownSeat) {
+			if removeErr := c.n.UndoSeat(seat); removeErr != nil && !errors.Is(removeErr, node.ErrUnknownSeat) {
 				a.log.Warn("discuss: remove the new seat", "seat", seat, "err", removeErr)
 			}
 		}
 		mu.Unlock()
 		a.failed(w, "discuss message", err)
 		return
+	}
+	if err != nil { // sent; the seats' queue is saved again later
+		a.log.Warn("discuss message", "id", message.ID, "err", err)
 	}
 	queued := discussQueued(c.n, seat)
 	if !queued && message.HoldReason == "" {

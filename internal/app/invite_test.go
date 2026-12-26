@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -596,6 +599,98 @@ func TestJoinTakenBackRestoresRecord(t *testing.T) {
 	if got := record(); !slices.Equal(got.Sessions, want) || !got.LastUsed.Equal(others) {
 		t.Fatalf("left %+v, want %q at %v", got, want, others)
 	}
+}
+
+// logHook is a log that calls f with each message.
+type logHook struct {
+	slog.Handler
+	f func(string)
+}
+
+func (logHook) Enabled(context.Context, slog.Level) bool { return true }
+func (l logHook) Handle(_ context.Context, r slog.Record) error {
+	l.f(r.Message)
+	return nil
+}
+func (l logHook) WithAttrs([]slog.Attr) slog.Handler { return l }
+
+// A discuss that posts nothing gives back the place its new agent took from a
+// participant out of contact; one whose message is in the chat keeps the agent,
+// though the queue could not be saved at once, and is answered as sent.
+func TestDiscussFailureInFullChat(t *testing.T) {
+	runner := &answerRunner{}
+	var onAdded atomic.Pointer[func()]
+	h := projectsHarness(t, "alice", "", func(a *App) {
+		a.Launcher = runner
+		a.log = slog.New(logHook{slog.DiscardHandler, func(m string) {
+			if m != "seat added" {
+				return
+			}
+			if f := onAdded.Swap(nil); f != nil {
+				(*f)()
+			}
+		}})
+	})
+	dir := repoDir(t)
+	localProjectForTest(t, h, "Site", dir)
+	gone := joinAs(t, h, map[string]any{"session_id": "gone", "source": "codex", "folder": dir})
+	n := h.app.projects[gone.Project].n
+	fillSeats(t, n)
+	if err := n.EndSession("gone"); err != nil {
+		t.Fatal(err)
+	}
+	ask := func() (int, string) {
+		return h.do(t, http.MethodPost, "/discuss", jsonOf(t, map[string]any{"folder": dir, "provider": "gemini", "body": "what now"}), nil)
+	}
+	data := h.app.projectDir(gone.Project)
+	found, err := filepath.Glob(filepath.Join(data, "*", gone.Chat, "messages"))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("messages %q, %v", found, err)
+	}
+	// away puts path aside, with a folder nothing replaces in its place when block.
+	away := func(path string, block bool) (back func() error) {
+		if err := os.Rename(path, path+".away"); err != nil {
+			t.Error(err)
+		}
+		if block {
+			if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+				t.Error(err)
+			}
+		}
+		return func() error { return errors.Join(os.RemoveAll(path), os.Rename(path+".away", path)) }
+	}
+
+	back := away(found[0], false)
+	if code, raw := ask(); code < 400 {
+		t.Fatalf("discuss: %d %s", code, raw)
+	}
+	if err := back(); err != nil {
+		t.Fatal(err)
+	}
+	if n.JoinedSeat("gone") != gone.Seat || len(n.Seats()) != 8 {
+		t.Fatalf("left %+v", n.Seats())
+	}
+
+	broken := func() { back = away(filepath.Join(data, "seats.json"), true) } // saved with the agent, not with its queue
+	onAdded.Store(&broken)
+	code, raw := ask()
+	if err := back(); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		ID   string `json:"id"`
+		Seat string `json:"seat"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); code != http.StatusOK || err != nil {
+		t.Fatalf("discuss: %d %s", code, raw)
+	}
+	if m := posted(t, h, inviteResult{joinResult: gone}, "what now"); len(m) != 1 || m[0].ID != got.ID ||
+		!slices.ContainsFunc(n.Seats(), func(s node.SeatView) bool { return s.ID == got.Seat }) {
+		t.Fatalf("answered %+v, messages %+v, seats %+v", got, m, n.Seats())
+	}
+	eventuallyApp(t, "the agent's turn with the message", func() bool {
+		return slices.ContainsFunc(runner.prompts(), func(p string) bool { return strings.Contains(p, "what now") })
+	})
 }
 
 // waitsForChat waits until a call holds binding pid (App.discussWaiters).
