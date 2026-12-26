@@ -452,6 +452,39 @@ func TestInviteRetryIsOfOnePlace(t *testing.T) {
 	}
 }
 
+// A session that moves to another folder while its invite waits for its thread
+// is asked for where the call was made: the key and the chat are of one place.
+func TestInviteStaysWhereItWasMade(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	one, two := repoDir(t), repoDir(t)
+	first, second := localProjectForTest(t, h, "One", one), localProjectForTest(t, h, "Two", two)
+	req := map[string]any{"session_id": "s-1", "source": "claude", "with": []string{"codex"}, "body": "q"}
+	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": one})
+	free, _ := h.app.claims.try("s-1")
+	free = sync.OnceFunc(free)
+	defer free()
+	done := make(chan string, 1)
+	go func() {
+		_, raw := h.do(t, http.MethodPost, "/invite", jsonOf(t, req), nil)
+		done <- raw
+	}()
+	eventuallyApp(t, "the invite has its key", func() bool {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		return len(h.app.invites) == 1
+	})
+	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": two})
+	free()
+	var in inviteResult
+	if raw := <-done; json.Unmarshal([]byte(raw), &in) != nil || in.Project != first.ID {
+		t.Fatalf("invited %s, want project %s", raw, first.ID)
+	}
+	moved := inviteAs(t, h, req)
+	if moved.Repeated || moved.Project != second.ID || len(posted(t, h, in, "q")) != 1 || len(posted(t, h, moved, "q")) != 1 {
+		t.Fatalf("first %+v, moved %+v", in, moved)
+	}
+}
+
 // chatSessions is the sessions on record of the local chat of binding pid.
 func chatSessions(h *harness, pid string) []string {
 	h.app.mu.Lock()

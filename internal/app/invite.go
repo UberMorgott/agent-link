@@ -65,11 +65,10 @@ func (a *App) invitePlace(ctx context.Context, req inviteRequest) string {
 	if req.Seat != "" || req.Chat != "" {
 		return ""
 	}
-	dir := a.joinFolder(req.joinRequest)
-	if !filepath.IsAbs(dir) {
-		return dir // refused (joinShared)
+	if !filepath.IsAbs(req.Folder) {
+		return req.Folder // refused (joinShared)
 	}
-	dir = filepath.Clean(dir)
+	dir := filepath.Clean(req.Folder)
 	main := cmp.Or(gitwt.Of(ctx, dir).Main, dir)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -137,6 +136,13 @@ func (a *App) invite(w http.ResponseWriter, r *http.Request) {
 		// A turn agent-link runs may not say so (Codex filters the environment of
 		// its MCP servers): its session does.
 		req.Seat = a.managedSeat(req.SessionID)
+	}
+	if req.Seat == "" && req.Chat == "" {
+		// Once for the key and the join: the session may move in between.
+		if req.Folder = a.joinFolder(req.joinRequest); req.Folder == "" {
+			writeCodedError(w, http.StatusBadRequest, "session_folder")
+			return
+		}
 	}
 	call := a.inviteOnce(req, with, a.invitePlace(r.Context(), req))
 	call.mu.Lock()
