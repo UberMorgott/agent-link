@@ -165,11 +165,13 @@ type Session struct {
 	NativeSeen time.Time `json:"native_seen,omitzero"`
 	// Model, Terminal and TerminalPID: as in SessionRequest. Nudged are the
 	// messages the node nudged the session for (nudge.go), at most
-	// capNotedMax: none is nudged for twice.
+	// capNotedMax: none is nudged for twice. LogonID is the OS logon session
+	// that registered this session (no wall-clock math on reload).
 	Model       string   `json:"model,omitempty"`
 	Terminal    string   `json:"terminal,omitempty"`
 	TerminalPID int      `json:"terminal_pid,omitempty"`
 	Nudged      []string `json:"nudged,omitempty"`
+	LogonID     string   `json:"logon_id,omitempty"`
 }
 
 // maxSessionAgents bounds SessionRequest.Agents.
@@ -358,7 +360,10 @@ type PinSessionRequest struct {
 	SessionID string `json:"session_id"`
 }
 
-// bootTime is when this machine started; zero: unknown (a test sets it).
+// currentLogonID identifies the current OS logon session ("": unknown; tests replace it).
+var currentLogonID = systemLogonID
+
+// bootTime is when this machine started; zero: unknown (legacy fallback; a test sets it).
 var bootTime = systemBoot
 
 // bootSlack: bootTime counts back from the present clock; one corrected by
@@ -377,11 +382,17 @@ func openSessions(dir string) (*sessionRegistry, error) {
 	if err := readJSON(r.path, &list); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	logon := currentLogonID()
 	boot := bootTime()
 	for _, s := range list {
 		s.Inbox = false // its address was in memory only
-		if !boot.IsZero() && s.LastSeen.Before(boot.Add(-bootSlack)) {
-			s.TTLSec = 0 // its process ended with the last boot: out of contact until its next event
+		switch {
+		case s.LogonID != "":
+			if logon != "" && s.LogonID != logon {
+				s.TTLSec = 0 // its process ended with the last logon: out of contact until its next event
+			}
+		case !boot.IsZero() && s.LastSeen.Before(boot.Add(-bootSlack)):
+			s.TTLSec = 0 // legacy record without logon_id: its process ended with the last boot
 		}
 		r.sessions[s.SessionID] = &s
 	}
@@ -597,6 +608,7 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		n.sessionNative(req.SessionID)
 	}
 	now := time.Now().UTC()
+	logon := currentLogonID()
 	r := n.sess
 	r.mu.Lock()
 	s := r.sessions[req.SessionID]
@@ -607,6 +619,9 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		// registration keeps it live and changes nothing (no inbox, no idle
 		// state, no subagents of theirs) but the model, which only they see.
 		s.LastSeen, s.Model = now, cmp.Or(req.Model, s.Model)
+		if logon != "" {
+			s.LogonID = logon
+		}
 		err := r.saveLocked(now)
 		out := r.withPrimaryLocked(*s, now)
 		r.mu.Unlock()
@@ -635,6 +650,9 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 	seen := s.LastSeen // before this registration
 	s.Guest = guest
 	s.Provider, s.Folder, s.Area, s.Wake, s.TTLSec, s.LastSeen = req.Provider, filepath.Clean(req.Folder), area, req.Wake, ttl, now
+	if logon != "" {
+		s.LogonID = logon
+	}
 	switch {
 	case !req.Heartbeat:
 		s.LastActive = now

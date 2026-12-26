@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -145,7 +146,7 @@ func TestPausedAskSurvivesHookAck(t *testing.T) {
 	if len(got) != 1 || !got[0].Paused || !strings.Contains(FormatUnread(got[0]), "paused by the auto-hop limit (8): waits for a person, do not reply") {
 		t.Fatalf("listed %+v", got)
 	}
-	if granted, err := a.Deliver("t-1", []string{q.ID}); err != nil || len(granted) != 1 {
+	if granted, err := a.Deliver("t-1", []string{q.ID}, []string{q.ID}); err != nil || len(granted) != 1 {
 		t.Fatal(granted, err)
 	}
 	if d := seatDeliveries(t, a, chat.ID, q.ID)["Codex"]; d.State != SeatDeliveryQueued || !d.Paused || d.Reason != HoldText(HoldAutoLimit)+" (8)" {
@@ -160,7 +161,7 @@ func TestPausedAskSurvivesHookAck(t *testing.T) {
 	if got := list(); len(got) != 1 || !got[0].AsksYou {
 		t.Fatalf("released %+v", got)
 	}
-	if granted, err := a.Deliver("t-1", []string{q.ID}); err != nil || len(granted) != 1 {
+	if granted, err := a.Deliver("t-1", []string{q.ID}, nil); err != nil || len(granted) != 1 {
 		t.Fatal(granted, err)
 	}
 	if d := seatDeliveries(t, a, chat.ID, q.ID)["Codex"]; d.State != SeatDeliveryDelivered {
@@ -252,7 +253,7 @@ func TestWhyRetryCoversStartFailAndNoReply(t *testing.T) {
 	check(m1.ID)
 
 	// Reset and verify a turn that succeeds without answering the ask.
-	a.seatAck("", codex.ID, []string{m1.ID})
+	a.seatAck("", codex.ID, []string{m1.ID}, nil)
 	if _, err := a.StartSeat(codex.ID, false); err != nil {
 		t.Fatal(err)
 	}
@@ -344,5 +345,216 @@ func TestSessionFromBeforeBootIsOutOfContact(t *testing.T) {
 		if !s.live(time.Now()) {
 			t.Fatalf("out of contact without a boot time: %+v", s)
 		}
+	}
+}
+
+// A paused-copy ACK must never consume a released ask, under both interleavings:
+// (a) claim -> release -> ack(paused), and (b) list -> release -> claim -> ack(paused).
+func TestPausedCopyAckNeverConsumesReleasedAsk(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		claimFirst bool
+	}{
+		{name: "claim_release_ack", claimFirst: true},
+		{name: "list_release_claim_ack", claimFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, dir, p := t.TempDir(), t.TempDir(), newTestProject(t)
+			a := seatNodeOf(t, p, data, dir, &seatLauncher{})
+			one := joinLive(t, a, ProviderClaude, "s-1", dir)
+			two := joinLive(t, a, ProviderCodex, "t-1", dir)
+			chat, _ := a.NewProjectChat(nil)
+			q := deepAsk(t, a, chat.ID, newID(), one, two)
+
+			listed, err := a.UnreadFor(dir, "t-1", "", 10)
+			if err != nil || len(listed.Messages) != 1 || !listed.Messages[0].Paused || listed.Messages[0].AsksYou {
+				t.Fatalf("initial unread: %+v %v", listed.Messages, err)
+			}
+			claim := func() {
+				t.Helper()
+				if got, err := a.Claim(ClaimRequest{IDs: []string{q.ID}, SessionID: "t-1"}); err != nil || !slices.Equal(got, []string{q.ID}) {
+					t.Fatalf("claim: %v %v", got, err)
+				}
+			}
+			release := func() {
+				t.Helper()
+				if _, err := a.ResumeSeat(two.ID, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.claimFirst {
+				claim()
+				release()
+			} else {
+				release()
+				claim()
+			}
+			if _, err := a.Ack("", AckRequest{IDs: []string{q.ID}, Paused: []string{q.ID}, SessionID: "t-1"}); err != nil {
+				t.Fatal(err)
+			}
+			if d := seatDeliveries(t, a, chat.ID, q.ID)["Codex"]; d.State != SeatDeliveryQueued {
+				t.Fatalf("paused ack consumed released ask: %+v", d)
+			}
+			a.stop()
+
+			// Reload node: the released ask must appear once as actionable.
+			b := seatNodeOf(t, p, data, dir, &seatLauncher{})
+			if _, err := b.RegisterSession(SessionRequest{SessionID: "t-1", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, Idle: true}); err != nil {
+				t.Fatal(err)
+			}
+			after, err := b.UnreadFor(dir, "t-1", "", 10)
+			if err != nil || len(after.Messages) != 1 || after.Messages[0].ID != q.ID || !after.Messages[0].AsksYou || after.Messages[0].Paused {
+				t.Fatalf("after reload: %+v %v", after.Messages, err)
+			}
+			if _, err := b.Ack("", AckRequest{IDs: []string{q.ID}, SessionID: "t-1"}); err != nil {
+				t.Fatal(err)
+			}
+			if d := seatDeliveries(t, b, chat.ID, q.ID)["Codex"]; d.State != SeatDeliveryDelivered {
+				t.Fatalf("normal ack delivery: %+v", d)
+			}
+			empty, err := b.UnreadFor(dir, "t-1", "", 10)
+			if err != nil || len(empty.Messages) != 0 {
+				t.Fatalf("still unread after normal ack: %+v %v", empty.Messages, err)
+			}
+		})
+	}
+}
+
+// Pointer fetch lists a paused ask, a person releases it before Deliver runs,
+// and Deliver carries the paused id: after reload, the released ask gets one
+// actionable delivery.
+func TestPointerDeliverPausedReleasePreservesAsk(t *testing.T) {
+	data, dir, p := t.TempDir(), t.TempDir(), newTestProject(t)
+	a := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	one := joinLive(t, a, ProviderClaude, "s-1", dir)
+	two := joinLive(t, a, ProviderCodex, "t-1", dir)
+	chat, _ := a.NewProjectChat(nil)
+	q := deepAsk(t, a, chat.ID, newID(), one, two)
+
+	listed, err := a.UnreadFor(dir, "t-1", "", 10)
+	if err != nil || len(listed.Messages) != 1 || !listed.Messages[0].Paused {
+		t.Fatalf("initial unread: %+v %v", listed.Messages, err)
+	}
+	if _, err := a.ResumeSeat(two.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if granted, err := a.Deliver("t-1", []string{q.ID}, pausedIDs(listed.Messages)); err != nil || !slices.Equal(granted, []string{q.ID}) {
+		t.Fatalf("deliver: %v %v", granted, err)
+	}
+	a.stop()
+
+	b := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	if _, err := b.RegisterSession(SessionRequest{SessionID: "t-1", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, Idle: true}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := b.UnreadFor(dir, "t-1", "", 10)
+	if err != nil || len(after.Messages) != 1 || after.Messages[0].ID != q.ID || !after.Messages[0].AsksYou || after.Messages[0].Paused {
+		t.Fatalf("after reload: %+v %v", after.Messages, err)
+	}
+	if granted, err := b.Deliver("t-1", []string{q.ID}, pausedIDs(after.Messages)); err != nil || !slices.Equal(granted, []string{q.ID}) {
+		t.Fatalf("normal deliver: %v %v", granted, err)
+	}
+	if d := seatDeliveries(t, b, chat.ID, q.ID)["Codex"]; d.State != SeatDeliveryDelivered {
+		t.Fatalf("delivery: %+v", d)
+	}
+	if empty, err := b.UnreadFor(dir, "t-1", "", 10); err != nil || len(empty.Messages) != 0 {
+		t.Fatalf("unread after normal deliver: %+v %v", empty.Messages, err)
+	}
+}
+
+// Persisted logon identity determines liveness without clock math for new
+// records, while legacy records without logon_id keep the bootTime fallback.
+func TestSessionLogonIDReload(t *testing.T) {
+	dir, data, p := t.TempDir(), t.TempDir(), newTestProject(t)
+	wasLogon, wasBoot := currentLogonID, bootTime
+	t.Cleanup(func() { currentLogonID, bootTime = wasLogon, wasBoot })
+
+	now := time.Now().UTC()
+	currentLogonID = func() string { return "wts:1:1000" }
+	// Simulate a +5m wall-clock jump (bootTime appears after LastSeen): must not kill a logon_id record.
+	bootTime = func() time.Time { return now.Add(5 * time.Minute) }
+
+	a := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	reg, err := a.RegisterSession(SessionRequest{SessionID: "s-logon", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, Idle: true, TTLSec: int(MaxSessionTTL / time.Second)})
+	if err != nil || reg.LogonID != "wts:1:1000" {
+		t.Fatalf("register: %+v %v", reg, err)
+	}
+	a.stop()
+
+	// Same logon + +5m clock jump -> stays live.
+	r, err := openSessions(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := r.sessions["s-logon"]; s == nil || !s.live(now) || s.TTLSec == 0 {
+		t.Fatalf("same logon with clock jump should stay live: %+v", s)
+	}
+
+	// API failure (currentLogonID == "") -> stays live.
+	currentLogonID = func() string { return "" }
+	r, err = openSessions(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := r.sessions["s-logon"]; s == nil || !s.live(now) || s.TTLSec == 0 {
+		t.Fatalf("API failure should keep session live: %+v", s)
+	}
+
+	// Different logon -> out of contact (TTLSec == 0) until next RegisterSession.
+	currentLogonID = func() string { return "wts:2:2000" }
+	b := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	if _, live := b.SessionLive("s-logon"); live {
+		t.Fatal("different logon should be out of contact")
+	}
+	b.sess.mu.Lock()
+	cleared := *b.sess.sessions["s-logon"]
+	b.sess.mu.Unlock()
+	if cleared.TTLSec != 0 {
+		t.Fatalf("expected TTLSec=0 for different logon, got %+v", cleared)
+	}
+	reg2, err := b.RegisterSession(SessionRequest{SessionID: "s-logon", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, Idle: true})
+	if err != nil || reg2.LogonID != "wts:2:2000" {
+		t.Fatalf("re-register in new logon: %+v %v", reg2, err)
+	}
+	if _, live := b.SessionLive("s-logon"); !live {
+		t.Fatal("re-registered session should be live")
+	}
+	b.stop()
+
+	// Legacy record (LogonID == "") uses bootTime fallback.
+	legacyDir := t.TempDir()
+	bootTime = func() time.Time { return now.Add(-time.Hour) }
+	currentLogonID = func() string { return "wts:2:2000" }
+	legacy := []Session{
+		{SessionID: "leg-old", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, TTLSec: int(MaxSessionTTL / time.Second), LastSeen: now.Add(-2 * time.Hour)},
+		{SessionID: "leg-new", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, TTLSec: int(MaxSessionTTL / time.Second), LastSeen: now.Add(-10 * time.Minute)},
+	}
+	if err := writeJSON(filepath.Join(legacyDir, "sessions.json"), legacy); err != nil {
+		t.Fatal(err)
+	}
+	r, err = openSessions(legacyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.sessions["leg-old"].TTLSec != 0 || r.sessions["leg-old"].live(now) {
+		t.Fatalf("legacy pre-boot should be out of contact: %+v", r.sessions["leg-old"])
+	}
+	if !r.sessions["leg-new"].live(now) {
+		t.Fatalf("legacy post-boot should stay live: %+v", r.sessions["leg-new"])
+	}
+}
+
+func TestSystemLogonIDWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows only")
+	}
+	id1 := systemLogonID()
+	id2 := systemLogonID()
+	t.Logf("systemLogonID() = %q", id1)
+	if !strings.HasPrefix(id1, "wts:") || len(strings.Split(id1, ":")) != 3 {
+		t.Fatalf("unexpected systemLogonID: %q", id1)
+	}
+	if id1 != id2 {
+		t.Fatalf("unstable systemLogonID: %q != %q", id1, id2)
 	}
 }

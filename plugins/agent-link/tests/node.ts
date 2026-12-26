@@ -222,7 +222,11 @@ export function world(on: On, unread: Message[] = [], env: Record<string, string
         answer = {
           text: parts.filter(p => p !== '').join('\n'),
           notice: shown.length > 0 ? `notice ${shown.length}` : '',
-          shown: shown.map(m => ({ id: m.id, ...(m.project === undefined ? {} : { project: m.project }) })),
+          shown: shown.map(m => ({
+            id: m.id,
+            ...(m.project === undefined ? {} : { project: m.project }),
+            ...(m.paused === true ? { paused: true } : {}),
+          })),
           chats: Object.fromEntries(shown.flatMap(m => (m.chat_id === undefined ? [] : [[m.chat_id, m.id]]))),
         }
       }

@@ -59,7 +59,7 @@ func TestSeatReceiptBeforeRemoval(t *testing.T) {
 	}
 	a.chats.mu.Lock() // the receipt cannot be written yet
 	done := make(chan struct{})
-	go func() { defer close(done); a.seatAck("s-1", "", []string{id}) }()
+	go func() { defer close(done); a.seatAck("s-1", "", []string{id}, nil) }()
 	time.Sleep(200 * time.Millisecond)
 	now, err := os.ReadFile(path) //nolint:gosec // G304: the test's own folder
 	a.chats.mu.Unlock()
@@ -88,7 +88,7 @@ func TestLeftSeatKeepsItsDelivery(t *testing.T) {
 	s := joinLive(t, a, ProviderClaude, "s-1", dir)
 	chat, _ := a.NewProjectChat(nil)
 	read, waits := mustAsk(t, a, chat.ID, s.ID), mustAsk(t, a, chat.ID, s.ID)
-	a.seatAck("s-1", "", []string{read})
+	a.seatAck("s-1", "", []string{read}, nil)
 	raced, err := a.SendChat(ChatSend{ChatID: chat.ID, Body: "raced", AuthorKind: AuthorHuman, AskSeats: []string{s.ID}})
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +207,7 @@ func TestSeatLeaseBeforeRemoval(t *testing.T) {
 	}
 	a.leases.mu.Lock() // the lease cannot end yet
 	done := make(chan struct{})
-	go func() { defer close(done); a.seatAck("", s.ID, []string{id}) }()
+	go func() { defer close(done); a.seatAck("", s.ID, []string{id}, nil) }()
 	time.Sleep(200 * time.Millisecond)
 	queue, err := os.ReadFile(filepath.Join(data, "seats.json")) //nolint:gosec // G304: the test's own folder
 	a.leases.mu.Unlock()
@@ -256,7 +256,7 @@ func TestInformedSeatNotToldTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.seatAck("s-1", "", []string{r.ID})
+	a.seatAck("s-1", "", []string{r.ID}, nil)
 	a.stop()
 	if err := os.WriteFile(path, queued, 0o600); err != nil { // as after a crash in between
 		t.Fatal(err)

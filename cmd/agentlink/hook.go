@@ -671,6 +671,8 @@ type hookBatch struct {
 	text   string   // for the model
 	notice string   // for the person
 	ids    []string // to acknowledge
+	// paused: ids rendered as paused (hop limit), so a release before ack does not consume them.
+	paused map[string]bool
 	// projects: id -> the project it is acknowledged in (UnreadMessage.Project;
 	// none: the context the folder routes to).
 	projects map[string]string
@@ -682,6 +684,12 @@ type hookBatch struct {
 // add takes m into the batch to acknowledge.
 func (b *hookBatch) add(m node.UnreadMessage) {
 	b.ids = append(b.ids, m.ID)
+	if m.Paused {
+		if b.paused == nil {
+			b.paused = map[string]bool{}
+		}
+		b.paused[m.ID] = true
+	}
 	if m.Project != "" {
 		if b.projects == nil {
 			b.projects = map[string]string{}
@@ -904,7 +912,13 @@ func (h *hookSession) accept(b hookBatch) {
 		if p != "" {
 			q = url.Values{"project": {p}}
 		}
-		req := node.AckRequest{IDs: groups[p], SessionID: h.sid}
+		var paused []string
+		for _, id := range groups[p] {
+			if b.paused[id] {
+				paused = append(paused, id)
+			}
+		}
+		req := node.AckRequest{IDs: groups[p], Paused: paused, SessionID: h.sid}
 		if err := hookCall(h.env.api, http.MethodPost, "/ack", q, req, &part, hookHTTPTimeout); err != nil {
 			continue // still unread: delivered again at the next event
 		}
@@ -950,7 +964,7 @@ func formatBatch(page node.UnreadPage, folder, sid string, stop, mcp bool) hookB
 	}
 	for _, m := range r.Shown {
 		var um node.UnreadMessage
-		um.ID, um.Project = m.ID, m.Project
+		um.ID, um.Project, um.Paused = m.ID, m.Project, m.Paused
 		b.add(um)
 	}
 	if r.Chats != nil {

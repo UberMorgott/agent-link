@@ -63,6 +63,7 @@ type RenderRequest struct {
 type RenderedMessage struct {
 	ID      string `json:"id"`
 	Project string `json:"project,omitempty"`
+	Paused  bool   `json:"paused,omitempty"`
 }
 
 // RenderResult is the answer of POST /render.
@@ -112,7 +113,7 @@ func Render(req RenderRequest) (RenderResult, error) {
 		shown = nil
 	}
 	for _, m := range shown {
-		res.Shown = append(res.Shown, RenderedMessage{ID: m.ID, Project: m.Project})
+		res.Shown = append(res.Shown, RenderedMessage{ID: m.ID, Project: m.Project, Paused: m.Paused})
 		// Every chat the session reads from shows what it does next (its
 		// person's own messages and what it must not answer excepted).
 		if m.ChatID != "" && !m.OwnHuman && !m.Paused && !m.EndedAgent && m.Assigned != "worker" {

@@ -716,7 +716,7 @@ func fetchFailed(page node.UnreadPage, err error) bool {
 // and its delivery (node.Deliver).
 type fetchCtx struct {
 	id      string
-	deliver func(session string, ids []string) ([]string, error)
+	deliver func(session string, ids, paused []string) ([]string, error)
 }
 
 // deliverUnread makes page, the merged listing of ctxs a session asked for as
@@ -742,10 +742,13 @@ func deliverUnread(ctxs []fetchCtx, session string, page *node.UnreadPage, limit
 		var granted []string
 		failed := 0 // messages of the batch that were not delivered
 		for _, c := range ctxs {
-			var ids []string
+			var ids, paused []string
 			for _, m := range batch {
 				if m.Project == c.id {
 					ids = append(ids, m.ID)
+					if m.Paused {
+						paused = append(paused, m.ID)
+					}
 				}
 			}
 			// The first round with nothing of this context too: the call
@@ -754,7 +757,7 @@ func deliverUnread(ctxs []fetchCtx, session string, page *node.UnreadPage, limit
 				failed += len(ids)
 				continue
 			}
-			got, err := c.deliver(session, ids)
+			got, err := c.deliver(session, ids, paused)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("context %s: %w", c.id, err))
 				down[c.id] = true
@@ -906,6 +909,10 @@ func (a *App) controlAck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ids required (at most 1000)", http.StatusBadRequest)
 		return
 	}
+	if len(req.Paused) > 1000 {
+		http.Error(w, "at most 1000 paused ids", http.StatusBadRequest)
+		return
+	}
 	ctxs := a.routeContexts()
 	groups := map[string][]string{}
 	for _, id := range req.IDs {
@@ -924,7 +931,13 @@ func (a *App) controlAck(w http.ResponseWriter, r *http.Request) {
 		if len(ids) == 0 {
 			continue
 		}
-		res, err := c.n.Ack("", node.AckRequest{IDs: ids, SessionID: req.SessionID, AgentID: req.AgentID})
+		var paused []string
+		for _, id := range req.Paused {
+			if slices.Contains(ids, id) {
+				paused = append(paused, id)
+			}
+		}
+		res, err := c.n.Ack("", node.AckRequest{IDs: ids, Paused: paused, SessionID: req.SessionID, AgentID: req.AgentID})
 		if err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, node.ErrBadRequest) {
