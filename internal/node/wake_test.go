@@ -652,3 +652,43 @@ func TestPresenceQueueSession(t *testing.T) {
 		t.Fatalf("presence %+v", p)
 	}
 }
+
+// A queue wake that fails is tried again while the session stays idle, after
+// the lease's backoff, until maxLeaseAttempts; one that works ends it.
+func TestWakeIdleRetriesFailedQueueWake(t *testing.T) {
+	for _, tries := range []int{maxLeaseAttempts, 4} { // failures before codex works again
+		w := &fakeWaker{ready: true, err: errors.New("boom")}
+		a, b := wakePair(t, w)
+		if _, err := a.RegisterSession(SessionRequest{SessionID: "s-q", Provider: "codex", Folder: t.TempDir(), Wake: WakeQueue, Idle: true, CodexHome: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.SendRequest(SendRequest{To: "a", Body: "wake up", AuthorKind: AuthorAgent}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "a has the request", func() bool { p, _ := a.Unread("", "", 10); return p.Total == 1 })
+		wake := func() {
+			a.syncQueueWake()
+			a.wakeIdle(context.Background())
+		}
+		for i := 1; i <= tries; i++ {
+			wake()
+			wake() // in the backoff: nothing
+			if w.count() != i {
+				t.Fatalf("after failure %d: %d wakes", i, w.count())
+			}
+			a.leases.mu.Lock()
+			for _, l := range a.leases.m {
+				l.NextAt = time.Now()
+			}
+			a.leases.mu.Unlock()
+		}
+		w.mu.Lock()
+		w.err = nil
+		w.mu.Unlock()
+		wake()
+		want := min(tries+1, maxLeaseAttempts)
+		if woken := a.Sessions()[0].Woken; w.count() != want || woken != (tries < maxLeaseAttempts) {
+			t.Fatalf("%d failures: %d wakes, want %d, woken %v", tries, w.count(), want, woken)
+		}
+	}
+}

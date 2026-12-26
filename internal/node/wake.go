@@ -32,8 +32,9 @@ import (
 //   - Codex (WakeQueue): it queues one prompt in the session's agent
 //     (`codex queue`, SessionWaker); the agent starts a turn with it. A session
 //     whose app is closed keeps the prompt queued until it is opened again.
-//     Without a usable waker (no codex 0.149 or later, or a failed wake) such
-//     a session gets WakeNextEvent and reads at its next event.
+//     Without a usable waker (no codex 0.149 or later, or a failed wake, until
+//     the waker's backoff ends) such a session gets WakeNextEvent and reads at
+//     its next event.
 //   - Claude Code: it posts the prompt to the session's inbox (inbox.go,
 //     InboxPoster). A failed post drops the inbox, and the session's
 //     background waiter (asyncRewake, which defers to the node while it holds
@@ -410,15 +411,18 @@ func (n *Node) wakeIdle(ctx context.Context) {
 
 // pickIdle is the session of cands a wake with message id goes to: the one
 // whose leases of it failed least, then the one active last (LastActive, not
-// its registration); none passed over for it (maxOwnerFails). "" when every
-// one is.
+// its registration); none passed over for it (maxOwnerFails), but one whose
+// last queue wake failed (its queue never had it) is tried again, up to
+// maxLeaseAttempts. "" when every one is.
 func (n *Node) pickIdle(id string, cands []Session) string {
 	var best *Session
 	bestFails := 0
+	l, _ := n.leases.get(id)
+	unqueued := l.Via == ViaQueue && l.Reason == "wake_failed"
 	for i := range cands {
 		c := &cands[i]
 		f := n.leases.fails(id, c.SessionID)
-		if f >= maxOwnerFails {
+		if f >= maxOwnerFails && (!unqueued || l.Owner != c.SessionID) {
 			continue
 		}
 		if best == nil || f < bestFails || (f == bestFails && (c.activeAt().After(best.activeAt()) ||
