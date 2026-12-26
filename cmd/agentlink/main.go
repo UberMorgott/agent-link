@@ -644,8 +644,9 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 // joinRequest is what join, leave and invite say of their caller: the open session, its
 // provider, the seat of a turn the node runs, and the subagent that calls (the
 // node refuses both: neither is the session itself). Where the environment
-// names sessions of several agents and none is proven to be the caller, it
-// fails rather than speak for another session.
+// names sessions of several agents and none is proven to be the caller, or
+// several agents of the session run the same command (errAskAmbiguous), it
+// fails rather than speak for another one.
 func joinRequest(ctx context.Context, askKey string) (map[string]any, error) {
 	session, source, err := provenCaller(ctx)
 	if err != nil {
@@ -658,7 +659,12 @@ func joinRequest(ctx context.Context, askKey string) (map[string]any, error) {
 			agent = c.Conversation
 		}
 	case hookClaude:
-		agent, _ = callOrigin(ctx, askKey, "", "")
+		dir, _ := hookStateDir() // "": no hook state, no stamp
+		s, err := askStampOf(dir, session, askKey, "", time.Now())
+		if err != nil {
+			return nil, err
+		}
+		agent = s.Agent
 	}
 	return map[string]any{"session_id": session, "source": source, "seat": os.Getenv(envSeat), "agent_id": agent}, nil
 }

@@ -28,6 +28,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/url"
 	"path/filepath"
@@ -223,28 +224,31 @@ func (st *hookState) dropAgentStamps(agent string) {
 // takeStamp takes the oldest stamp matching the ask: of key, and for a shell
 // ask (cliAskKey) one whose command line holds the whole body. It never
 // guesses: no match, or matches of different agents (identical asks run
-// concurrently, in an order the stamps need not show), take nothing, and the
-// ask stays the session's.
-func (st *hookState) takeStamp(key, body string, now time.Time) (askStamp, bool) {
+// concurrently, in an order the stamps need not show: errAskAmbiguous), take
+// nothing.
+func (st *hookState) takeStamp(key, body string, now time.Time) (askStamp, error) {
 	st.pruneStamps(now)
 	body = strings.TrimSpace(body)
 	if key == cliAskKey && body == "" {
-		return askStamp{}, false // an ask from a file: nothing to match
+		return askStamp{}, nil // an ask from a file: nothing to match
 	}
 	match := func(s askStamp) bool {
 		return s.Key == key && (key != cliAskKey || strings.Contains(s.Cmd, body))
 	}
 	i := slices.IndexFunc(st.Stamps, match)
 	if i < 0 {
-		return askStamp{}, false
+		return askStamp{}, nil
 	}
 	s := st.Stamps[i]
 	if slices.ContainsFunc(st.Stamps, func(o askStamp) bool { return match(o) && o.Agent != s.Agent }) {
-		return askStamp{}, false
+		return askStamp{}, errAskAmbiguous
 	}
 	st.Stamps = slices.Delete(st.Stamps, i, i+1)
-	return s, true
+	return s, nil
 }
+
+// errAskAmbiguous: several agents of the session run the same ask right now.
+var errAskAmbiguous = errors.New("several agents of this session run the same agentlink command right now and which of them is this one cannot be told: run it again, one at a time")
 
 // hookStateDir is where the hooks keep their state (defaultHookEnv).
 func hookStateDir() (string, error) {
@@ -257,27 +261,32 @@ func hookStateDir() (string, error) {
 
 // takeAskStamp is the subagent of Claude Code session sid that runs the ask
 // of key (askKey) right now, from the stamp its PreToolUse left: "" for the
-// main agent, or when no hook saw the call (older hooks, a Codex session).
+// main agent, or when no hook saw the call (older hooks, a Codex session) or
+// nothing tells which agent it is.
 func takeAskStamp(dir, sid, key, body string, now time.Time) (agent, typ string) {
+	s, _ := askStampOf(dir, sid, key, body, now)
+	return s.Agent, s.Type
+}
+
+// askStampOf is takeAskStamp with errAskAmbiguous for a call that must not pass
+// for its session's.
+func askStampOf(dir, sid, key, body string, now time.Time) (askStamp, error) {
 	if dir == "" || sid == "" || key == "" {
-		return "", ""
+		return askStamp{}, nil
 	}
 	path := hookStatePath(dir, hookClaude, sid)
 	unlock, err := lockFile(path + ".lock")
 	if err != nil {
-		return "", ""
+		return askStamp{}, nil // no hook state: as if no hook saw the call
 	}
 	defer unlock()
 	st := loadHookState(path)
 	if len(st.Stamps) == 0 {
-		return "", ""
+		return askStamp{}, nil
 	}
-	s, ok := st.takeStamp(key, body, now)
+	s, err := st.takeStamp(key, body, now)
 	_ = saveHookState(path, st)
-	if !ok {
-		return "", ""
-	}
-	return s.Agent, s.Type
+	return s, err
 }
 
 // askOrigin is the subagent of this process's Claude Code session that runs
