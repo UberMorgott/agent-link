@@ -1,4 +1,4 @@
-// Package agenthook edits the hook settings of Claude Code and Codex so their
+// Package agenthook edits the hook settings of Claude Code, Codex and agy so their
 // sessions run `agentlink hook <client>`: Install adds (or updates) the
 // agentlink handlers, Remove takes out only those. A settings file keeps its
 // other content and key order; the previous version is saved next to it as
@@ -26,6 +26,7 @@ import (
 const (
 	Claude = "claude"
 	Codex  = "codex"
+	Agy    = "agy" // Gemini (the Antigravity CLI)
 )
 
 // Hook events agentlink installs and answers.
@@ -41,7 +42,13 @@ const (
 	// PostToolFailure (Claude Code only) ends an ask call that failed: its
 	// stamp is dropped like at PostToolUse.
 	PostToolFailure = "PostToolUseFailure"
+	// PreInvocation (agy only) runs before every request to the model.
+	PreInvocation = "PreInvocation"
 )
+
+// AgyEvents are the events installed for agy, the only ones of use there: it
+// has no prompt event and none at a session's end.
+var AgyEvents = []string{SessionStart, PreInvocation, Stop}
 
 // Events are installed in this order. SubagentStart/SubagentStop show a
 // session's subagents under it (both clients send agent_id and agent_type).
@@ -53,8 +60,11 @@ var ClaudeEvents = append(slices.Clone(Events), PostToolFailure)
 
 // EventsFor are the events installed for client.
 func EventsFor(client string) []string {
-	if client == Claude {
+	switch client {
+	case Claude:
 		return ClaudeEvents
+	case Agy:
+		return AgyEvents
 	}
 	return Events
 }
@@ -78,10 +88,14 @@ const WaitArg = "--wait"
 
 // ProjectFile is the file of a project folder the hooks of client go to:
 // Claude Code's personal .claude/settings.local.json (not the shared
-// settings.json) and Codex's .codex/hooks.json, which has no local variant.
+// settings.json), Codex's .codex/hooks.json and agy's .agents/hooks.json,
+// which have no local variant.
 func ProjectFile(dir, client string) string {
-	if client == Codex {
+	switch client {
+	case Codex:
 		return filepath.Join(dir, ".codex", "hooks.json")
+	case Agy:
+		return filepath.Join(dir, ".agents", "hooks.json")
 	}
 	return filepath.Join(dir, ".claude", "settings.local.json")
 }
@@ -177,6 +191,9 @@ func withoutAgentlink(g json.RawMessage, client string) (rest json.RawMessage, h
 // the user's is taken out of it, the user's handlers staying. It reports
 // whether the file changed.
 func Install(path, client, exe string) (bool, error) {
+	if client == Agy {
+		return editAgy(path, []json.RawMessage{bytes.TrimSpace(mustJSON(Entry(client, exe)))})
+	}
 	return edit(path, EventsFor(client), func(ev string, groups []json.RawMessage) []json.RawMessage {
 		group := struct {
 			Matcher string    `json:"matcher,omitempty"`
@@ -212,6 +229,9 @@ func Remove(path, client string) (bool, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
+	if client == Agy {
+		return editAgy(path, nil)
+	}
 	return edit(path, EventsFor(client), func(_ string, groups []json.RawMessage) []json.RawMessage {
 		var out []json.RawMessage
 		for _, g := range groups {
@@ -223,15 +243,89 @@ func Remove(path, client string) (bool, error) {
 	})
 }
 
+// agyHookName is agentlink's entry in an agy hooks file, which holds named
+// sets of hooks: {"<name>": {"<event>": [handler, …]}}.
+const agyHookName = "agent-link"
+
+// editAgy puts want in place of the agentlink handlers of every event in
+// agentlink's entry of the agy hooks file at path; an entry left empty goes.
+// The other entries, and what else a person put into this one, stay.
+func editAgy(path string, want []json.RawMessage) (bool, error) {
+	return editFile(path, func(top *object) error {
+		raw, ok := top.get(agyHookName)
+		if !ok {
+			raw = json.RawMessage("{}")
+		}
+		entry, err := decodeObject(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", agyHookName, err)
+		}
+		for _, ev := range AgyEvents {
+			var list []json.RawMessage
+			if raw, ok := entry.get(ev); ok {
+				if err := json.Unmarshal(raw, &list); err != nil {
+					return fmt.Errorf("%s.%s: %w", agyHookName, ev, err)
+				}
+			}
+			list = append(slices.DeleteFunc(list, func(h json.RawMessage) bool { return isAgentlink(h, Agy) }), want...)
+			if len(list) > 0 {
+				entry.set(ev, mustJSON(list))
+			} else {
+				entry.del(ev)
+			}
+		}
+		if len(entry) > 0 {
+			top.set(agyHookName, entry.encode())
+		} else {
+			top.del(agyHookName)
+		}
+		return nil
+	})
+}
+
 // editLockWait bounds the wait for another edit of the same settings file.
 const editLockWait = 10 * time.Second
 
 // edit rewrites the matcher groups of each of events with change. An event
-// left without groups is dropped, and so is an empty "hooks". Edits of one
-// file are serialized across processes (the app's folder hooks, `agentlink
-// hook install`): the read-modify-write never loses another edit. The lock
-// file lives in the temporary folder, never next to the user's settings.
+// left without groups is dropped, and so is an empty "hooks".
 func edit(path string, events []string, change func(ev string, groups []json.RawMessage) []json.RawMessage) (bool, error) {
+	return editFile(path, func(top *object) error {
+		hooksRaw, _ := top.get("hooks")
+		if hooksRaw == nil {
+			hooksRaw = json.RawMessage("{}")
+		}
+		hooks, err := decodeObject(hooksRaw)
+		if err != nil {
+			return fmt.Errorf("hooks: %w", err)
+		}
+		for _, ev := range events {
+			var groups []json.RawMessage
+			if raw, ok := hooks.get(ev); ok {
+				if err := json.Unmarshal(raw, &groups); err != nil {
+					return fmt.Errorf("hooks.%s: %w", ev, err)
+				}
+			}
+			if groups = change(ev, groups); len(groups) > 0 {
+				hooks.set(ev, mustJSON(groups))
+			} else {
+				hooks.del(ev)
+			}
+		}
+		if len(hooks) > 0 {
+			top.set("hooks", hooks.encode())
+		} else {
+			top.del("hooks")
+		}
+		return nil
+	})
+}
+
+// editFile rewrites the JSON object of the settings file at path with change
+// and reports whether it differs. Edits of one file are serialized across
+// processes (the app's folder hooks, `agentlink hook install`): the
+// read-modify-write never loses another edit. The lock file lives in the
+// temporary folder, never next to the user's settings.
+func editFile(path string, change func(top *object) error) (bool, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return false, err
@@ -254,31 +348,8 @@ func edit(path string, events []string, change func(ev string, groups []json.Raw
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", path, err)
 	}
-	hooksRaw, _ := top.get("hooks")
-	if hooksRaw == nil {
-		hooksRaw = json.RawMessage("{}")
-	}
-	hooks, err := decodeObject(hooksRaw)
-	if err != nil {
-		return false, fmt.Errorf("%s: hooks: %w", path, err)
-	}
-	for _, ev := range events {
-		var groups []json.RawMessage
-		if raw, ok := hooks.get(ev); ok {
-			if err := json.Unmarshal(raw, &groups); err != nil {
-				return false, fmt.Errorf("%s: hooks.%s: %w", path, ev, err)
-			}
-		}
-		if groups = change(ev, groups); len(groups) > 0 {
-			hooks.set(ev, mustJSON(groups))
-		} else {
-			hooks.del(ev)
-		}
-	}
-	if len(hooks) > 0 {
-		top.set("hooks", hooks.encode())
-	} else {
-		top.del("hooks")
+	if err := change(&top); err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
 	}
 	var out bytes.Buffer
 	if err := json.Indent(&out, top.encode(), "", "  "); err != nil {

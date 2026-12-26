@@ -142,7 +142,7 @@ func TestHookClaimsAndAcksEachMessageInItsProject(t *testing.T) {
 	if err != nil || len(got.Messages) != 3 {
 		t.Fatalf("claim: %+v, %v", got, err)
 	}
-	h.accept(formatBatch(got, h.folder, h.sid, false))
+	h.accept(formatBatch(got, h.folder, h.sid, false, false))
 	mu.Lock()
 	defer mu.Unlock()
 	want := map[string][]string{"/claim?NET": {"net-1"}, "/claim?LOC": {"loc-1"}, "/claim?": {"plain"},

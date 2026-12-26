@@ -1,7 +1,7 @@
 package main
 
-// agentlink hook: connects a live interactive Claude Code or Codex session to
-// this node through the agent's own hooks. Nobody can type into a session on
+// agentlink hook: connects a live interactive Claude Code or Codex session (a
+// Gemini one: hook_agy.go) to this node through the agent's own hooks. Nobody can type into a session on
 // another machine, but its hooks run this command:
 //
 //   - SessionStart registers the session (POST /sessions) for its folder, every
@@ -61,7 +61,7 @@ import (
 const (
 	hookClaude = agenthook.Claude
 	hookCodex  = agenthook.Codex
-	hookAgy    = node.ProviderAgy // Gemini: an MCP client; it has no hooks here yet
+	hookAgy    = agenthook.Agy // Gemini (hook_agy.go)
 )
 
 // Hook events this command answers; others are ignored.
@@ -91,6 +91,11 @@ const (
 	// while the session is idle; Codex has only its events.
 	hookTTLClaude = 900
 	hookTTLCodex  = 3600
+	hookTTLAgy    = 3600
+	// hookTTLTerminal: an idle Gemini session in a Herdr terminal. No event
+	// keeps it alive, and none is needed: the node checks the terminal before
+	// it types there.
+	hookTTLTerminal = int(node.MaxSessionTTL / time.Second)
 )
 
 // hookInput is the part of the hook's stdin JSON this command reads. Claude
@@ -108,6 +113,9 @@ type hookInput struct {
 	// TranscriptPath is the session's transcript (Claude Code): a wake's
 	// marker in it shows the session got that wake (collect).
 	TranscriptPath string `json:"transcript_path"`
+	// Model is the model's name (Codex: at every event; Claude Code: at
+	// SessionStart). Raw: another shape must not fail the whole input.
+	Model json.RawMessage `json:"model"`
 }
 
 // hookState is what the hooks of one session keep between events.
@@ -152,6 +160,16 @@ type hookState struct {
 	Doing     string               `json:"doing,omitempty"`
 	DoingSubs int                  `json:"doing_subs,omitempty"`
 	Kids      map[string]time.Time `json:"kids,omitempty"`
+	// Model is the model the session runs (sessionModel; "" unknown) and
+	// ToldModel the one the node was told.
+	Model     string `json:"model,omitempty"`
+	ToldModel string `json:"told_model,omitempty"`
+	// Terminal and TerminalPID: a Gemini session's Herdr terminal and its agy
+	// process there (node.SessionRequest).
+	Terminal    string `json:"terminal,omitempty"`
+	TerminalPID int    `json:"terminal_pid,omitempty"`
+	// DownAt: a Gemini session's hook found the app not running (agyDownWait).
+	DownAt time.Time `json:"down_at,omitzero"`
 }
 
 // hookEnv is where the hook finds the node and keeps its state.
@@ -187,8 +205,8 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "install" {
 		return runHookInstall(args[1:], stdout, stderr)
 	}
-	if len(args) == 0 || (args[0] != hookClaude && args[0] != hookCodex) {
-		_, _ = fmt.Fprintln(stderr, "usage: agentlink hook <claude|codex> [--event auto] [--wait] | agentlink hook install <claude|codex> [--scope user|project]")
+	if len(args) == 0 || (args[0] != hookClaude && args[0] != hookCodex && args[0] != hookAgy) {
+		_, _ = fmt.Fprintln(stderr, "usage: agentlink hook <claude|codex|agy> [--event auto] [--wait] | agentlink hook install <claude|codex|agy> [--scope user|project]")
 		return 1
 	}
 	client := args[0]
@@ -201,6 +219,12 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	// An agent the worker started for a job already gets its request.
 	if os.Getenv(envJobID) != "" {
+		return 0
+	}
+	if client == hookAgy {
+		if env, err := defaultHookEnv(); err == nil {
+			_ = agyHookRun(stdin, stdout, env)
+		}
 		return 0
 	}
 	// A headless run (claude -p, codex exec) has nobody behind it: it must
@@ -246,7 +270,8 @@ func headless(client string) bool {
 }
 
 // headlessArgs reports whether an agent command line (program first) is a
-// headless run: claude with -p/--print, codex with the exec subcommand.
+// headless run: claude with -p/--print, codex with the exec subcommand, agy
+// with -p/--print/--prompt or a stream input.
 func headlessArgs(client string, args []string) bool {
 	if len(args) < 2 {
 		return false
@@ -258,6 +283,8 @@ func headlessArgs(client string, args []string) bool {
 		case client == hookClaude && (a == "-p" || a == "--print"):
 			return true
 		case client == hookCodex && (a == "exec" || (i == 0 && a == "e")):
+			return true
+		case client == hookAgy && agyPrintFlag.MatchString(a):
 			return true
 		}
 	}
@@ -320,6 +347,9 @@ func hookRun(client, event string, stdin io.Reader, stdout io.Writer, env hookEn
 	// Claude Code names the subagent an event fires in; the node hears the
 	// live ones at once (a reply for one is not the session's to wake with).
 	agents := client == hookClaude && st.trackAgent(event, in.AgentID, in.AgentType, now)
+	if in.AgentID == "" { // a subagent may run another model
+		st.Model = cmp.Or(sessionModel(client, in), st.Model)
+	}
 	// A subagent's event (SubagentStop, or a background subagent's tool call
 	// after the parent's turn ended) keeps the parent's idle state: only the
 	// main agent's own events begin a turn.
@@ -479,7 +509,7 @@ func hookFolder(cwd string) string {
 }
 
 // heartbeat registers the session (again) when due: at SessionStart, when its
-// folder changed, when a Codex session became idle or busy (idle), or
+// folder or model changed, when a Codex session became idle or busy (idle), or
 // hookHeartbeat after the last time. It reports whether the session is
 // registered for a folder of this node; false also when the node is down.
 //
@@ -487,20 +517,25 @@ func hookFolder(cwd string) string {
 // (`codex queue` in the session's CODEX_HOME), else it reads at its next event.
 func heartbeat(env hookEnv, st *hookState, client, sid, folder string, force, idle bool) bool {
 	now := env.clock()
-	if !force && st.Folder == folder && st.Idle == idle && now.Sub(st.Registered) < hookHeartbeat {
+	if !force && st.Folder == folder && st.Idle == idle && st.Model == st.ToldModel && now.Sub(st.Registered) < hookHeartbeat {
 		return !st.Unbound
 	}
-	err := hookCall(env.api, http.MethodPost, "/sessions", env.withProject(nil), sessionRequest(client, sid, folder, idle, liveAgentIDs(*st)), nil, hookHTTPTimeout)
+	req := sessionRequest(client, sid, folder, idle, liveAgentIDs(*st))
+	req.Model, req.Terminal, req.TerminalPID = st.Model, st.Terminal, st.TerminalPID
+	if st.Terminal != "" {
+		req.TTLSec = hookTTLTerminal
+	}
+	err := hookCall(env.api, http.MethodPost, "/sessions", env.withProject(nil), req, nil, hookHTTPTimeout)
 	var se *apiError
 	switch {
 	case err == nil:
 		if st.Idle != idle || force {
 			st.Doing, st.DoingSubs = "", 0 // a turn began or ended: the node forgot what it did
 		}
-		st.Folder, st.Registered, st.Unbound, st.Ended, st.Idle = folder, now, false, false, idle
+		st.Folder, st.Registered, st.Unbound, st.Ended, st.Idle, st.ToldModel = folder, now, false, false, idle, st.Model
 		return true
 	case errors.As(err, &se) && se.code == http.StatusBadRequest:
-		st.Folder, st.Registered, st.Unbound = folder, now, true // not a folder of this node
+		st.Folder, st.Registered, st.Unbound, st.ToldModel = folder, now, true, st.Model // not a folder of this node
 		return false
 	default:
 		return false // node down: try again at the next event
@@ -523,6 +558,10 @@ func sessionRequest(client, sid, folder string, idle bool, agents []string) node
 	req := node.SessionRequest{SessionID: sid, Provider: client, Folder: folder, Wake: node.WakeRewake, TTLSec: hookTTLClaude, Idle: idle, Agents: agents}
 	if client == hookCodex {
 		req.Wake, req.TTLSec, req.CodexHome = node.WakeQueue, hookTTLCodex, codexHome()
+		return req
+	}
+	if client == hookAgy {
+		req.Wake, req.TTLSec = node.WakeNextEvent, hookTTLAgy
 		return req
 	}
 	sock, tok := strings.TrimSpace(os.Getenv(envInboxSocket)), strings.TrimSpace(os.Getenv(envInboxToken))
@@ -604,6 +643,8 @@ type hookSession struct {
 	// agent: a subagent's run (its PostToolUse), which takes only the replies
 	// for that subagent (forMe).
 	agent string
+	// asksOnly takes only the messages that ask this session (a Gemini Stop).
+	asksOnly bool
 }
 
 // hookBatch is the unread messages one event delivers.
@@ -674,11 +715,18 @@ func (h *hookSession) collect(stop, actionable bool, proof func() string) (hookB
 	if h.waiter {
 		q.Set("waiter", "1")
 	}
+	if h.client == hookAgy {
+		q.Set("joined", "1") // live only where it joined
+	}
 	h.agentQuery(q)
 	if err := hookCall(h.env.api, http.MethodGet, "/unread", q, nil, &page, hookHTTPTimeout); err != nil {
 		return hookBatch{}, err
 	}
 	page = h.forMe(page)
+	if h.asksOnly {
+		page.Messages = slices.DeleteFunc(page.Messages, func(m node.UnreadMessage) bool { return !m.AsksYou })
+		page.Total = len(page.Messages)
+	}
 	var got []node.UnreadMessage
 	if len(page.Woken) > 0 && proof != nil {
 		got = provenWoken(page.Woken, proof())
@@ -692,7 +740,7 @@ func (h *hookSession) collect(stop, actionable bool, proof func() string) (hookB
 	if err != nil {
 		return hookBatch{}, err
 	}
-	b := formatBatch(page, h.folder, h.sid, stop)
+	b := formatBatch(page, h.folder, h.sid, stop, h.client == hookAgy)
 	b.takeWoken(got)
 	return b, nil
 }
@@ -716,7 +764,10 @@ const transcriptTailSize = 4 << 20
 
 // transcriptTail is the end of the session's transcript ("" when there is
 // none or it cannot be read): a wake the session got is in it.
-func transcriptTail(path string) string {
+func transcriptTail(path string) string { return fileTail(path, transcriptTailSize) }
+
+// fileTail is the last size bytes of the file at path; "" when it cannot be read.
+func fileTail(path string, size int64) string {
 	if path == "" {
 		return ""
 	}
@@ -725,13 +776,47 @@ func transcriptTail(path string) string {
 		return ""
 	}
 	defer func() { _ = f.Close() }()
-	if info, err := f.Stat(); err == nil && info.Size() > transcriptTailSize {
-		if _, err := f.Seek(-transcriptTailSize, io.SeekEnd); err != nil {
+	if info, err := f.Stat(); err == nil && info.Size() > size {
+		if _, err := f.Seek(-size, io.SeekEnd); err != nil {
 			return ""
 		}
 	}
-	data, _ := io.ReadAll(io.LimitReader(f, transcriptTailSize))
+	data, _ := io.ReadAll(io.LimitReader(f, size))
 	return string(data)
+}
+
+// modelTailSize bounds what sessionModel reads of a transcript at each event.
+const modelTailSize = 256 << 10
+
+// sessionModel is the model the session runs at event in: what the event
+// names, else (Claude Code, which names it at SessionStart alone) the one that
+// wrote the main agent's last message in the transcript; "" when neither says.
+func sessionModel(client string, in hookInput) string {
+	var model string
+	if json.Unmarshal(in.Model, &model) == nil && model != "" {
+		return model
+	}
+	if client != hookClaude {
+		return ""
+	}
+	lines := strings.Split(fileTail(in.TranscriptPath, modelTailSize), "\n")
+	for _, line := range slices.Backward(lines) {
+		if !strings.Contains(line, `"assistant"`) {
+			continue
+		}
+		var e struct {
+			Type      string `json:"type"`
+			Sidechain bool   `json:"isSidechain"`
+			Message   struct {
+				Model string `json:"model"`
+			} `json:"message"`
+		}
+		// "<synthetic>": a line Claude Code wrote itself, by no model.
+		if json.Unmarshal([]byte(line), &e) == nil && e.Type == "assistant" && !e.Sidechain && e.Message.Model != "" && !strings.HasPrefix(e.Message.Model, "<") {
+			return e.Message.Model
+		}
+	}
+	return ""
 }
 
 // takeWoken adds to the batch, to acknowledge, the woken messages the session
@@ -832,14 +917,15 @@ func (h *hookSession) accept(b hookBatch) {
 }
 
 // formatBatch turns an unread page into the text for the model and the line
-// for the person, within node.FormatBudget runes (node.Render).
-func formatBatch(page node.UnreadPage, folder, sid string, stop bool) hookBatch {
+// for the person, within node.FormatBudget runes (node.Render; mcp:
+// RenderRequest.MCP).
+func formatBatch(page node.UnreadPage, folder, sid string, stop, mcp bool) hookBatch {
 	b := hookBatch{chats: map[string]string{}}
 	mode := node.RenderBatch
 	if stop {
 		mode = node.RenderStop
 	}
-	r, err := node.Render(node.RenderRequest{Messages: page.Messages, Total: page.Total, Mode: mode, Folder: folder, SessionID: sid, Kept: true})
+	r, err := node.Render(node.RenderRequest{Messages: page.Messages, Total: page.Total, Mode: mode, Folder: folder, SessionID: sid, Kept: true, MCP: mcp})
 	if err != nil {
 		return b
 	}

@@ -12,19 +12,25 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// agentCommandLine is the command line of the agent process (claude, codex)
-// this hook runs under: the nearest ancestor named like client, or a node.exe
-// running it. nil when there is none or it cannot be read.
+// agentCommandLine is the command line of the agent process (agentProcess).
 func agentCommandLine(client string) []string {
+	_, args := agentProcess(client)
+	return args
+}
+
+// agentProcess is the agent process (claude, codex, agy) this hook runs under:
+// the nearest ancestor named like client, or a node.exe running it. Its pid is
+// 0 when there is none, its command line nil when it cannot be read.
+func agentProcess(client string) (int, []string) {
 	pid := agentPID(client)
 	if pid == 0 {
-		return nil
+		return 0, nil
 	}
 	args, err := windows.DecomposeCommandLine(processCommandLine(uint32(pid))) // #nosec G115 -- a pid from a Windows snapshot
 	if err != nil || len(args) == 0 {
-		return nil
+		return pid, nil
 	}
-	return args
+	return pid, args
 }
 
 // agentPID is the pid of the agent process (claude, codex) this hook runs

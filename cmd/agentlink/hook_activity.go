@@ -226,7 +226,7 @@ func (h *hookSession) postAgent(chats map[string]string, id, label string, req n
 // activity to until its turn ends: everyone in the chat sees what the agent
 // that wrote does next. Only for a session its hooks registered here.
 func noteSent(env hookEnv, sid, chatID, msgID string) {
-	for _, client := range []string{hookClaude, hookCodex} {
+	for _, client := range []string{hookClaude, hookCodex, hookAgy} {
 		path := hookStatePath(env.dir, client, sid)
 		if _, err := os.Stat(path); err != nil {
 			continue

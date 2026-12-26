@@ -64,7 +64,7 @@ func TestClassicBatchOfSubagentReplies(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			page := c.h.forMe(node.UnreadPage{Messages: classicBatchMsgs(), Total: total})
-			b := formatBatch(page, folder, sid, c.stop)
+			b := formatBatch(page, folder, sid, c.stop, false)
 			if want := v0672Batch(page.Messages, c.total, folder, sid, c.stop); b.text != want {
 				t.Errorf("the text differs from v0.6.72's:\n got %q\nwant %q", b.text, want)
 			}
@@ -87,7 +87,7 @@ func TestClassicBatchOfSubagentReplies(t *testing.T) {
 		node.FormatUnread(classicBatchMsgs()[0]) +
 		"\nЕщё 3 непрочитанных придут со следующим событием. Прочитать сейчас: \"" + selfExe() + "\" chat unread --folder \"C:\\\\work\" --after 0001 ; прочитанные подтвердить: \"" + selfExe() + "\" chat ack --ids <id,...> --session s\n" +
 		strings.TrimRight(node.PowerShellNote(selfExe()), "\n")
-	if got := formatBatch(page, folder, sid, false).text; got != want {
+	if got := formatBatch(page, folder, sid, false, false).text; got != want {
 		t.Errorf("a live subagent's own reply:\n got %q\nwant %q", got, want)
 	}
 }
