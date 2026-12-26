@@ -923,7 +923,7 @@ func (a *App) controlAck(w http.ResponseWriter, r *http.Request) {
 		if len(ids) == 0 {
 			continue
 		}
-		res, err := c.n.Ack("", node.AckRequest{IDs: ids, SessionID: req.SessionID})
+		res, err := c.n.Ack("", node.AckRequest{IDs: ids, SessionID: req.SessionID, AgentID: req.AgentID})
 		if err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, node.ErrBadRequest) {

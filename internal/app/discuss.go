@@ -17,6 +17,9 @@ import (
 	"github.com/UberMorgott/agent-link/internal/settings"
 )
 
+// maxDiscussWait bounds a caller's wait for an answer.
+const maxDiscussWait = 15 * time.Minute
+
 // discussRequest is the body of POST /discuss.
 type discussRequest struct {
 	Folder    string `json:"folder"`
@@ -42,6 +45,9 @@ type discussRequest struct {
 	// Shared: an agent asks in the project's shared chat (the folder's
 	// project chat, or the Topic's persistent chat) instead of its own.
 	Shared bool `json:"shared"`
+	// Wait: how long the caller will wait for the answer (GET /discuss/reply),
+	// a Go duration; "" when it does not.
+	Wait string `json:"wait"`
 	// join: a session joins the shared chat (App.join), it asks nothing.
 	join bool
 }
@@ -68,6 +74,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	wait, werr := time.ParseDuration(cmp.Or(req.Wait, "0"))
 	dir, err := filepath.Abs(strings.TrimSpace(req.Folder))
 	picks := 0
 	for _, set := range []bool{req.Chat != "", req.Topic != "", req.Temporary, req.UntilDone} {
@@ -75,7 +82,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 			picks++
 		}
 	}
-	if err != nil || !filepath.IsAbs(req.Folder) || strings.TrimSpace(req.Body) == "" ||
+	if err != nil || werr != nil || wait > maxDiscussWait || !filepath.IsAbs(req.Folder) || strings.TrimSpace(req.Body) == "" ||
 		!known || (req.Source != "" && !knownSource) ||
 		(req.SessionID == "") != (req.Source == "") || picks > 1 || !settings.ValidAlias(req.Topic) ||
 		(req.Shared && (req.Chat != "" || req.Temporary || req.UntilDone)) || !validAgentRef(req.AgentID, req.AgentType) {
@@ -188,6 +195,12 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		a.failed(w, "discuss message", err)
 		return
 	}
+	queued := discussQueued(c.n, seat)
+	if !queued && message.HoldReason == "" {
+		// Before another discuss of the chat picks its seat (mu): the asked seat
+		// must not ask this caller back while it waits.
+		c.n.ExpectReply(message, wait)
+	}
 	mu.Unlock()
 	posted = true
 	if added {
@@ -218,7 +231,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		// that words nothing itself (Claude Code's in-process module).
 		Held bool   `json:"held,omitempty"`
 		Note string `json:"note,omitempty"`
-	}{pid, chat.ID, message.ID, seat, discussQueued(c.n, seat), view.Scope, view.Topic, view.ExpiresAt, message.HoldReason,
+	}{pid, chat.ID, message.ID, seat, queued, view.Scope, view.Topic, view.ExpiresAt, message.HoldReason,
 		message.HoldReason != "", cmp.Or(holdNote(message.HoldReason), c.n.SeatUnreachable(seat))})
 }
 
@@ -325,7 +338,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 	// servers outlive an update) the reply is read here as they expect.
 	clientAck := q.Get("client_ack") == "1"
 	timeout, err := time.ParseDuration(q.Get("timeout"))
-	if pid == "" || chat == "" || id == "" || seat == "" || err != nil || timeout <= 0 || timeout > 15*time.Minute {
+	if pid == "" || chat == "" || id == "" || seat == "" || err != nil || timeout <= 0 || timeout > maxDiscussWait {
 		http.Error(w, "invalid discuss reply request", http.StatusBadRequest)
 		return
 	}
@@ -435,6 +448,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			c.n.KeepWaiting(ask.Message)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case <-sub.wake:
