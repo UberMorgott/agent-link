@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -30,6 +32,9 @@ const agyFailed = "agy: turn "
 // errAgyOpen: the seat's conversation is open in another agy process.
 var errAgyOpen = errors.New("agy: the seat's conversation is open in another agy session")
 
+// errAgyUnsure: whether it is cannot be told.
+var errAgyUnsure = errors.New("agy: cannot tell whether the seat's conversation is open in another agy session")
+
 // AgyArgs are the arguments of a headless turn of spec, with full permissions
 // (the prompt goes on stdin). --no-server keeps the turn inside this process:
 // attached to a shared server it would outlive a kill and miss spec.Env.
@@ -44,8 +49,14 @@ func AgyArgs(spec LaunchSpec, logFile string) []string {
 
 func runAgy(ctx context.Context, bin string, spec LaunchSpec, started func(string)) error {
 	// Checked again: the turn may have waited for a TurnGate slot since seatsDue.
-	if spec.ResumeID != "" && agyOpen(agyHome(), spec.ResumeID) {
-		return errAgyOpen
+	// The race that remains: agy takes the conversation's lock itself, a moment
+	// after this check, and offers no way to take it only when it is free. A
+	// person who opens the conversation in between gets a second writer, and one
+	// of the two loses this turn.
+	if spec.ResumeID != "" {
+		if err := agyPresence(agyHome(), spec.ResumeID); err != nil {
+			return err
+		}
 	}
 	in, err := json.Marshal(map[string]any{"event": "user", "message": map[string]any{"role": "user", "content": spec.Prompt}})
 	if err != nil {
@@ -215,31 +226,46 @@ func agyHome() string {
 	return filepath.Join(h, ".gemini", "antigravity-cli")
 }
 
-// agyOpen reports whether an agy process has conversation id open: it keeps
+// winLockViolation is Windows' ERROR_LOCK_VIOLATION: another process holds a
+// lock on the part of the file read.
+const winLockViolation = syscall.Errno(33)
+
+// agyPresence tells whether an agy process has conversation id open: it keeps
 // <home>/presence/<id>.lock locked meanwhile, and on Windows reading a file
-// another process locked fails. Nothing is locked here.
+// another process locked fails. nil: it is free; errAgyOpen: it is open;
+// errAgyUnsure: any other trouble with that file, which says neither. Nothing is
+// locked here.
 // shortcut: Windows only (elsewhere locks are advisory), and only for an agy
 // that keeps this presence file; else agyOccupied's file times remain.
-func agyOpen(home, id string) bool {
+func agyPresence(home, id string) error {
 	if home == "" || !validSessionID(id) {
-		return false
+		return errAgyUnsure
 	}
 	f, err := os.Open(filepath.Clean(filepath.Join(home, "presence", id+".lock")))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return false
+		return fmt.Errorf("%w: %w", errAgyUnsure, err)
 	}
 	defer func() { _ = f.Close() }()
-	_, err = f.Read(make([]byte, 1))
-	return err != nil && !errors.Is(err, io.EOF)
+	switch _, err = f.Read(make([]byte, 1)); {
+	case err == nil || errors.Is(err, io.EOF):
+		return nil
+	case errors.Is(err, winLockViolation):
+		return errAgyOpen
+	}
+	return fmt.Errorf("%w: %w", errAgyUnsure, err)
 }
 
-// agyOccupied is sessionOccupied for an agy conversation: open now (agyOpen),
-// or its database written since the node's last turn and within occupiedWithin.
+// agyOccupied is sessionOccupied for an agy conversation: not known to be free
+// (agyPresence), or its database written since the node's last turn and within
+// occupiedWithin.
 func agyOccupied(home, id string, since, now time.Time) bool {
-	if home == "" || !validSessionID(id) {
+	if !validSessionID(id) {
 		return false
 	}
-	if agyOpen(home, id) {
+	if agyPresence(home, id) != nil {
 		return true
 	}
 	for _, ext := range []string{".db", ".db-wal"} {

@@ -79,10 +79,7 @@ func (n *Node) SendRequest(req SendRequest) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	sender := ""
-	if agent != nil {
-		sender = agent.Seat
-	}
+	sender := n.senderSeat(req, agent)
 	asked, err := n.resolveSeats(req.AskSeats, sender)
 	if err != nil {
 		return Message{}, err
@@ -121,7 +118,7 @@ func (n *Node) SendRequest(req SendRequest) (Message, error) {
 			n.log.Warn("record sending session", "id", m.ID, "err", serr)
 		}
 	}
-	if err == nil && req.ReplyTo != "" && n.JoinedSeat(req.SessionID) != "" && n.seatPendingFor(req.SessionID, req.ReplyTo) != "" {
+	if err == nil && req.ReplyTo != "" && req.AgentID == "" && n.JoinedSeat(req.SessionID) != "" && n.seatPendingFor(req.SessionID, req.ReplyTo) != "" {
 		// An open session answers what it read itself (history, unread): the
 		// answer is the proof it has the message.
 		if _, aerr := n.Ack("", AckRequest{IDs: []string{req.ReplyTo}, SessionID: req.SessionID}); aerr != nil {

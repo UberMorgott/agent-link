@@ -98,7 +98,9 @@ type Node struct {
 	// turnGate caps the seat turns that run at once, shared by the nodes of
 	// one app (SetTurnGate); nil: no cap.
 	turnGate *TurnGate
-	folders  folderMap
+	// waits: the discuss calls that wait for an answer (SetWaits).
+	waits   *WaitBook
+	folders folderMap
 	// autoAnswer: the worker answers requests no live session takes (presence).
 	autoAnswer bool
 	// waker wakes idle WakeQueue sessions (wake.go) every wakeEvery (0:
@@ -320,6 +322,8 @@ func New(cfg config.Config, secret []byte, log *slog.Logger) (*Node, error) {
 	for _, p := range slices.Concat(st.bad, chats.bad, n.seats.bad) {
 		n.log.Error("corrupt file moved aside; its content is left out", "file", p+".bad")
 	}
+	n.waits = NewWaitBook()
+	n.dropReadPending()
 	n.deliv = newDeliveryState()
 	n.wakeKick = make(chan struct{}, 1)
 	if err := n.loadLaunchState(); err != nil {

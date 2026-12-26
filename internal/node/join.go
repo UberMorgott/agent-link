@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -49,7 +50,7 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 	case !known || !validSessionID(sid):
 		return SeatView{}, fmt.Errorf("%w: a session joins with its provider and id", ErrBadRequest)
 	}
-	n.makeRoomForSeat()
+	live := n.sess.liveIDs(time.Now())
 	st := n.seats
 	st.mu.Lock()
 	if s := st.bySessionLocked(sid); s != nil {
@@ -60,19 +61,24 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 		}
 		return n.seatView(id)
 	}
-	if len(st.seats) >= maxSeats {
+	before := st.seats
+	gone, ok := n.makeRoomLocked(live)
+	if !ok {
 		st.mu.Unlock()
 		return SeatView{}, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
 	}
 	label, err := seatLabel("", joinedLabel(provider), st.takenLocked)
 	if err != nil {
+		st.seats = before
 		st.mu.Unlock()
 		return SeatView{}, err
 	}
 	s := &Seat{ID: "seat-" + randomHex(4), Provider: provider, Label: label, SessionID: sid, Joined: true, CreatedAt: time.Now().UTC()}
-	st.seats = append(st.seats, s)
+	st.seats = append(slices.Clip(st.seats), s)
 	if err = st.saveLocked(); err != nil {
-		st.seats = st.seats[:len(st.seats)-1]
+		st.seats = before
+	} else {
+		st.forgetLocked(gone)
 	}
 	st.mu.Unlock()
 	if err != nil {
@@ -88,22 +94,27 @@ func (st *seatStore) takenLocked(l string) bool {
 	return slices.ContainsFunc(st.seats, func(s *Seat) bool { return strings.EqualFold(s.Label, l) || s.ID == l })
 }
 
-// makeRoomForSeat drops, when every seat is taken, the oldest joined one whose
-// session is gone with nothing waiting for it: a session that ended without
-// leave (Gemini reports no end) must not block the chat for good.
-func (n *Node) makeRoomForSeat() {
-	seats := n.Seats()
-	if len(seats) < maxSeats {
-		return
+// makeRoomLocked takes out, when every seat is taken, the oldest joined one
+// whose session is gone (not in live) with nothing waiting for it: a session
+// that ended without leave (Gemini reports no end) must not block the chat for
+// good. ok is false when there is none. The caller holds st.mu until its new
+// seat is saved, so no message reaches the seat meanwhile; it puts the former
+// st.seats back when it adds none, else forgets gone (forgetLocked).
+func (n *Node) makeRoomLocked(live map[string]bool) (gone *Seat, ok bool) {
+	st := n.seats
+	if len(st.seats) < maxSeats {
+		return nil, true
 	}
-	for _, s := range seats {
-		if s.Joined && s.Status == SeatOffline && len(s.Pending) == 0 {
-			if err := n.RemoveSeat(s.ID); err != nil {
-				n.log.Warn("drop a gone joined seat", "seat", s.ID, "err", err)
-			}
-			return
-		}
+	i := slices.IndexFunc(st.seats, func(s *Seat) bool {
+		return s.Joined && !s.Stopped && !live[s.SessionID] && len(s.Pending) == 0 && !n.waits.waiting(s.ID)
+	})
+	if i < 0 {
+		return nil, false
 	}
+	gone = st.seats[i]
+	st.seats = slices.Concat(st.seats[:i], st.seats[i+1:])
+	n.log.Info("a joined session out of contact gives its place", "seat", gone.ID, "label", gone.Label)
+	return gone, true
 }
 
 // JoinedSeat is the joined seat of session sid, "" for none.
@@ -139,26 +150,135 @@ func (n *Node) AdoptSession(from *Node, sid string) (bool, error) {
 	return true, err
 }
 
-// WaitForReply notes that the author of m, a seat of this node, waits for the
-// answer to m in a discuss call, until done: a joined seat has no node turn
-// that says so (DiscussSeat asks no one who waits upstream in the same chain).
+// WaitBook is who waits for whom in discuss calls: per asking seat, the
+// questions whose answers its calls wait for. A joined seat has no node turn
+// that says so, and two seats that ask each other would wait until the timeout
+// (DiscussSeat). The nodes of one app share it (SetWaits): a wait outlives a
+// restart of its node.
+type WaitBook struct {
+	mu sync.Mutex
+	m  map[string][]*replyWait
+}
+
+// replyWait is one waiting call: it lasts while a request for the answer is
+// open, and until until between two of them; end is when the caller gives up.
+type replyWait struct {
+	m          Message
+	open       int
+	until, end time.Time
+}
+
+func (w *replyWait) holds(now time.Time) bool { return w.open > 0 || now.Before(w.until) }
+
+// waitGap is how long a waiting call may go without a request for its answer: a
+// caller silent for longer is gone.
+const waitGap = 10 * time.Second
+
+// NewWaitBook is an empty WaitBook.
+func NewWaitBook() *WaitBook { return &WaitBook{m: map[string][]*replyWait{}} }
+
+// SetWaits shares book w with this node. It must be set before Serve or Run.
+func (n *Node) SetWaits(w *WaitBook) { n.waits = w }
+
+// getLocked is seat's wait for question m, made when missing.
+func (b *WaitBook) getLocked(seat string, m Message) *replyWait {
+	for _, w := range b.m[seat] {
+		if w.m.ID == m.ID {
+			return w
+		}
+	}
+	w := &replyWait{m: m}
+	b.m[seat] = append(b.m[seat], w)
+	return w
+}
+
+// pruneLocked drops the waits that ended.
+func (b *WaitBook) pruneLocked(now time.Time) {
+	for seat, list := range b.m {
+		if list = slices.DeleteFunc(list, func(w *replyWait) bool { return !w.holds(now) }); len(list) == 0 {
+			delete(b.m, seat)
+		} else {
+			b.m[seat] = list
+		}
+	}
+}
+
+// waiting reports whether a call of seat waits.
+func (b *WaitBook) waiting(seat string) bool {
+	return b.upstream(seat, "")
+}
+
+// upstream reports whether a call of seat waits in the automatic chain of root
+// ("": in any).
+func (b *WaitBook) upstream(seat, root string) bool {
+	now := time.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.m[seat], func(w *replyWait) bool {
+		return w.holds(now) && (root == "" || inChain([]Message{w.m}, root))
+	})
+}
+
+// askerSeat is the seat whose session waits for the answer to m: its author,
+// or the joined seat of the session whose subagent wrote it.
+func (n *Node) askerSeat(m Message) string {
+	if m.Agent != nil && m.Agent.Seat != "" {
+		return m.Agent.Seat
+	}
+	r, _ := n.chats.message(m.ID)
+	return n.JoinedSeat(r.Session)
+}
+
+// ExpectReply notes that the author of m, just sent, waits up to d for its
+// answer; its first request for it (WaitForReply) follows within waitGap.
+func (n *Node) ExpectReply(m Message, d time.Duration) {
+	seat, now := n.askerSeat(m), time.Now()
+	if seat == "" || d <= 0 {
+		return
+	}
+	b := n.waits
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked(now)
+	w := b.getLocked(seat, m)
+	w.end = now.Add(d)
+	w.until = now.Add(min(d, waitGap))
+}
+
+// WaitForReply notes that a request of the author of m waits for the answer to
+// m, until done: the wait is over then, unless KeepWaiting said otherwise.
 func (n *Node) WaitForReply(m Message) (done func()) {
-	if m.Agent == nil || m.Agent.Seat == "" {
+	seat := n.askerSeat(m)
+	if seat == "" {
 		return func() {}
 	}
-	st, seat := n.seats, m.Agent.Seat
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.waiting[seat] = append(st.waiting[seat], m)
+	b := n.waits
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	w := b.getLocked(seat, m)
+	w.open++
+	w.until = time.Time{}
 	return func() {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		list := st.waiting[seat]
-		if i := slices.IndexFunc(list, func(o Message) bool { return o.ID == m.ID }); i >= 0 {
-			list = slices.Delete(list, i, i+1)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		w.open--
+		b.pruneLocked(time.Now())
+	}
+}
+
+// KeepWaiting notes that the request waiting for the answer to m ends without
+// it: a caller whose own time (ExpectReply) is not over asks again.
+func (n *Node) KeepWaiting(m Message) {
+	seat := n.askerSeat(m)
+	b := n.waits
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, w := range b.m[seat] {
+		if w.m.ID != m.ID {
+			continue
 		}
-		if st.waiting[seat] = list; len(list) == 0 {
-			delete(st.waiting, seat)
+		if w.until = time.Now().Add(waitGap); w.until.After(w.end) {
+			w.until = w.end
 		}
 	}
 }
@@ -167,13 +287,13 @@ func (n *Node) WaitForReply(m Message) (done func()) {
 // asks, leaving out sender and the ones that wait upstream in that chain
 // (unless held: nothing answers by itself then). "" for none; several and
 // none named is a SeveralJoinedError.
-func (st *seatStore) joinedForLocked(provider, sender, root string, held bool) (string, error) {
+func (n *Node) joinedForLocked(provider, sender, root string, held bool) (string, error) {
 	var ids, labels []string
-	for _, s := range st.seats {
+	for _, s := range n.seats.seats {
 		if !s.Joined || s.Provider != provider || s.ID == sender {
 			continue
 		}
-		if !held && root != "" && inChain(st.waiting[s.ID], root) {
+		if !held && root != "" && n.waits.upstream(s.ID, root) {
 			continue
 		}
 		ids, labels = append(ids, s.ID), append(labels, s.Label)
@@ -201,7 +321,7 @@ const (
 
 // SeatDelivery is how this node's own message reached one of the seats it
 // asks: delivered once the seat's session or turn acknowledged it, failed when
-// its attempts are exhausted. Reason is shown to a person as it is.
+// its attempts are exhausted or the seat left the chat before it did. Reason is shown to a person as it is.
 type SeatDelivery struct {
 	Seat   string `json:"seat"`
 	Label  string `json:"label"`
@@ -210,8 +330,8 @@ type SeatDelivery struct {
 }
 
 // seatDelivery is the delivery of r to the seats it asks. A seat with neither
-// a receipt nor the message pending (removed, or acknowledged before receipts
-// were kept) is left out: nothing says it got the message.
+// a receipt nor the message pending (removed or acknowledged before these were
+// kept) is left out: nothing says it got the message.
 func (n *Node) seatDelivery(r chatRecord) []SeatDelivery {
 	if n.cfg.DisableSeats || len(r.Message.AskSeats) == 0 {
 		return nil
@@ -224,6 +344,8 @@ func (n *Node) seatDelivery(r chatRecord) []SeatDelivery {
 		}
 		if d, ok := n.seatPendingState(id, r.Message); ok {
 			out = append(out, d)
+		} else if label, ok := r.SeatLeft[id]; ok {
+			out = append(out, SeatDelivery{Seat: id, Label: label, State: SeatDeliveryFailed, Reason: "вышел из чата"})
 		}
 	}
 	return out
@@ -261,10 +383,12 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 		d.Reason = "ждёт свободного места для запуска"
 	case running:
 		d.Reason = "агент работает"
-	case c.Fails > 0:
-		d.Reason = "запуск не удался, будет повтор"
+	case busy && c.Provider == ProviderAgy && errors.Is(agyPresence(agyHome(), c.SessionID), errAgyUnsure):
+		d.Reason = "не удалось проверить, не открыт ли сеанс в другом окне — получит, когда это станет ясно"
 	case busy:
 		d.Reason = "сеанс открыт в приложении агента"
+	case c.Fails > 0:
+		d.Reason = "запуск не удался, будет повтор"
 	default:
 		d.Reason = "ждёт запуска агента"
 	}
@@ -299,9 +423,9 @@ func (n *Node) SeatUnreachable(seat string) string {
 }
 
 // noteSeatRead records that seat acknowledged the messages ids that asked it
-// (seatDelivery's delivered).
-func (n *Node) noteSeatRead(seat, label string, ids map[string]bool) {
-	noted := false
+// (seatDelivery's delivered); it reports whether any receipt is new. A receipt
+// that cannot be written costs the status shown alone: the message was read.
+func (n *Node) noteSeatRead(seat, label string, ids map[string]bool) (noted bool) {
 	for id := range ids {
 		ok, err := n.chats.seatRead(id, seat, label)
 		if err != nil {
@@ -309,7 +433,37 @@ func (n *Node) noteSeatRead(seat, label string, ids map[string]bool) {
 		}
 		noted = noted || ok
 	}
-	if noted {
-		n.changed("messages")
+	return noted
+}
+
+// noteSeatLeft records that seat left the chat before it took message id, which
+// asked it (seatDelivery's final failed); it reports whether that is new.
+func (n *Node) noteSeatLeft(id, seat, label string) bool {
+	ok, err := n.chats.seatLeft(id, seat, label)
+	if err != nil {
+		n.log.Warn("record that a seat left", "seat", seat, "id", id, "err", err)
+	}
+	return ok
+}
+
+// dropReadPending takes out of the seats' queues what a receipt says was read:
+// the node died between the receipt and the removal (seatAck).
+func (n *Node) dropReadPending() {
+	st := n.seats
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	dropped := false
+	for _, s := range st.seats {
+		s.Pending = slices.DeleteFunc(s.Pending, func(p SeatPending) bool {
+			r, _ := n.chats.message(p.ID)
+			_, read := r.SeatRead[s.ID]
+			dropped = dropped || read
+			return read
+		})
+	}
+	if dropped {
+		if err := st.saveLocked(); err != nil {
+			n.log.Warn("save seats; saved again later", "err", err)
+		}
 	}
 }

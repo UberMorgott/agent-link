@@ -47,8 +47,9 @@ const (
 
 // Why a message waits for an idle Gemini session.
 const (
-	nudgeWaits = "сеанс сейчас разбудят"
-	nudgeSent  = "сеанс разбужен, но ещё не взял сообщение — получит при следующем обращении"
+	nudgeWaits  = "сеанс сейчас разбудят"
+	nudgeUnsure = "не удалось проверить, открыт ли сеанс — попробуем ещё раз"
+	nudgeSent   = "сеанс разбужен, но ещё не взял сообщение — получит при следующем обращении"
 )
 
 var terminalPattern = regexp.MustCompile(`^t[0-9a-z]{1,15}$`)
@@ -72,7 +73,7 @@ func (n *Node) sessionModel(sid string) (model, effort string) {
 type nudgeBook struct {
 	mu   sync.Mutex
 	last map[string]nudgeTry
-	// open replaces agyOpen (tests).
+	// open replaces agyPresence (tests).
 	open func(sid string) bool
 }
 
@@ -82,12 +83,20 @@ type nudgeTry struct {
 	refused string
 }
 
-func (b *nudgeBook) conversationOpen(sid string) bool {
+// conversationOpen reports whether conversation sid is open; an error: nobody
+// can tell.
+func (b *nudgeBook) conversationOpen(sid string) (bool, error) {
 	if b.open != nil {
-		return b.open(sid)
+		return b.open(sid), nil
 	}
-	// agyOpen tells only on Windows; elsewhere the terminal's checks decide.
-	return runtime.GOOS != "windows" || agyOpen(agyHome(), sid)
+	if runtime.GOOS != "windows" {
+		return true, nil // agyPresence tells only on Windows: the terminal's checks decide
+	}
+	err := agyPresence(agyHome(), sid)
+	if errors.Is(err, errAgyOpen) {
+		return true, nil
+	}
+	return false, err
 }
 
 // begin reports whether session sid may be nudged now, and marks it.
@@ -168,7 +177,8 @@ func (n *Node) nudgeFor(s Session) []string {
 }
 
 func (n *Node) nudge(ctx context.Context, s Session, ids []string) {
-	if !n.nudges.conversationOpen(s.SessionID) {
+	open, err := n.nudges.conversationOpen(s.SessionID)
+	if err == nil && !open {
 		// agy reports no end of a session (closed, or /clear began another).
 		n.nudges.end(s.SessionID, "")
 		n.log.Info("a Gemini session is open in no terminal any more", "session", s.SessionID)
@@ -178,9 +188,12 @@ func (n *Node) nudge(ctx context.Context, s Session, ids []string) {
 		n.changed("messages")
 		return
 	}
-	nctx, cancel := context.WithTimeout(ctx, nudgeMax)
-	defer cancel()
-	refused := n.nudger.Nudge(nctx, s.Terminal, s.TerminalPID, nudgeText)
+	refused := nudgeUnsure
+	if err == nil {
+		nctx, cancel := context.WithTimeout(ctx, nudgeMax)
+		defer cancel()
+		refused = n.nudger.Nudge(nctx, s.Terminal, s.TerminalPID, nudgeText)
+	}
 	if refused == "" {
 		r := n.sess
 		now := time.Now()

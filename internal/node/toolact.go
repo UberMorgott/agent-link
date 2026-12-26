@@ -87,17 +87,18 @@ func ToolActivity(folder, tool string, input json.RawMessage) (string, string) {
 }
 
 // agentlinkAsk matches a shell command line that runs agentlink send, discuss,
-// join or leave.
-var agentlinkAsk = regexp.MustCompile(`(?i)agentlink(\.exe|\.cmd)?["']?\s+(send|discuss|join|leave)\b`)
+// join, leave or chat ack.
+var agentlinkAsk = regexp.MustCompile(`(?i)agentlink(\.exe|\.cmd)?["']?\s+(send|discuss|join|leave|chat\s+ack)\b`)
 
 // ShellAsk reports whether a shell command line runs agentlink send,
-// discuss, join or leave, and which.
+// discuss, join, leave or chat ack ("ack"), and which.
 func ShellAsk(command string) (verb string, ok bool) {
 	m := agentlinkAsk.FindStringSubmatch(command)
 	if len(m) < 3 {
 		return "", false
 	}
-	return strings.ToLower(m[2]), true
+	verbs := strings.Fields(strings.ToLower(m[2]))
+	return verbs[len(verbs)-1], true
 }
 
 // DoingOf is the state of a main-agent tool call: its kind by name

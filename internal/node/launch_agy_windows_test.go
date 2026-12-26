@@ -24,7 +24,7 @@ func TestAgyOpenByPresenceLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if agyOpen(agyHome(), "conv-7") {
+	if agyPresence(agyHome(), "conv-7") != nil {
 		t.Fatal("an unlocked presence file counts as open")
 	}
 	h := windows.Handle(f.Fd())

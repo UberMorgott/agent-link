@@ -152,9 +152,9 @@ type seatStore struct {
 	gated, lent map[string]bool
 	// doing: what each running node turn does (its agent's stream: setSeatDoing).
 	doing map[string]agentDoing
-	// waiting: per seat, the messages whose answers its discuss calls wait for
-	// (WaitForReply).
-	waiting map[string][]Message
+	// left: the labels of the seats removed since the start: a message sent
+	// while its seat left still says whom it was for (queueSeats).
+	left map[string]string
 	// ran: the model and reasoning effort each seat's latest turn ran with, as
 	// its agent reported them (setSeatRan); stamped on the seat's messages.
 	ran map[string]AgentRef
@@ -171,7 +171,7 @@ func seatKey(seat, id string) string { return seat + "/" + id }
 func openSeats(dir string) (*seatStore, error) {
 	st := &seatStore{path: filepath.Join(dir, "seats.json"), run: map[string]context.CancelFunc{}, queued: map[string]bool{}, errs: map[string]string{},
 		busy: map[string]bool{}, quiet: map[string]bool{}, deferred: map[string]bool{}, marks: map[string]hold{}, pauseLogged: map[string]bool{},
-		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, waiting: map[string][]Message{}, ran: map[string]AgentRef{}}
+		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, left: map[string]string{}, ran: map[string]AgentRef{}}
 	if _, err := readRecord(st.path, &st.seats, &st.bad); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -380,21 +380,24 @@ func (n *Node) AddSeat(req SeatRequest) (SeatView, error) {
 		return SeatView{}, fmt.Errorf("%w: provider must be %q, %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex, ProviderAgy)
 	}
 	req.Provider = provider
-	n.makeRoomForSeat()
+	live := n.sess.liveIDs(time.Now())
 	st := n.seats
 	st.mu.Lock()
-	if len(st.seats) >= maxSeats {
+	before := st.seats
+	gone, ok := n.makeRoomLocked(live)
+	if !ok {
 		st.mu.Unlock()
 		return SeatView{}, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
 	}
 	label, err := seatLabel(req.Label, ProviderName(req.Provider), st.takenLocked)
-
 	if err != nil {
+		st.seats = before
 		st.mu.Unlock()
 		return SeatView{}, err
 	}
 	s := &Seat{ID: "seat-" + randomHex(4), Provider: req.Provider, Label: label, CreatedAt: time.Now().UTC()}
-	st.seats = append(st.seats, s)
+	st.seats = append(slices.Clip(st.seats), s)
+	st.forgetLocked(gone)
 	if req.Defer {
 		st.deferred[s.ID] = true
 	}
@@ -500,23 +503,40 @@ func (n *Node) RemoveSeat(id string) error {
 	}
 	gone := *st.seats[i]
 	pend := st.seats[i].Pending
-	st.seats = slices.Delete(st.seats, i, i+1)
-	delete(st.errs, id)
-	delete(st.busy, id)
-	delete(st.deferred, id)
-	delete(st.ran, id)
-	delete(st.pauseLogged, id)
-	for k := range st.marks {
-		if strings.HasPrefix(k, id+"/") {
-			delete(st.marks, k)
-		}
+	left := false
+	for _, p := range pend { // before the queue goes: a crash in between loses no status
+		left = n.noteSeatLeft(p.ID, id, gone.Label) || left
 	}
+	st.seats = slices.Concat(st.seats[:i], st.seats[i+1:])
+	st.forgetLocked(&gone)
 	err := st.saveLocked()
 	st.mu.Unlock()
+	if left {
+		n.changed("messages")
+	}
 	n.releaseSeat(id, pend)
 	n.archiveSeatSessions([]Seat{gone})
 	n.changed("seats")
 	return err
+}
+
+// forgetLocked drops what the store keeps beside removed seat s (nil: none), but
+// for its label (left).
+func (st *seatStore) forgetLocked(s *Seat) {
+	if s == nil {
+		return
+	}
+	st.left[s.ID] = s.Label
+	delete(st.errs, s.ID)
+	delete(st.busy, s.ID)
+	delete(st.deferred, s.ID)
+	delete(st.ran, s.ID)
+	delete(st.pauseLogged, s.ID)
+	for k := range st.marks {
+		if strings.HasPrefix(k, s.ID+"/") {
+			delete(st.marks, k)
+		}
+	}
 }
 
 // ThreadArchiver archives an agent's sessions in its desktop app
@@ -775,6 +795,9 @@ func (n *Node) senderAgent(req SendRequest) (*AgentRef, error) {
 		s = st.bySessionLocked(req.SessionID)
 	}
 	var ref *AgentRef
+	if s != nil && s.Joined && req.Seat == "" && req.AgentID != "" {
+		s = nil // a subagent of the open session, not the session: its reply is not the seat's
+	}
 	open := "" // the open session of a joined seat
 	if s != nil {
 		if s.Joined {
@@ -800,6 +823,18 @@ func (n *Node) senderAgent(req SendRequest) (*AgentRef, error) {
 		return &AgentRef{Provider: ss.Provider}, nil
 	}
 	return nil, nil
+}
+
+// senderSeat is the seat that never gets the messages of req, by agent
+// (senderAgent): the sender's own, or the joined one of a subagent's session.
+func (n *Node) senderSeat(req SendRequest, agent *AgentRef) string {
+	switch {
+	case agent == nil:
+		return ""
+	case agent.Seat != "":
+		return agent.Seat
+	}
+	return n.JoinedSeat(req.SessionID)
 }
 
 // resolveSeats maps names (seat ids or labels, also comma-separated; "all"
@@ -846,14 +881,11 @@ func (n *Node) DiscussSeat(provider, chat string, req SendRequest) (string, erro
 		n.inheritChain(c, &m)
 	}
 	held := n.overDepth(m)
-	sender := ""
-	if agent != nil {
-		sender = agent.Seat
-	}
+	sender := n.senderSeat(req, agent)
 	st := n.seats
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if id, err := st.joinedForLocked(provider, sender, m.RootID, held); id != "" || err != nil {
+	if id, err := n.joinedForLocked(provider, sender, m.RootID, held); id != "" || err != nil {
 		return id, err
 	}
 	for _, s := range st.seats {
@@ -1034,10 +1066,14 @@ func (n *Node) queueSeats(id string, list []seatTo) (queued bool, err error) {
 	now := time.Now().UTC()
 	st := n.seats
 	var again []string // seats that get id once more: its failure is forgotten
+	left := false
 	st.mu.Lock()
 	for _, t := range list {
 		s := st.getLocked(t.seat)
 		if s == nil {
+			if label := st.left[t.seat]; label != "" {
+				left = n.noteSeatLeft(id, t.seat, label) || left
+			}
 			continue
 		}
 		queued = true
@@ -1057,6 +1093,9 @@ func (n *Node) queueSeats(id string, list []seatTo) (queued bool, err error) {
 	}
 	if queued {
 		n.changed("seats")
+	}
+	if left {
+		n.changed("messages")
 	}
 	return queued, err
 }
@@ -1236,7 +1275,8 @@ func (n *Node) seatUnclaim(session string, ids []string) {
 }
 
 // seatAck acknowledges ids for the seat of session (or seat, when set): they
-// leave its pending messages. It returns the ones that did.
+// leave its pending messages, their receipts written first (dropReadPending
+// makes good a crash in between). It returns the ones that did.
 func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 	st := n.seats
 	st.mu.Lock()
@@ -1251,25 +1291,27 @@ func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 		return nil
 	}
 	done := map[string]bool{}
-	s.Pending = slices.DeleteFunc(s.Pending, func(p SeatPending) bool {
+	for _, p := range s.Pending {
 		if slices.Contains(ids, p.ID) {
 			done[p.ID] = true
 			delete(st.marks, seatKey(s.ID, p.ID))
-			return true
 		}
-		return false
-	})
+	}
 	var err error
+	noted := false
 	if len(done) > 0 {
+		noted = n.noteSeatRead(s.ID, s.Label, done)
+		s.Pending = slices.DeleteFunc(s.Pending, func(p SeatPending) bool { return done[p.ID] })
 		err = st.saveLocked()
 	}
-	id, label := s.ID, s.Label
 	st.mu.Unlock()
 	if err != nil {
 		n.log.Warn("save seats", "err", err)
 	}
+	if noted {
+		n.changed("messages")
+	}
 	if len(done) > 0 {
-		n.noteSeatRead(id, label, done)
 		n.changed("seats")
 	}
 	return done
@@ -1802,7 +1844,9 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	case err != nil && len(msgs) > 0:
 		n.revokeLeases(owner, ids(msgs), "seat_turn_failed", false)
 	}
-	n.endTurn(seat.ID, msgs, err, stopped)
+	// A conversation opened elsewhere since seatsDue looked is no failure of the
+	// seat: it waits for that session's end (SeatBusy).
+	n.endTurn(seat.ID, msgs, err, stopped || errors.Is(err, errAgyOpen) || errors.Is(err, errAgyUnsure))
 	return true
 }
 

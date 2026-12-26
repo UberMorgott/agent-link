@@ -341,6 +341,9 @@ func (n *Node) unreadHeld(folder, session, after string, limit int, held heldPic
 type AckRequest struct {
 	IDs       []string `json:"ids"`
 	SessionID string   `json:"session_id,omitempty"` // the reading session, if registered
+	// AgentID is the subagent of SessionID that reads: it never acknowledges what
+	// waits for the session's joined seat.
+	AgentID string `json:"agent_id,omitempty"`
 }
 
 // AckResult is the outcome of acknowledging one message.
@@ -384,9 +387,19 @@ func (n *Node) Ack(chat string, req AckRequest) ([]AckResult, error) {
 	receipts := map[string][]string{}
 	changed := false
 	// A seat's messages are read by its session alone (seats.go).
-	seat := n.seatAck(req.SessionID, "", req.IDs)
+	// A subagent of an open session reads nothing for the session's joined seat.
+	sub := req.AgentID != "" && n.JoinedSeat(req.SessionID) != ""
+	var seat map[string]bool
+	if !sub {
+		seat = n.seatAck(req.SessionID, "", req.IDs)
+	}
 	for _, id := range req.IDs {
 		res := AckResult{ID: id}
+		if sub && n.seatPendingFor(req.SessionID, id) != "" {
+			res.Found = true
+			out = append(out, res)
+			continue
+		}
 		if r, ok := n.chats.message(id); ok && (chat == "" || r.Message.ChatID == chat) && r.Message.Kind == "" {
 			rec, wasUnread, err := n.chats.markRead(id, owner, n.cfg.Node)
 			if err != nil {
