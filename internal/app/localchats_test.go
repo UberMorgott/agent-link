@@ -78,7 +78,7 @@ func TestDiscussTemporaryAndTopicChatsBesideProjectChat(t *testing.T) {
 	}
 	topic := discussIn(t, h, map[string]any{"folder": dir, "topic": "Design"})
 	if again := discussIn(t, h, map[string]any{"folder": dir, "topic": "design"}); topic.Scope != ChatScopeProject ||
-		topic.Topic != "Design" || !topic.ExpiresAt.IsZero() || topic.Chat == project.Chat || again.Chat != topic.Chat {
+		topic.Topic != "Design" || time.Until(topic.ExpiresAt) < TempChatIdle || topic.Chat == project.Chat || again.Chat != topic.Chat {
 		t.Fatalf("topic chat: %+v again %+v", topic, again)
 	}
 	code, raw := h.do(t, http.MethodPost, "/discuss", jsonOf(t, map[string]any{"folder": dir, "provider": node.ProviderCodex,
@@ -126,7 +126,7 @@ func TestDiscussOutsideProjectFolderUsesSessionChat(t *testing.T) {
 	}
 	named := discussIn(t, h, map[string]any{"folder": home, "topic": "scratch", "session_id": "s1", "shared": true})
 	if again := discussIn(t, h, map[string]any{"folder": other, "topic": "scratch", "session_id": "s3", "shared": true}); named.Scope != ChatScopeFolderless ||
-		!named.ExpiresAt.IsZero() || again.Chat != named.Chat || named.Chat == own.Chat {
+		time.Until(named.ExpiresAt) < TempChatIdle || again.Chat != named.Chat || named.Chat == own.Chat {
 		t.Fatalf("named folderless chat: %+v again %+v", named, again)
 	}
 	for _, b := range h.app.s.Bindings {
@@ -837,12 +837,13 @@ func TestLinkedWorktreeJoinsMainProject(t *testing.T) {
 
 // Unread replies keep retired, expired temporary, and folder_missing local
 // bindings only up to StaleUnreadTTL; collecting a folder_missing child chat
-// also unblocks GC of its parent folder_missing project. Active/live/UntilDone
-// and healthy named chats stay protected.
+// also unblocks GC of its parent folder_missing project. Live, UntilDone and
+// named chats go then too, unused for LocalIdleTTL; the project of a live
+// session stays.
 func TestGCExpiresStaleUnreadAndUnblocksMissingFolderProject(t *testing.T) {
 	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
 	dir, goneDir := repoDir(t), repoDir(t)
-	discussIn(t, h, map[string]any{"folder": dir})
+	project := discussIn(t, h, map[string]any{"folder": dir})
 	registerSession(t, h, "live-owner", dir)
 	registerSession(t, h, "retire-owner", dir)
 
@@ -899,17 +900,14 @@ func TestGCExpiresStaleUnreadAndUnblocksMissingFolderProject(t *testing.T) {
 	h.app.gcLocalChats(time.Now().Add(StaleUnreadTTL + time.Hour))
 	for name, pid := range map[string]string{
 		"retired": retired.Project, "expired": expired.Project, "goneChat": goneChat.Project, "goneProject": goneProject,
+		"liveChat": liveChat.Project, "untilDone": untilDone.Project, "named": named.Project,
 	} {
 		if hasBinding(h, pid) {
 			t.Fatalf("%s kept past StaleUnreadTTL", name)
 		}
 	}
-	for name, pid := range map[string]string{
-		"liveChat": liveChat.Project, "untilDone": untilDone.Project, "named": named.Project,
-	} {
-		if !hasBinding(h, pid) {
-			t.Fatalf("protected %s removed past StaleUnreadTTL", name)
-		}
+	if !hasBinding(h, project.Project) {
+		t.Fatal("the project of a live session removed")
 	}
 }
 

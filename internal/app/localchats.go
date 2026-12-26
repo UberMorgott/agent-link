@@ -42,6 +42,9 @@ const (
 	// messages on a removed folder) keeps a retired, expired temporary,
 	// finished, or folder_missing local binding before GC collects it.
 	StaleUnreadTTL = 7 * 24 * time.Hour
+	// LocalIdleTTL is how long any local chat, and a folder's local project
+	// without chats, stays after its last use (unused).
+	LocalIdleTTL = 7 * 24 * time.Hour
 	// EmptyChatGrace is how long a temporary chat with no seat and no message
 	// stays after its last use, even while its owner lives: nothing in it
 	// is worth keeping.
@@ -60,8 +63,9 @@ type LocalChatView struct {
 	Topic   string `json:"topic,omitempty"`
 	Project string `json:"project,omitempty"` // the folder's local project; "" outside projects
 	Folder  string `json:"folder,omitempty"`  // where its agents work
-	// ExpiresAt is, for a temporary chat, the earliest time it is removed: it
-	// stays longer while one of its sessions is live or something is pending.
+	// ExpiresAt is the earliest time the chat is removed as idle (localChatTTL):
+	// a temporary one stays longer while one of its sessions is live or
+	// something is pending, at most LocalIdleTTL unless something runs.
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	// Owner is the agent the chat belongs to (settings.LocalChat.Owner);
 	// absent for a shared chat.
@@ -104,10 +108,20 @@ func (a *App) localChatViewLocked(b settings.ProjectBinding) *LocalChatView {
 	v := localChatViewOf(b.Chat)
 	st := a.localChatLiveLocked(b)
 	v.Live, v.LiveEndedAt, v.Waiting, v.LastActive = st.live, st.endedAt, st.waiting, st.last
-	if b.Chat.Temporary && !b.Chat.UntilDone {
-		v.ExpiresAt = st.last.Add(TempChatIdle)
+	if ttl := localChatTTL(b.Chat); ttl == TempChatIdle {
+		v.ExpiresAt = st.last.Add(ttl)
+	} else if !st.used.IsZero() {
+		v.ExpiresAt = st.used.Add(ttl)
 	}
 	return &v
+}
+
+// localChatTTL is how long local chat lc stays idle before it is removed.
+func localChatTTL(lc *settings.LocalChat) time.Duration {
+	if lc.Temporary && !lc.UntilDone {
+		return TempChatIdle
+	}
+	return LocalIdleTTL
 }
 
 // localActivityLocked is the activity of a folder's local project chat.
@@ -626,8 +640,10 @@ func (a *App) gcLoop(ctx context.Context) {
 	}
 }
 
-// gcLocalChats removes, with nothing pending in it (a seat's queue or turn,
-// an unread message, a running job, a discuss caller waiting):
+// gcLocalChats removes every local binding that nobody used for LocalIdleTTL
+// (unused), whatever its kind, and before that, with nothing pending in it (a
+// seat's queue or turn, an unread message, a running job, a discuss caller
+// waiting):
 //   - every retired chat: it stayed for an unread reply alone (retire.go);
 //   - an explicit-lifetime chat once its caller finished it and all work drained;
 //   - every temporary chat with no seat and no message EmptyChatGrace after
@@ -650,15 +666,19 @@ func (a *App) gcLocalChats(now time.Time) {
 	var drop []string
 	for _, b := range a.s.Bindings {
 		lc := b.Chat
-		if lc != nil && lc.UntilDone && !lc.FinishRequested {
-			continue
-		}
-		gone := b.ScopeOf() == settings.ProjectScopeLocal && folderGone(b.WorkDir())
-		if !gone && (lc == nil || !lc.Temporary && lc.Retired.IsZero()) || a.retiring[b.ID] || a.discussWaiters[b.ID] > 0 {
+		if b.ScopeOf() != settings.ProjectScopeLocal || a.retiring[b.ID] || a.discussWaiters[b.ID] > 0 {
 			continue
 		}
 		c := a.projects[b.ID]
 		st := localChatState(c, lc)
+		if unused(b, c, st, now) {
+			drop = append(drop, b.ID)
+			continue
+		}
+		gone := folderGone(b.WorkDir())
+		if lc != nil && lc.UntilDone && !lc.FinishRequested || !gone && (lc == nil || !lc.Temporary && lc.Retired.IsZero()) {
+			continue
+		}
 		if st.waiting || st.running {
 			continue
 		}
@@ -729,6 +749,32 @@ func (a *App) gcLocalChats(now time.Time) {
 	}
 }
 
+// unused reports whether local binding b, run by c in state st, was not used for
+// LocalIdleTTL by now and nothing in it runs by itself. Unread messages, joined
+// and live sessions do not hold a chat. A folder's project stays while a session
+// is live in it or it has settings of its own (and while a chat of it stays:
+// gcLocalChats). Of one that does not run, or without a known time, nobody can
+// tell.
+func unused(b settings.ProjectBinding, c *appContext, st chatState, now time.Time) bool {
+	idle := func(at time.Time) bool { return !at.IsZero() && now.Sub(at) >= LocalIdleTTL }
+	if c == nil || st.runs || st.running || !idle(st.used) {
+		return false
+	}
+	if b.Chat == nil && (len(c.n.Sessions()) > 0 || ownSettings(b, c.n.ProjectMeta())) {
+		return false
+	}
+	closed, err := c.n.Chats(true, false) // one closed just now was used
+	return err == nil && !slices.ContainsFunc(closed, func(ci node.ChatInfo) bool {
+		return !idle(ci.LastAt) || !ci.ClosedAt.IsZero() && !idle(ci.ClosedAt)
+	})
+}
+
+// ownSettings reports whether a person set anything of folder project b, whose
+// shared meta is m: a new one that discuss makes would not have it.
+func ownSettings(b settings.ProjectBinding, m node.ProjectMeta) bool {
+	return ownAutonomy(b) || b.StopAgents || b.Alias != "" || b.LaunchMode != "" || len(b.Peers) > 0 || m.Lamport > 1
+}
+
 // folderGone reports that folder dir was removed: it does not exist while its
 // volume does, so an unplugged drive or an unreachable share is not gone.
 func folderGone(dir string) bool {
@@ -745,8 +791,13 @@ func folderGone(dir string) bool {
 // chatState is what a local chat's context shows now (localChatState).
 type chatState struct {
 	last time.Time // its last message or use
+	// used is last, or when it was made, a seat was added or joined, or a turn of
+	// one ended, if later.
+	used time.Time
 	// waiting: an asked seat's turn runs or is queued.
 	waiting bool
+	// runs: likewise, not counting messages that wait for a person (seatRuns).
+	runs bool
 	// running: other work runs in it (an active chat, a job).
 	running bool
 	unread  bool // an unread message
@@ -765,9 +816,18 @@ func localChatState(c *appContext, lc *settings.LocalChat) chatState {
 	if c == nil {
 		return st
 	}
-	seats := c.n.Seats()
+	st.used = c.n.ProjectMeta().CreatedAt
+	use := func(at time.Time) {
+		if at.After(st.used) {
+			st.used = at
+		}
+	}
+	seats, stopped := c.n.Seats(), c.n.Stopped()
 	for _, s := range seats {
 		st.waiting = st.waiting || seatWaits(s)
+		st.runs = st.runs || seatRuns(s, stopped)
+		use(s.CreatedAt)
+		use(s.LastTurn)
 	}
 	chats, err := c.n.Chats(false, false)
 	if err != nil {
@@ -783,6 +843,7 @@ func localChatState(c *appContext, lc *settings.LocalChat) chatState {
 		st.unread = st.unread || ci.Unread > 0
 		st.empty = st.empty && ci.Count == 0
 	}
+	use(st.last)
 	st.running = st.running || c.w != nil && c.w.Busy()
 	return st
 }
@@ -801,6 +862,13 @@ func seatWaits(s node.SeatView) bool {
 		return false
 	}
 	return len(s.Pending) > 0
+}
+
+// seatRuns reports whether seat s has a turn that runs, or will run by itself:
+// unlike for seatWaits, messages for a joined session, a stopped seat or in a
+// stopped project wait for their person.
+func seatRuns(s node.SeatView, stopped bool) bool {
+	return s.Status == node.SeatRunning || s.TurnQueued || !stopped && !s.Stopped && !s.Joined && seatWaits(s)
 }
 
 // liveMark is the live state of a local binding last seen by checkLive.

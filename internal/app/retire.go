@@ -21,7 +21,8 @@ import (
 // owner was seen live in this run of the app (a session outside every
 // project folder, registered nowhere, is never taken for gone), and a
 // subagent only after it was seen among its session's live agents. The rest
-// is left to the idle GC (gcLocalChats).
+// is left to the idle GC (gcLocalChats), which also takes a chat whose owner lives
+// once nobody used it for LocalIdleTTL.
 
 const (
 	// RetireGrace is how long an owner stays gone before its chats retire.
@@ -245,10 +246,10 @@ func (a *App) retireChat(pid string) {
 }
 
 // liveState is a local chat's LocalChatView.Live, LiveEndedAt, Waiting and
-// LastActive (localChatLiveLocked).
+// LastActive (localChatLiveLocked); used as in chatState.
 type liveState struct {
-	live, waiting bool
-	endedAt, last time.Time
+	live, waiting       bool
+	endedAt, last, used time.Time
 }
 
 // localChatLiveLocked is the live state of the local chat of binding b
@@ -261,7 +262,7 @@ type liveState struct {
 // (checkLive), else its last activity.
 func (a *App) localChatLiveLocked(b settings.ProjectBinding) liveState {
 	st := localChatState(a.projects[b.ID], b.Chat)
-	v := liveState{waiting: st.waiting || a.discussWaiters[b.ID] > 0, last: st.last}
+	v := liveState{waiting: st.waiting || a.discussWaiters[b.ID] > 0, last: st.last, used: st.used}
 	v.live = (v.waiting || st.running) && (b.Chat == nil || b.Chat.Retired.IsZero())
 	if !v.live {
 		v.endedAt = v.last
