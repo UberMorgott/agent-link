@@ -160,7 +160,7 @@ func isAgentlink(handler json.RawMessage, client, own string) bool {
 	}
 	exe, args := h.Command, h.Args
 	if len(args) == 0 { // a shell command: a path with spaces is quoted (Entry)
-		rest := ""
+		var rest string
 		if quoted, ok := strings.CutPrefix(exe, `"`); ok {
 			exe, rest, _ = strings.Cut(quoted, `"`)
 		} else {
