@@ -16,7 +16,8 @@ test('an idle session is woken with the node\'s own text, asked for as its waite
   const token = String(claimed?.body.wake_token)
   expect(claimed?.body).toMatchObject({ ids: ['m-1', 'm-2'], session_id: SESSION, native: true })
   const said = w.last('POST', '/render')
-  expect(said?.body).toMatchObject({ mode: 'wake', token, session_id: SESSION })
+  expect(said?.body).toMatchObject({ mode: 'wake', token, session_id: SESSION, mcp: true })
+  expect(said?.body.cli).toBeUndefined()
   // The messages go to the node as it listed them: this module words none.
   expect(said?.body.messages).toEqual(w.unread)
   expect(w.prompts).toEqual([`wake [${token}] id m-1, id m-2 held`])
@@ -111,9 +112,10 @@ test('a message that comes mid-turn is appended once and acknowledged at the nex
   expect(asked?.query.waiter).toBeUndefined()
   expect(asked?.query.actionable).toBeUndefined()
   expect(w.last('POST', '/claim')?.body).toEqual({ ids: ['m-2'], session_id: SESSION, folder: 'C:\\work\\demo', native: true })
-  // The first text of a session names the CLI; the node adds it when asked.
-  expect(w.last('POST', '/render')?.body).toMatchObject({ mode: '', cli: true })
-  expect(appended(w)).toEqual(['batch id m-2\nCLI'])
+  // MCP tools are registered in-process: deliveries request MCP text and no CLI hint.
+  expect(w.last('POST', '/render')?.body).toMatchObject({ mode: '', mcp: true })
+  expect(w.last('POST', '/render')?.body.cli).toBeUndefined()
+  expect(appended(w)).toEqual(['batch id m-2'])
   expect(w.prompts).toEqual([])
   expect(w.acked()).toEqual([])
 
@@ -179,13 +181,15 @@ test('the person\'s own prompt carries what waits, read by the turn it starts', 
 
   const entered = await $.prompt.submit({ text: 'do the thing', wait: false, origin: { kind: 'composer' } })
   expect(entered.drop).toBeUndefined()
-  expect(w.prompts).toEqual(['do the thing\nbatch id m-1\nCLI'])
+  expect(w.prompts).toEqual(['do the thing\nbatch id m-1'])
+  expect(w.last('POST', '/render')?.body).toMatchObject({ mode: '', mcp: true })
+  expect(w.last('POST', '/render')?.body.cli).toBeUndefined()
   expect(w.acked()).toEqual([])
   await $.turn.start({ text: 'do the thing', turnId: 't-1' })
   await step($, 't-1', 0)
   expect(w.acked()).toEqual(['m-1'])
 
-  // The CLI's path leads a session once; a prompt with nothing waiting is left alone.
+  // A prompt with nothing waiting is left alone.
   w.answer.delete('/unread')
   await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't-1', reason: 'answer' })
   await $.prompt.submit({ text: 'and again', wait: false, origin: { kind: 'composer' } })

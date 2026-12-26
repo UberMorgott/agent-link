@@ -460,7 +460,7 @@ func hookRun(client, event string, stdin io.Reader, stdout io.Writer, env hookEn
 		h.reportMain("thinking", "думает", "")
 	}
 	text := withNotes(notes, b.text)
-	if event == evSessionStart && env.exe != "" {
+	if event == evSessionStart && env.exe != "" && !hookMCP(client) {
 		// agentlink need not be on the agent's own PATH (a plugin's launcher is not):
 		// name the executable the CLI commands run.
 		text = strings.TrimSpace(text + "\n\n" + cliHint(env.exe))
@@ -767,9 +767,26 @@ func (h *hookSession) collect(stop, actionable bool, proof func() string) (hookB
 	if err != nil {
 		return hookBatch{}, err
 	}
-	b := formatBatch(page, h.folder, h.sid, stop, h.client == hookAgy)
+	b := formatBatch(page, h.folder, h.sid, stop, hookMCP(h.client))
 	b.takeWoken(got)
 	return b, nil
+}
+
+// hookMCP reports whether client provably has the agentlink MCP server loaded:
+// Gemini's hooks always pair with it, and Claude Code's bundled plugin ships
+// .mcp.json alongside its hooks and exports CLAUDE_PLUGIN_ROOT.
+func hookMCP(client string) bool {
+	if client == hookAgy {
+		return true
+	}
+	if client == hookClaude {
+		if root := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_ROOT")); root != "" {
+			if _, err := os.Stat(filepath.Join(root, ".mcp.json")); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // provenWoken is the woken messages proof verifiably carries (node.WokenBy:

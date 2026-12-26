@@ -21,7 +21,7 @@ func classicBatchMsgs() []node.UnreadMessage {
 
 // replyLine is how to answer message id of chat c-1, said once per delivery.
 func replyLine(id string) string {
-	return fmt.Sprintf("\nReply: agentlink MCP tool send {chat: \"c-1\", reply_to: %q, body}; no MCP: \"%s\" send --chat c-1 --reply-to %s --body-file <file>\n"+
+	return fmt.Sprintf("\nReply: MCP agentlink.send {chat: \"c-1\", reply_to: %q, body}; CLI (pwsh &): \"%s\" send --chat c-1 --reply-to %s --body-file <file>\n"+
 		"To agents: compressed English.\n", id, selfExe(), id)
 }
 
@@ -30,9 +30,9 @@ func replyLine(id string) string {
 func batchText(kept []node.UnreadMessage, total int, folder, sid string, stop bool) string {
 	var t strings.Builder
 	if stop {
-		t.WriteString("agent-link messages came while you worked. Read them, answer where asked, then finish.\n")
+		t.WriteString("agent-link: new messages arrived; answer where asked, then finish.\n")
 	} else {
-		fmt.Fprintf(&t, "agent-link: unread messages for this folder (%d). The chat history keeps them all.\n", total)
+		fmt.Fprintf(&t, "agent-link: %d unread (saved in history).\n", total)
 	}
 	for _, m := range kept {
 		t.WriteString("\n")
@@ -93,7 +93,7 @@ func TestClassicBatchOfSubagentReplies(t *testing.T) {
 	// The literal text of one case (the message's own
 	// lines left to node.FormatUnread, whose date is the machine's zone).
 	page := (&hookSession{st: &hookState{}, agent: "a1"}).forMe(node.UnreadPage{Messages: classicBatchMsgs(), Total: total})
-	want := "agent-link: unread messages for this folder (4). The chat history keeps them all.\n\n" +
+	want := "agent-link: 4 unread (saved in history).\n\n" +
 		node.FormatUnread(classicBatchMsgs()[0]) + replyLine("m-1") +
 		"\n3 more unread come at the next event. Read now: \"" + selfExe() + "\" chat unread --folder \"C:\\\\work\" --after 0001 ; then mark read: \"" + selfExe() + "\" chat ack --ids <id,...> --session s\n" +
 		"\n(PowerShell: start these commands with &)"

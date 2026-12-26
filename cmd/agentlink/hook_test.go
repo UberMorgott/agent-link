@@ -1483,6 +1483,7 @@ func TestHookInsideJobIsSilent(t *testing.T) {
 // SessionStart names the agentlink executable: an agent's shell has no
 // agentlink on PATH (the plugin adds it only to its MCP and hook commands).
 func TestHookSessionStartNamesCLIPath(t *testing.T) {
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
 	c := newHookCase(t)
 	c.env.exe = `C:\Apps\agentlink.exe`
 	ctx := parseOut(t, c.run(hookClaude, evSessionStart)).HookSpecificOutput.AdditionalContext
@@ -1575,5 +1576,39 @@ func TestHookPausedAckCarriesPausedIDs(t *testing.T) {
 	}
 	if p2 := got["P2"]; !slices.Equal(p2.IDs, []string{"m-3"}) || !slices.Equal(p2.Paused, []string{"m-3"}) {
 		t.Fatalf("P2 ack: %+v", p2)
+	}
+}
+
+func TestHookMCPProvable(t *testing.T) {
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	if !hookMCP(hookAgy) {
+		t.Fatal("hookAgy should always prove MCP")
+	}
+	if hookMCP(hookCodex) {
+		t.Fatal("hookCodex should not claim provable MCP")
+	}
+	if hookMCP(hookClaude) {
+		t.Fatal("hookClaude without CLAUDE_PLUGIN_ROOT should not claim provable MCP")
+	}
+	noMCP := t.TempDir()
+	t.Setenv("CLAUDE_PLUGIN_ROOT", noMCP)
+	if hookMCP(hookClaude) {
+		t.Fatal("hookClaude without .mcp.json in CLAUDE_PLUGIN_ROOT should not claim provable MCP")
+	}
+	withMCP := t.TempDir()
+	if err := os.WriteFile(filepath.Join(withMCP, ".mcp.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_PLUGIN_ROOT", withMCP)
+	if !hookMCP(hookClaude) {
+		t.Fatal("hookClaude with .mcp.json in CLAUDE_PLUGIN_ROOT should prove MCP")
+	}
+	// End-to-end delivery through hookRun drops CLI fallback and SessionStart CLI hint.
+	c := newHookCase(t)
+	c.env.exe = `C:\Apps\agentlink.exe`
+	c.f.add(chatMsg("c1", "KPECTIK", "agent", "check mcp", true))
+	ctx := parseOut(t, c.run(hookClaude, evSessionStart)).HookSpecificOutput.AdditionalContext
+	if !strings.Contains(ctx, "MCP agentlink.send") || strings.Contains(ctx, "CLI (pwsh &)") || strings.Contains(ctx, "agent-link CLI") {
+		t.Fatalf("provable Claude plugin MCP delivery leaked CLI:\n%s", ctx)
 	}
 }

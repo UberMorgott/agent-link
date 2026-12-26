@@ -385,7 +385,8 @@ async function render($: Engine, link: Link, body: Record<string, unknown>): Pro
 
 /**
  * Claims what fits one text and has the node word it: the messages granted,
- * led by the notes that wait (and, in a session's first text, the CLI's path).
+ * led by the notes that wait. MCP tools are registered in-process in begin(),
+ * so deliveries use MCP only (no CLI fallback or first-text CLI hint).
  */
 async function take(
   $: Engine,
@@ -396,16 +397,15 @@ async function take(
 ): Promise<Taken | undefined> {
   const isMain = o.agent === undefined
   const notes = isMain && o.mode === '' ? mem.notes : []
-  const isFirst = isMain && o.mode === '' && !link.isGreeted
   const words = (list: readonly Unread[], count: number): Promise<Rendered | undefined> =>
     render($, link, {
       messages: list,
       total: count,
       mode: o.mode,
+      mcp: true,
       ...(o.token === undefined ? {} : { token: o.token }),
       ...(isMain ? { live_agents: liveAgents(o.now) } : { agent: o.agent }),
       ...(notes.length === 0 ? {} : { notes }),
-      ...(isFirst ? { cli: true } : {}),
     })
   let r = await words(msgs, total)
   if (r === undefined) return undefined
@@ -425,10 +425,6 @@ async function take(
   if (notes.length > 0) {
     mem.notes = []
     await saveNotes($)
-  }
-  if (isFirst) {
-    link.isGreeted = true
-    await saveLink($)
   }
   return {
     text: r.text,

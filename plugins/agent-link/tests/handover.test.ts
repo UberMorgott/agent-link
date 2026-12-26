@@ -38,7 +38,7 @@ test('a person\'s prompt a hook beneath dropped gives its messages back: the nex
   await $.prompt.submit({ text: 'second try', wait: false, origin: { kind: 'composer' } })
   await $.turn.start({ text: 'second try', turnId: 't-1' })
   await step($, 't-1', 0)
-  expect(w.prompts).toEqual(['second try\nCLI']) // the session's first text, which the dropped one was not
+  expect(w.prompts).toEqual(['second try']) // nothing unread, and no CLI hint when MCP is in-process
   expect(appended(w)).toEqual([])
   // Nothing the model read names m-1: it is not acknowledged.
   expect(w.acked()).toEqual([])
