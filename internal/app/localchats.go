@@ -589,13 +589,17 @@ func (a *App) untouchLocalChatLocked(pid, session string, before settings.LocalC
 	if lc.LastUsed.Equal(at) {
 		lc.LastUsed = before.LastUsed
 	}
-	sessions := before.Sessions
-	for _, s := range lc.Sessions {
-		if s != session && !slices.Contains(before.Sessions, s) {
-			sessions = addChatSession(sessions, s)
+	// What follows session was recorded after it; without it in the list, later
+	// ones have displaced it.
+	if mine := slices.Index(lc.Sessions, session); mine >= 0 {
+		sessions := before.Sessions
+		for _, s := range lc.Sessions[mine+1:] {
+			if !slices.Contains(sessions, s) {
+				sessions = addChatSession(sessions, s)
+			}
 		}
+		lc.Sessions = sessions
 	}
-	lc.Sessions = sessions
 	return a.saveLocalChatLocked(i, lc)
 }
 

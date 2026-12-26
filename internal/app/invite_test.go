@@ -599,6 +599,13 @@ func TestJoinTakenBackRestoresRecord(t *testing.T) {
 	if got := record(); !slices.Equal(got.Sessions, want) || !got.LastUsed.Equal(others) {
 		t.Fatalf("left %+v, want %q at %v", got, want, others)
 	}
+	// The displaced one comes back by itself, after another one.
+	displaced := want[1]
+	want = append(slices.Delete(slices.Clone(want), 1, 3), "more", displaced)
+	refused(func() { touch("more"); touch(displaced) })
+	if got := record(); !slices.Equal(got.Sessions, want) {
+		t.Fatalf("left %q, want %q", got.Sessions, want)
+	}
 }
 
 // logHook is a log that calls f with each message.
