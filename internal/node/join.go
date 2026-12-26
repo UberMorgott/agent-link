@@ -381,6 +381,12 @@ func (n *Node) sendResult(m Message) SendResult {
 	if author != "" && !slices.Contains(m.AskSeats, author) {
 		if d, ok := n.seatPendingState(author, m); ok {
 			res.SeatDelivery = append(res.SeatDelivery, d)
+		} else if l, _ := n.leases.get(leaseKey(author, m.ID)); l.State == LeaseAcked { // it was quick
+			for _, s := range n.seatList() {
+				if s.ID == author {
+					res.SeatDelivery = append(res.SeatDelivery, SeatDelivery{Seat: author, Label: s.Label, State: SeatDeliveryDelivered})
+				}
+			}
 		}
 	}
 	if len(m.AskSeats) > 0 || m.ReplyTo != "" {
@@ -402,10 +408,15 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 	st := n.seats
 	st.mu.Lock()
 	s := st.getLocked(seat)
-	if s == nil || !slices.ContainsFunc(s.Pending, func(p SeatPending) bool { return p.ID == m.ID }) {
+	at := -1
+	if s != nil {
+		at = slices.IndexFunc(s.Pending, func(p SeatPending) bool { return p.ID == m.ID })
+	}
+	if at < 0 {
 		st.mu.Unlock()
 		return SeatDelivery{}, false
 	}
+	p := s.Pending[at]
 	c, running, queued, busy, failure := *s, st.run[seat] != nil, st.queued[seat], st.busy[seat], st.errs[seat]
 	st.mu.Unlock()
 	d = SeatDelivery{Seat: seat, Label: c.Label, State: SeatDeliveryQueued}
@@ -420,7 +431,7 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 		d.Reason = "агент остановлен"
 	case n.Stopped():
 		d.Reason = "агенты на паузе"
-	case n.overDepth(m):
+	case n.seatPaused(p, m):
 		d.Reason = HoldText(HoldAutoLimit)
 	case c.Joined:
 		d.Reason = n.joinedReason(c.SessionID)

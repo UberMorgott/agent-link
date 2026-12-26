@@ -1,6 +1,9 @@
 package node
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // The answer to a send names the agents that get the message, or says that none does.
 func TestSendResultNamesReceivers(t *testing.T) {
@@ -28,7 +31,23 @@ func TestSendResultNamesReceivers(t *testing.T) {
 	if q.Note != "" || len(q.SeatDelivery) != 1 || q.SeatDelivery[0].Label != "Codex" || q.SeatDelivery[0].State != SeatDeliveryQueued {
 		t.Fatalf("asks all: %+v", q)
 	}
-	if got := send(SendRequest{SessionID: "t-1", ReplyTo: q.ID}); got.Note != "" || len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Seat != one.ID {
-		t.Fatalf("a reply informs its asker: %+v", got)
+	reply := send(SendRequest{SessionID: "t-1", ReplyTo: q.ID})
+	if reply.Note != "" || len(reply.SeatDelivery) != 1 || reply.SeatDelivery[0].Seat != one.ID {
+		t.Fatalf("a reply informs its asker: %+v", reply)
+	}
+	deep := reply.Message
+	deep.AutoDepth = MaxAutoDepth + 1
+	if got := a.sendResult(deep); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Reason == HoldText(HoldAutoLimit) {
+		t.Fatalf("the hop limit holds only what asks: %+v", got.SeatDelivery)
+	}
+	now := time.Now()
+	if ok, err := a.leases.take(reply.ID, one.ID, "s-1", "hook", "tok", now.Add(time.Minute), now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if _, err := a.Ack("", AckRequest{IDs: []string{reply.ID}, SessionID: "s-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.sendResult(reply.Message); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Label != one.Label || got.SeatDelivery[0].State != SeatDeliveryDelivered {
+		t.Fatalf("read before the answer to the send: %+v", got.SeatDelivery)
 	}
 }
