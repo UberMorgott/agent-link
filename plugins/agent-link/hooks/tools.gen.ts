@@ -103,7 +103,7 @@ export const TOOLS: readonly ToolSpec[] = [
           "type": "string"
         },
         "until_done": {
-          "description": "start a private task discussion that survives idle time and restarts; reuse chat for follow-ups and call finish_discussion when the entire task is done",
+          "description": "start a private task discussion that survives restarts and up to 7 days without use; reuse chat for follow-ups and call finish_discussion when the entire task is done",
           "type": "boolean"
         },
         "with": {
