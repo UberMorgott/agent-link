@@ -564,10 +564,38 @@ func (a *App) touchLocalChatLocked(i int, session string) error {
 	}
 	lc := *a.s.Bindings[i].Chat
 	lc.LastUsed = time.Now().UTC()
-	lc.Sessions = append(slices.Clone(lc.Sessions), session)
-	if len(lc.Sessions) > maxChatSessions {
-		lc.Sessions = slices.Delete(lc.Sessions, 1, len(lc.Sessions)-maxChatSessions+1)
+	lc.Sessions = addChatSession(lc.Sessions, session)
+	return a.saveLocalChatLocked(i, lc)
+}
+
+// addChatSession is list with session, within maxChatSessions.
+func addChatSession(list []string, session string) []string {
+	list = append(slices.Clone(list), session)
+	if len(list) > maxChatSessions {
+		list = slices.Delete(list, 1, len(list)-maxChatSessions+1)
 	}
+	return list
+}
+
+// untouchLocalChatLocked takes back the touchLocalChatLocked of session that
+// changed the chat of binding pid from before at time at. The sessions others
+// recorded since stay, as if session never was there.
+func (a *App) untouchLocalChatLocked(pid, session string, before settings.LocalChat, at time.Time) error {
+	i := a.bindingIndex(pid)
+	if i < 0 || a.s.Bindings[i].Chat == nil {
+		return nil
+	}
+	lc := *a.s.Bindings[i].Chat
+	if lc.LastUsed.Equal(at) {
+		lc.LastUsed = before.LastUsed
+	}
+	sessions := before.Sessions
+	for _, s := range lc.Sessions {
+		if s != session && !slices.Contains(before.Sessions, s) {
+			sessions = addChatSession(sessions, s)
+		}
+	}
+	lc.Sessions = sessions
 	return a.saveLocalChatLocked(i, lc)
 }
 

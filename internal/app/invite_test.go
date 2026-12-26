@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/UberMorgott/agent-link/internal/gitwt"
 	"github.com/UberMorgott/agent-link/internal/node"
+	"github.com/UberMorgott/agent-link/internal/settings"
 )
 
 // answerRunner is a seatRunner whose turns answer "<provider> says hi"; while
@@ -452,6 +456,39 @@ func TestInviteRetryIsOfOnePlace(t *testing.T) {
 	}
 }
 
+// A session that moves to another folder while its invite waits for its thread
+// is asked for where the call was made: the key and the chat are of one place.
+func TestInviteStaysWhereItWasMade(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	one, two := repoDir(t), repoDir(t)
+	first, second := localProjectForTest(t, h, "One", one), localProjectForTest(t, h, "Two", two)
+	req := map[string]any{"session_id": "s-1", "source": "claude", "with": []string{"codex"}, "body": "q"}
+	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": one})
+	free, _ := h.app.claims.try("s-1")
+	free = sync.OnceFunc(free)
+	defer free()
+	done := make(chan string, 1)
+	go func() {
+		_, raw := h.do(t, http.MethodPost, "/invite", jsonOf(t, req), nil)
+		done <- raw
+	}()
+	eventuallyApp(t, "the invite has its key", func() bool {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		return len(h.app.invites) == 1
+	})
+	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": two})
+	free()
+	var in inviteResult
+	if raw := <-done; json.Unmarshal([]byte(raw), &in) != nil || in.Project != first.ID {
+		t.Fatalf("invited %s, want project %s", raw, first.ID)
+	}
+	moved := inviteAs(t, h, req)
+	if moved.Repeated || moved.Project != second.ID || len(posted(t, h, in, "q")) != 1 || len(posted(t, h, moved, "q")) != 1 {
+		t.Fatalf("first %+v, moved %+v", in, moved)
+	}
+}
+
 // chatSessions is the sessions on record of the local chat of binding pid.
 func chatSessions(h *harness, pid string) []string {
 	h.app.mu.Lock()
@@ -500,6 +537,160 @@ func TestUnsavedJoinIsRefused(t *testing.T) {
 	if got := chatSessions(h, in.Project); !slices.Equal(got, []string{"s-1", "s-2"}) {
 		t.Fatalf("sessions %q", got)
 	}
+}
+
+// A join taken back leaves the full record of the chat's sessions as it was,
+// with the one it displaced, but for what others recorded meanwhile.
+func TestJoinTakenBackRestoresRecord(t *testing.T) {
+	h := projectsHarness(t, "alice", "")
+	dir := repoDir(t)
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir, "topic": "plan"})
+	n := h.app.projects[in.Project].n
+	touch := func(sid string) {
+		t.Helper()
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		if err := h.app.touchLocalChatLocked(h.app.bindingIndex(in.Project), sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func() settings.LocalChat {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		return *h.app.s.Bindings[h.app.bindingIndex(in.Project)].Chat
+	}
+	for i := 2; i <= maxChatSessions; i++ {
+		touch("s-" + strconv.Itoa(i))
+	}
+	refused := func(meanwhile func()) {
+		t.Helper()
+		time.Sleep(time.Millisecond) // a later LastUsed
+		h.app.joinShared(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/invite", nil),
+			joinRequest{SessionID: "me", Source: "claude", Folder: dir, Topic: "plan"}, func(p chatPlace) bool {
+				if err := p.record(); err != nil || !slices.Contains(record().Sessions, "me") {
+					t.Errorf("record: %v, %q", err, record().Sessions)
+				}
+				time.Sleep(time.Millisecond)
+				meanwhile()
+				return false // the message could not be sent
+			})
+	}
+	before := record()
+	same := func(what string) {
+		t.Helper()
+		if got := record(); len(got.Sessions) != maxChatSessions || !slices.Equal(got.Sessions, before.Sessions) || !got.LastUsed.Equal(before.LastUsed) {
+			t.Fatalf("%s: left %+v, was %+v", what, got, before)
+		}
+	}
+	refused(func() {})
+	same("a new participant")
+	seat, err := n.JoinSeat("claude", "me") // takes part, not on record
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(func() {})
+	same("a participant")
+	if n.JoinedSeat("me") != seat.ID {
+		t.Fatal("a participant lost its seat")
+	}
+	var others time.Time
+	refused(func() { touch("other"); others = record().LastUsed })
+	want := append(slices.Delete(slices.Clone(before.Sessions), 1, 2), "other")
+	if got := record(); !slices.Equal(got.Sessions, want) || !got.LastUsed.Equal(others) {
+		t.Fatalf("left %+v, want %q at %v", got, want, others)
+	}
+}
+
+// logHook is a log that calls f with each message.
+type logHook struct {
+	slog.Handler
+	f func(string)
+}
+
+func (logHook) Enabled(context.Context, slog.Level) bool { return true }
+func (l logHook) Handle(_ context.Context, r slog.Record) error {
+	l.f(r.Message)
+	return nil
+}
+func (l logHook) WithAttrs([]slog.Attr) slog.Handler { return l }
+
+// A discuss that posts nothing gives back the place its new agent took from a
+// participant out of contact; one whose message is in the chat keeps the agent,
+// though the queue could not be saved at once, and is answered as sent.
+func TestDiscussFailureInFullChat(t *testing.T) {
+	runner := &answerRunner{}
+	var onAdded atomic.Pointer[func()]
+	h := projectsHarness(t, "alice", "", func(a *App) {
+		a.Launcher = runner
+		a.log = slog.New(logHook{slog.DiscardHandler, func(m string) {
+			if m != "seat added" {
+				return
+			}
+			if f := onAdded.Swap(nil); f != nil {
+				(*f)()
+			}
+		}})
+	})
+	dir := repoDir(t)
+	localProjectForTest(t, h, "Site", dir)
+	gone := joinAs(t, h, map[string]any{"session_id": "gone", "source": "codex", "folder": dir})
+	n := h.app.projects[gone.Project].n
+	fillSeats(t, n)
+	if err := n.EndSession("gone"); err != nil {
+		t.Fatal(err)
+	}
+	ask := func() (int, string) {
+		return h.do(t, http.MethodPost, "/discuss", jsonOf(t, map[string]any{"folder": dir, "provider": "gemini", "body": "what now"}), nil)
+	}
+	data := h.app.projectDir(gone.Project)
+	found, err := filepath.Glob(filepath.Join(data, "*", gone.Chat, "messages"))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("messages %q, %v", found, err)
+	}
+	// away puts path aside, with a folder nothing replaces in its place when block.
+	away := func(path string, block bool) (back func() error) {
+		if err := os.Rename(path, path+".away"); err != nil {
+			t.Error(err)
+		}
+		if block {
+			if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+				t.Error(err)
+			}
+		}
+		return func() error { return errors.Join(os.RemoveAll(path), os.Rename(path+".away", path)) }
+	}
+
+	back := away(found[0], false)
+	if code, raw := ask(); code < 400 {
+		t.Fatalf("discuss: %d %s", code, raw)
+	}
+	if err := back(); err != nil {
+		t.Fatal(err)
+	}
+	if n.JoinedSeat("gone") != gone.Seat || len(n.Seats()) != 8 {
+		t.Fatalf("left %+v", n.Seats())
+	}
+
+	broken := func() { back = away(filepath.Join(data, "seats.json"), true) } // saved with the agent, not with its queue
+	onAdded.Store(&broken)
+	code, raw := ask()
+	if err := back(); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		ID   string `json:"id"`
+		Seat string `json:"seat"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); code != http.StatusOK || err != nil {
+		t.Fatalf("discuss: %d %s", code, raw)
+	}
+	if m := posted(t, h, inviteResult{joinResult: gone}, "what now"); len(m) != 1 || m[0].ID != got.ID ||
+		!slices.ContainsFunc(n.Seats(), func(s node.SeatView) bool { return s.ID == got.Seat }) {
+		t.Fatalf("answered %+v, messages %+v, seats %+v", got, m, n.Seats())
+	}
+	eventuallyApp(t, "the agent's turn with the message", func() bool {
+		return slices.ContainsFunc(runner.prompts(), func(p string) bool { return strings.Contains(p, "what now") })
+	})
 }
 
 // waitsForChat waits until a call holds binding pid (App.discussWaiters).
