@@ -49,6 +49,9 @@ func (n *Node) seatOccupied(s Seat, now time.Time) bool {
 	if n.seatBusy != nil {
 		return n.seatBusy(s, now)
 	}
+	if s.Provider == ProviderAgy {
+		return agyOccupied(agyHome(), s.SessionID, s.LastTurn, now)
+	}
 	return sessionOccupied(s.Provider, agentHome("CLAUDE_CONFIG_DIR", ".claude"), agentHome("CODEX_HOME", ".codex"),
 		n.folders.work, s.SessionID, s.LastTurn, now)
 }

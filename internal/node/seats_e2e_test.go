@@ -113,6 +113,55 @@ func TestSeatsE2E(t *testing.T) {
 	archiveCodex(t, folder, seatByLabel(t, a, "Codex").SessionID)
 }
 
+// TestAgySeatE2E runs a real Gemini seat for two turns: the second must know
+// the code word of the first. It needs agy signed in and spends two prompts:
+//
+//	$env:SEATS_E2E_DIR = "<scratch folder>"
+//	go test -tags seatse2e -run TestAgySeatE2E -v ./internal/node
+func TestAgySeatE2E(t *testing.T) {
+	root := os.Getenv("SEATS_E2E_DIR")
+	if root == "" {
+		t.Skip("SEATS_E2E_DIR not set")
+	}
+	a := newProjectNodeAt(t, "morgott", newTestProject(t), t.TempDir(), listen(t), nil)
+	a.SetFolders(root, nil)
+	a.SetLauncher(DesktopLauncher{Version: "e2e"}, ProviderClaude)
+	a.start(t)
+	seat, err := a.AddSeat(SeatRequest{Provider: ProviderAgy, Defer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := a.NewProjectChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := ""
+	for i, body := range []string{"Запомни кодовое слово PLUM-7. Ответь одним словом: готово.", "Какое кодовое слово я назвал раньше? Ответь только им."} {
+		m, err := a.SendRequest(SendRequest{ChatID: chat.ID, AuthorKind: AuthorHuman, AskSeats: []string{seat.ID}, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := a.StartSeat(seat.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitFor(t, 3*time.Minute, "the seat's answer", func() bool {
+			s := seatByLabel(t, a, "Gemini")
+			if s.Error != "" {
+				t.Fatal(s.Error)
+			}
+			return len(replies(t, a, chat.ID, m.ID)) == 1 && s.Status != SeatRunning
+		})
+		r, s := replies(t, a, chat.ID, m.ID)[0], seatByLabel(t, a, "Gemini")
+		t.Logf("turn %d: %q by %+v, conversation %s", i+1, r.Body, *r.Agent, s.SessionID)
+		if r.Agent.Model == "" || (i == 1 && (!strings.Contains(r.Body, "PLUM-7") || s.SessionID != session)) {
+			t.Fatalf("turn %d did not resume or names no model", i+1)
+		}
+		session = s.SessionID
+	}
+}
+
 func short(id string) string {
 	if len(id) > 8 {
 		return id[:8]

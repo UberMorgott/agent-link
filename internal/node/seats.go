@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 )
 
-// Seats: the local agents (Claude Code, Codex) a person added to the project
+// Seats: the local agents (Claude Code, Codex, Gemini) a person added to the project
 // conversation of this node. A seat is one agent session in the project
 // folder, shown as "<node> · <label>"; it is no network peer: peers see its
 // messages as this node's, with Message.Agent naming it.
@@ -334,13 +334,27 @@ func seatLabel(label, provider string, taken func(string) bool) (string, error) 
 	}
 }
 
-// ProviderName is how a provider is shown: Claude, Codex.
+// ParseProvider is the provider a person or an agent names (gemini is an alias
+// of agy); ok is false for an unknown one.
+func ParseProvider(name string) (provider string, ok bool) {
+	switch name {
+	case ProviderClaude, ProviderCodex, ProviderAgy:
+		return name, true
+	case "gemini":
+		return ProviderAgy, true
+	}
+	return "", false
+}
+
+// ProviderName is how a provider is shown: Claude, Codex, Gemini.
 func ProviderName(p string) string {
 	switch p {
 	case ProviderClaude:
 		return "Claude"
 	case ProviderCodex:
 		return "Codex"
+	case ProviderAgy:
+		return "Gemini"
 	}
 	return p
 }
@@ -348,6 +362,7 @@ func ProviderName(p string) string {
 // AddSeat adds a seat of req.Provider and starts its session (StartSeat)
 // unless req.Defer.
 func (n *Node) AddSeat(req SeatRequest) (SeatView, error) {
+	provider, known := ParseProvider(req.Provider)
 	switch {
 	case n.cfg.Project == "":
 		return SeatView{}, ErrNotProject
@@ -355,9 +370,10 @@ func (n *Node) AddSeat(req SeatRequest) (SeatView, error) {
 		return SeatView{}, ErrSeatsDisabled
 	case n.NeedsFolder():
 		return SeatView{}, ErrNeedsFolder
-	case req.Provider != ProviderClaude && req.Provider != ProviderCodex:
-		return SeatView{}, fmt.Errorf("%w: provider must be %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex)
+	case !known:
+		return SeatView{}, fmt.Errorf("%w: provider must be %q, %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex, ProviderAgy)
 	}
+	req.Provider = provider
 	st := n.seats
 	st.mu.Lock()
 	if len(st.seats) >= maxSeats {
@@ -430,7 +446,7 @@ func (n *Node) StartSeat(id string, open bool) (SeatView, error) {
 		if !n.startSeatTurn(seat.ID, true, open) {
 			return SeatView{}, fmt.Errorf("%w: the node is not running", ErrBadRequest)
 		}
-	case open:
+	case open && DeepLink(seat.Provider, seat.SessionID) != "":
 		if err := openURL(context.Background(), DeepLink(seat.Provider, seat.SessionID)); err != nil {
 			n.log.Warn("open seat session", "seat", id, "err", err)
 		}

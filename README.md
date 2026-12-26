@@ -500,7 +500,11 @@ carries `job_status`, `activity` while it runs, `last_heard` and, when the peer 
 and its chat for the working folder, even when that folder also has a network project. Messages
 in this local chat stay on this computer and never appear in the network project's shared chat.
 Existing network messages are not moved into the local chat. It adds a seat for
-`--with claude` or `--with codex` if needed and writes the question into the local chat.
+`--with claude`, `--with codex` or `--with gemini` if needed and writes the question into the local chat.
+A Gemini seat runs the Antigravity CLI (`agy`, on `PATH` or in `%LOCALAPPDATA%\agy\bin`) headless,
+one process per turn, with the same full permissions as the other seats. It resumes only its own
+conversation, and waits while that conversation is open in another `agy` (seen by `agy`'s presence
+lock on Windows, elsewhere only by a recent write).
 For a task that may span days, start it with `--until-done` (MCP `until_done: true`) and
 save the returned `chat`. Send each follow-up with `--chat <id>`, including after a restart.
 When the caller has finished the whole task, run `agentlink discuss finish --chat <id>`
@@ -520,7 +524,7 @@ wrapper is not implemented.
 
 Use `agentlink send --chat <network-chat-id> --ask <member> --body "<question>"` to ask a member
 on another computer in the shared chat. Use `agentlink discuss --with codex` or
-`agentlink discuss --with claude` to ask your
+`agentlink discuss --with claude` (or `gemini`) to ask your
 own agent in the separate local chat. A project's agent pause applies to that chat alone;
 the tray pause/play control applies to all local agents. People can keep sending messages
 during either pause; requests for paused agents wait until resumed.

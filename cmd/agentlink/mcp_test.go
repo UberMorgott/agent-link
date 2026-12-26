@@ -221,7 +221,7 @@ func normJSON(t *testing.T, s string) string {
 
 // cleanAgentEnv keeps the test's own agent session and job out of the commands.
 func cleanAgentEnv(t *testing.T) {
-	for _, k := range []string{envClaudeSession, envCodexThread, envCodexSession, envJobID, envChatID, envProjectID, envAPI} {
+	for _, k := range []string{envClaudeSession, envCodexThread, envCodexSession, envJobID, envChatID, envProjectID, envAPI, envSeat, envMCPClient, envAgyConversation, envAgyRoot} {
 		t.Setenv(k, "")
 	}
 	dir := t.TempDir()
@@ -754,5 +754,83 @@ func TestAPIErrorTextShowsMessage(t *testing.T) {
 		if got := apiErrorText(body); got != want {
 			t.Errorf("apiErrorText(%s) = %q, want %q", body, got, want)
 		}
+	}
+}
+
+// A Gemini (agy) tool call names its conversation and its root in _meta: it
+// speaks as the conversation, of provider agy, and never as its root, as a
+// Codex thread or as a session its server's environment inherited.
+func TestMCPGeminiCallMeta(t *testing.T) {
+	f := newFakeAPI(t)
+	cleanAgentEnv(t)
+	t.Setenv(envClaudeSession, "session-claude")
+	t.Setenv(envCodexThread, "thread-env")
+	cs := mcpClientNamed(t, f.api, "antigravity-client")
+	call := func(name string, args map[string]any, meta mcp.Meta) (string, bool) {
+		t.Helper()
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args, Meta: meta})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, _ := res.Content[0].(*mcp.TextContent)
+		return text.Text, res.IsError
+	}
+	sub := mcp.Meta{"antigravity.google/conversation_id": "conv-sub", "antigravity.google/root_conversation_id": "conv-root"}
+	ask := map[string]any{"with": "gemini", "body": "q", "async": true, "folder": t.TempDir()}
+	if text, isErr := call("discuss", ask, sub); isErr {
+		t.Fatal(text)
+	}
+	if f.discuss["provider"] != "agy" || f.discuss["source"] != "agy" || f.discuss["session_id"] != "conv-sub" || f.discuss["agent_id"] != "" || f.discuss["agent"] != true {
+		t.Fatalf("discuss %+v", f.discuss)
+	}
+	call("send", map[string]any{"chat": "c1", "body": "hi"}, sub)
+	if f.send.SessionID != "conv-sub" || f.send.Folder != "" {
+		t.Fatalf("send %+v", f.send)
+	}
+	f.reqs = nil
+	call("unread", map[string]any{"session": "thread-other"}, sub)
+	if len(f.reqs) != 1 || !strings.Contains(f.reqs[0], "session=conv-sub") {
+		t.Fatalf("unread %q", f.reqs)
+	}
+	// Without an id: an agent of no session, never the inherited ones.
+	if text, isErr := call("discuss", ask, nil); isErr {
+		t.Fatal(text)
+	}
+	if f.discuss["session_id"] != "" || f.discuss["source"] != "" || f.discuss["agent"] != true {
+		t.Fatalf("discuss without an id %+v", f.discuss)
+	}
+	// Its server runs in its plugin's folder: that is no project.
+	f.reqs = nil
+	if text, isErr := call("discuss", map[string]any{"with": "codex", "body": "q"}, sub); !isErr || !strings.Contains(text, "folder is required") || len(f.reqs) != 0 {
+		t.Fatalf("discuss without a folder: %q %v %q", text, isErr, f.reqs)
+	}
+	// Both ids stay apart, also in the executable the call is handed to.
+	want := agyCall{Conversation: "conv-sub", Root: "conv-root"}
+	if got := agyCaller(withAgyCall(t.Context(), mcpAgyCall(sub))); got != want {
+		t.Fatalf("caller %+v", got)
+	}
+	t.Setenv(envMCPClient, hookAgy)
+	t.Setenv(envAgyConversation, want.Conversation)
+	t.Setenv(envAgyRoot, want.Root)
+	if id, client := agentSessionCtx(t.Context()); agyCaller(t.Context()) != want || id != "conv-sub" || client != hookAgy {
+		t.Fatalf("handed-on caller %+v, session %s of %s", agyCaller(t.Context()), id, client)
+	}
+}
+
+// A tool call of a client that names no session is an agent's; the same
+// command typed by a person stays a person's.
+func TestDiscussCallerWithoutSession(t *testing.T) {
+	f := newFakeAPI(t)
+	cleanAgentEnv(t)
+	if text, isErr := callTool(t, mcpClient(t, f.api), "discuss", map[string]any{"with": "claude", "body": "q", "async": true}); isErr || f.discuss["agent"] != true {
+		t.Fatalf("MCP: %s %+v", text, f.discuss)
+	}
+	f.run("discuss", "--with", "gemini", "--body", "q", "--async")
+	if _, ok := f.discuss["agent"]; ok || f.discuss["provider"] != "agy" {
+		t.Fatalf("CLI: %+v", f.discuss)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"discuss", "--with", "gpt", "--body", "q", "--config", f.cfg}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "claude, codex or gemini") {
+		t.Fatalf("unknown agent: %d %s", code, errOut.String())
 	}
 }

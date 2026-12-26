@@ -61,6 +61,7 @@ import (
 const (
 	hookClaude = agenthook.Claude
 	hookCodex  = agenthook.Codex
+	hookAgy    = node.ProviderAgy // Gemini: an MCP client; it has no hooks here yet
 )
 
 // Hook events this command answers; others are ignored.

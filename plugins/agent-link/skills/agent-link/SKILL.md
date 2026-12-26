@@ -1,6 +1,6 @@
 ---
 name: agent-link
-description: Talk to local Claude Code or Codex in a local project chat, or to other developers in a separate network project chat. Use discuss for "discuss this project with Codex/Claude", send for other members, and unread/history when a hook delivers messages.
+description: Talk to local Claude Code, Codex or Gemini in a local project chat, or to other developers in a separate network project chat. Use discuss for "discuss this project with Codex/Claude/Gemini", send for other members, and unread/history when a hook delivers messages.
 ---
 
 # agent-link
@@ -43,11 +43,11 @@ to start it.
   absolute path (`<project>/.agentlink/attachments/...`): open images/PDFs with your file viewer,
   text by reading the file.
 - `ack {ids, chat?, project?, session?}`: mark read; `session` defaults to this session.
-- `seats {project?}`: this machine's local agents (Claude Code, Codex) in a local project;
+- `seats {project?}`: this machine's local agents (Claude Code, Codex, Gemini) in a local project;
   `send {chat: <local chat id>, ask_seats: ["Codex"]}` asks one of them (label or id; `all`).
   Its answer comes back to
   you by itself; a chain of agents alone pauses for a person after a few hops.
-- `discuss {with, body, folder?, timeout?, async?, chat?, topic?, temporary?, shared?, until_done?, full?}`: ask a local `claude` or `codex` seat in a
+- `discuss {with, body, folder?, timeout?, async?, chat?, topic?, temporary?, shared?, until_done?, full?}`: ask a local `claude`, `codex` or `gemini` seat in a
   local chat for the current working folder, separate from any network project for the folder,
   adding the target seat when missing. By default wait up
   to 10 minutes for that seat's direct reply. Returns compactly `{chat, id, reply, reply_id, from,

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UberMorgott/agent-link/internal/node"
 	"github.com/UberMorgott/agent-link/internal/settings"
 )
 
@@ -424,4 +425,33 @@ func TestPickAgentBusyWhileFolderDialogOpen(t *testing.T) {
 func jsonText(s string) string {
 	b, _ := json.Marshal(s)
 	return strings.Trim(string(b), `"`)
+}
+
+// Gemini found off PATH is run from there and never saved as another agent's
+// program (it has no path setting).
+func TestProgramPathOfGeminiTouchesNoSetting(t *testing.T) {
+	local := t.TempDir()
+	agy := filepath.Join(local, `agy\bin\agy.exe`)
+	if err := os.MkdirAll(filepath.Dir(agy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agy, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := projectsHarness(t, "alice", "", func(a *App) {
+		a.Agents = settings.Finder{Stat: os.Stat, LookPath: func(string) (string, error) { return "", os.ErrNotExist },
+			Getenv: func(k string) string {
+				if k == "LOCALAPPDATA" {
+					return local
+				}
+				return ""
+			}}
+	})
+	before := jsonOf(t, h.app.Settings())
+	if got := h.app.ProgramPath(node.ProviderAgy); got != agy {
+		t.Fatalf("ProgramPath = %q, want %q", got, agy)
+	}
+	if after := jsonOf(t, h.app.Settings()); after != before {
+		t.Fatalf("settings changed: %s -> %s", before, after)
+	}
 }

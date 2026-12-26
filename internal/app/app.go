@@ -533,7 +533,7 @@ func (a *App) agentCommand(cmd worker.Command, handler string, fromSetting bool)
 // unless the settings changed meanwhile. The running node keeps going: its
 // runner already uses p.
 func (a *App) saveAgentPath(provider, old, p string) {
-	if p == old {
+	if p == old || provider == node.ProviderAgy { // Gemini has no path setting: found again each time
 		return
 	}
 	a.mu.Lock()

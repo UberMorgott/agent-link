@@ -241,3 +241,53 @@ func TestDiscussChainStopsAtHopLimit(t *testing.T) {
 		t.Fatalf("chain did not stop at the hop limit once: %+v", runner.hops)
 	}
 }
+
+// Gemini is asked by its provider or its alias, and any other name is refused.
+// An agent that names no session (an MCP call) is recorded as an agent, a
+// person's direct call as a person; a Gemini conversation owns its own chat.
+func TestDiscussGeminiAndCallerKind(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &seatRunner{} })
+	dir := repoDir(t)
+	post := func(body map[string]any) (int, discussResultAPI, string) {
+		t.Helper()
+		body["folder"], body["body"] = dir, "q"
+		code, raw := h.do(t, http.MethodPost, "/discuss", jsonOf(t, body), nil)
+		var got discussResultAPI
+		_ = json.Unmarshal([]byte(raw), &got)
+		return code, got, raw
+	}
+	kind := func(r discussResultAPI) string {
+		t.Helper()
+		m, ok, err := discussAsk(h.app.projects[r.Project].n, r.Chat, r.ID)
+		if err != nil || !ok {
+			t.Fatalf("question %s: %v %v", r.ID, ok, err)
+		}
+		return m.AuthorKind
+	}
+	code, person, raw := post(map[string]any{"provider": "gemini"})
+	if code != http.StatusOK || kind(person) != node.AuthorHuman {
+		t.Fatalf("a person asks gemini: %d %s", code, raw)
+	}
+	if s := h.app.projects[person.Project].n.Seats(); len(s) != 1 || s[0].Provider != node.ProviderAgy || s[0].Label != "Gemini" {
+		t.Fatalf("seats %+v", s)
+	}
+	code, agent, raw := post(map[string]any{"provider": "agy", "agent": true})
+	if code != http.StatusOK || kind(agent) != node.AuthorAgent || agent.Seat != person.Seat {
+		t.Fatalf("an agent without a session: %d %s", code, raw)
+	}
+	code, own, raw := post(map[string]any{"provider": "codex", "agent": true, "source": "agy", "session_id": "conv-1"})
+	if code != http.StatusOK || own.Chat == person.Chat || kind(own) != node.AuthorAgent {
+		t.Fatalf("a Gemini conversation asks codex: %d %s", code, raw)
+	}
+	h.app.mu.Lock()
+	o := chatOwner(h.app.s.Bindings[h.app.bindingIndex(own.Project)].Chat)
+	h.app.mu.Unlock()
+	if o == nil || o.Provider != node.ProviderAgy || o.Session != "conv-1" {
+		t.Fatalf("owner %+v", o)
+	}
+	for _, bad := range []map[string]any{{"provider": "gpt"}, {"provider": "codex", "source": "gpt", "session_id": "x"}} {
+		if code, _, raw := post(bad); code != http.StatusBadRequest {
+			t.Fatalf("%v: %d %s", bad, code, raw)
+		}
+	}
+}

@@ -73,11 +73,13 @@ func (a AgentStatus) Busy() bool { return slices.Contains(busyStates, a.State) }
 // agent-link discuss tool waits for an answer; an unknown tool is thinking.
 func ToolKind(tool string) string {
 	switch tool {
-	case "Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "fileChange":
+	case "Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "fileChange",
+		"write_to_file", "replace_file_content", "multi_replace_file_content": // agy
 		return AgentEditing
-	case "Bash", "PowerShell", "shell", "local_shell", "exec_command", "unified_exec", "commandExecution":
+	case "Bash", "PowerShell", "shell", "local_shell", "exec_command", "unified_exec", "commandExecution", "run_command":
 		return AgentCommand
-	case "Read", "NotebookRead", "Grep", "Glob", "LS", "ToolSearch", "WebFetch", "WebSearch", "web_search", "webSearch":
+	case "Read", "NotebookRead", "Grep", "Glob", "LS", "ToolSearch", "WebFetch", "WebSearch", "web_search", "webSearch",
+		"view_file", "list_dir", "find_by_name", "grep_search", "read_url_content", "search_web": // agy
 		return AgentReading
 	}
 	if strings.HasPrefix(tool, "mcp__") && strings.HasSuffix(tool, "__discuss") && (strings.Contains(tool, "agentlink") || strings.Contains(tool, "agent-link")) {

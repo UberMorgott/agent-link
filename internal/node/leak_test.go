@@ -9,6 +9,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(fakeAgyEnv); mode != "" {
+		os.Exit(fakeAgy(mode, os.Args[1:]))
+	}
 	clearAgentEnv()
 	goleak.VerifyTestMain(m)
 }

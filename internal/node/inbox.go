@@ -37,6 +37,7 @@ import (
 const (
 	ProviderClaude = "claude"
 	ProviderCodex  = "codex"
+	ProviderAgy    = "agy" // Gemini (the Antigravity CLI)
 )
 
 // inboxAddr is a Claude session's inbox, in memory only; woke is when the

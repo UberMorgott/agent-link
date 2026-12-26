@@ -103,17 +103,23 @@ func (l DesktopLauncher) Run(ctx context.Context, spec LaunchSpec, started func(
 	var openErr error
 	seen := func(id string) {
 		started(id)
-		if spec.NoOpen {
+		link := DeepLink(spec.Provider, id)
+		if spec.NoOpen || link == "" {
 			return
 		}
-		if err := openURL(ctx, DeepLink(spec.Provider, id)); err != nil {
+		if err := openURL(ctx, link); err != nil {
 			openErr = err
 		}
 	}
-	if spec.Provider == ProviderCodex {
+	switch spec.Provider {
+	case ProviderCodex:
 		_, err = l.runCodex(ctx, bin, spec, seen)
-	} else {
+	case ProviderAgy:
+		err = runAgy(ctx, bin, spec, seen)
+	case ProviderClaude:
 		_, err = runClaude(ctx, bin, spec, seen)
+	default:
+		err = fmt.Errorf("%w: unknown provider %q", ErrNoAgent, spec.Provider)
 	}
 	switch {
 	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -126,10 +132,14 @@ func (l DesktopLauncher) Run(ctx context.Context, spec LaunchSpec, started func(
 	return nil
 }
 
-// DeepLink is the URL that shows session id in provider's desktop app.
+// DeepLink is the URL that shows session id in provider's desktop app; "" for
+// one without such an app (Gemini).
 func DeepLink(provider, id string) string {
-	if provider == ProviderCodex {
+	switch provider {
+	case ProviderCodex:
 		return "codex://threads/" + url.PathEscape(id)
+	case ProviderAgy:
+		return ""
 	}
 	return "claude://resume?session=" + url.QueryEscape(id)
 }

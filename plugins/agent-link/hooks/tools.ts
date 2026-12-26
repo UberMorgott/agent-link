@@ -183,9 +183,9 @@ function compact(r: Discussed): Record<string, unknown> {
 }
 
 async function discuss(n: NodeApi, c: Caller, e: Args): Promise<ToolAnswer> {
-  const provider = str(e.with)
+  const provider = str(e.with) === 'gemini' ? 'agy' : str(e.with)
   const body = str(e.body)
-  if (provider !== 'claude' && provider !== 'codex') return { error: '--with must be claude or codex' }
+  if (!['claude', 'codex', 'agy'].includes(provider)) return { error: '--with must be claude, codex or gemini' }
   if (body.trim() === '') return { error: '--body is required' }
   const wait = duration(str(e.timeout) === '' ? DISCUSS_DEFAULT : str(e.timeout))
   if (wait === undefined || wait <= 0 || wait > DISCUSS_MAX_MS) {
@@ -199,6 +199,7 @@ async function discuss(n: NodeApi, c: Caller, e: Args): Promise<ToolAnswer> {
     session_id: c.sessionId,
     source: c.sessionId === '' ? '' : 'claude',
     seat: c.seat,
+    agent: true,
     agent_id: c.sessionId === '' ? '' : c.agentId,
     agent_type: c.sessionId === '' ? '' : c.agentType,
     chat: str(e.chat),

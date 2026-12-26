@@ -136,7 +136,7 @@ const ANSWER = {
 test('discuss asks a local agent and waits for its answer, as many held requests as it takes', async ($, on) => {
   const w = world(on)
   await start($, w)
-  expect(await call($, 'discuss', { with: 'gemini', body: 'q' })).toBe('ERROR --with must be claude or codex')
+  expect(await call($, 'discuss', { with: 'gpt', body: 'q' })).toBe('ERROR --with must be claude, codex or gemini')
   expect(await call($, 'discuss', { with: 'codex', body: ' ' })).toBe('ERROR --body is required')
   expect(await call($, 'discuss', { with: 'codex', body: 'q', timeout: '16m' })).toBe('ERROR --timeout must be greater than 0 and at most 15m0s')
 
@@ -151,6 +151,7 @@ test('discuss asks a local agent and waits for its answer, as many held requests
     session_id: SESSION,
     source: 'claude',
     seat: '',
+    agent: true,
     agent_id: '',
     agent_type: '',
     chat: '',
@@ -158,6 +159,11 @@ test('discuss asks a local agent and waits for its answer, as many held requests
     temporary: false,
     shared: true,
   })
+  // gemini is the alias of the provider agy.
+  for (const name of ['gemini', 'agy']) {
+    await call($, 'discuss', { with: name, body: 'q', async: true })
+    expect(w.last('POST', '/discuss')?.body).toMatchObject({ provider: 'agy' })
+  }
   // Each request is held a short while by the node; the wait is three of them.
   expect(w.of('GET', '/discuss/reply')).toHaveLength(3)
   expect(w.last('GET', '/discuss/reply')?.query).toEqual({

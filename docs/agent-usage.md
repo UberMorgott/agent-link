@@ -116,7 +116,7 @@ agentlink discuss      --with codex --body-file q.md [--compact] # ask local Cod
 agentlink discuss      --with claude --prompt-file question.md --async # post to the local chat and return IDs
 ```
 
-`discuss` connects your own Claude Code and Codex through agent-link. It reuses or creates a
+`discuss` connects your own Claude Code, Codex and Gemini (`--with gemini`) through agent-link. It reuses or creates a
 **local** project and chat for the caller's working folder, including when the folder also has a
 shared network project. Local messages never go to network peers; existing shared messages stay
 in the network chat. It creates a seat for the named
@@ -320,7 +320,7 @@ error whose text is the API's message.
 | `history` | `chat`, `limit?` (50), `before_seq?`, `after_seq?` | `chat history` |
 | `unread` | `folder?`, `project?`, `limit?` (50), `after?` | `chat unread`, as one `{messages, total, next}` object; never marks read, but for a Codex session the node wakes (`wake: "queue"`): its own call is the delivery (`delivered: true`, read) |
 | `send` | exactly one of `chat` / `to` / `new_chat_with[]`, `body`, `ask?[]`, `ask_seats?[]`, `reply_to?` | `send` (`new_chat_with`: `chat new` first); `ask` addresses network members, `ask_seats` local agents; answers `{id, chat}` |
-| `discuss` | `with` (`claude` or `codex`), `body`, `folder?`, `timeout?`, `async?`, one of `chat?` / `topic?` / `temporary?` / `until_done?`, `shared?` | uses or creates the calling session's own local chat (a person's or `shared`: the folder's project chat; or the named or temporary chat) and seat; returns IDs, `scope`, `expires_at?` and the direct reply, `queued`, or `timed_out` |
+| `discuss` | `with` (`claude`, `codex` or `gemini`), `body`, `folder?`, `timeout?`, `async?`, one of `chat?` / `topic?` / `temporary?` / `until_done?`, `shared?` | uses or creates the calling session's own local chat (a person's or `shared`: the folder's project chat; or the named or temporary chat) and seat; returns IDs, `scope`, `expires_at?` and the direct reply, `queued`, or `timed_out` |
 | `finish_discussion` | `chat` | `agentlink discuss finish --chat <id>` marks an `until_done` discussion complete |
 | `ack` | `ids[]`, `chat?`, `project?`, `session?` (default: this session) | `chat ack` |
 

@@ -44,7 +44,7 @@ const usage = `usage:
   agentlink serve --config <path>
   agentlink send  --config <path> [--to <node|area:NAME>] [--area <name>] (--body-file <path|-> | --body <text>) [--reply-to <id>] [--ask <node,...>] [--project <id>]   (into the one open chat with them; no --to: the only peer; the area defaults to this folder's project)
   agentlink send  --config <path> --chat <id> (--body-file <path|-> | --body <text>) [--ask <node,...>] [--ask-seat <label>] [--reply-to <id>] [--project <id>]   (to every chat participant; --ask: who must answer; --ask-seat: a local agent of this node, repeatable)
-  agentlink discuss --with <claude|codex> (--body-file <path|-> | --body <text>) [--folder <path>] [--chat <id> | --topic <name> | --temporary | --until-done] [--shared] [--timeout 10m] [--async] [--compact]   (message text: a file, never a shell argument with quotes; ask in this session's own local agent chat, separate from network chats; --shared: the folder's shared project chat; --async returns IDs immediately; exit 2 on timeout, 3 when held: no answer comes automatically)
+  agentlink discuss --with <claude|codex|gemini> (--body-file <path|-> | --body <text>) [--folder <path>] [--chat <id> | --topic <name> | --temporary | --until-done] [--shared] [--timeout 10m] [--async] [--compact]   (message text: a file, never a shell argument with quotes; ask in this session's own local agent chat, separate from network chats; --shared: the folder's shared project chat; --async returns IDs immediately; exit 2 on timeout, 3 when held: no answer comes automatically)
   agentlink discuss finish --chat <id>   (release a private discussion created with --until-done once its task is finished)
   agentlink wait  --config <path> [--timeout 0] [--chat <id>] [--project <id>]   (seconds or duration; 0 = forever; exit 2 on timeout; --chat: only that chat)
   agentlink chat new     --config <path> --with <node,...> [--area <name>] [--project <id>]   (prints the chat id; you are added; in a project: its one active chat)
@@ -506,6 +506,7 @@ type discussPick struct {
 	temporary, untilDone, shared bool
 	askKey                       string // as sendArgs.askKey
 	bodyFile                     string // as sendArgs.bodyFile
+	tool                         bool   // an MCP tool call: its caller is an agent, never a person
 }
 
 // A discuss waits discussTimeout for its answer by default ("" asks for it),
@@ -516,8 +517,9 @@ const (
 )
 
 func discussMessage(ctx context.Context, cfg config.Config, provider, body, folder string, async bool, timeout string, pick discussPick) (discussResult, error) {
-	if provider != node.ProviderClaude && provider != node.ProviderCodex {
-		return discussResult{}, errors.New("--with must be claude or codex")
+	provider, known := node.ParseProvider(provider)
+	if !known {
+		return discussResult{}, errors.New("--with must be claude, codex or gemini")
 	}
 	if strings.TrimSpace(body) == "" {
 		return discussResult{}, errors.New("--body is required")
@@ -528,6 +530,9 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 	}
 	dir := folder
 	if dir == "" {
+		if callClient(ctx) == hookAgy {
+			return discussResult{}, errors.New("folder is required: Gemini starts its MCP servers outside the project")
+		}
 		var wdErr error
 		dir, wdErr = os.Getwd()
 		if wdErr != nil {
@@ -541,13 +546,16 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 		}
 	}
 	session, source := agentSessionCtx(ctx)
-	agent, agentType := askOrigin(pick.askKey, askNeedle(body, pick.bodyFile))
+	agent, agentType := callOrigin(ctx, pick.askKey, body, pick.bodyFile)
 	var result discussResult
 	path := "/discuss"
 	req := map[string]any{
 		"folder": dir, "provider": provider, "body": body, "session_id": session,
 		"source": source, "seat": os.Getenv(envSeat), "agent_id": agent, "agent_type": agentType,
 		"chat": pick.chat, "topic": pick.topic, "temporary": pick.temporary, "shared": pick.shared,
+	}
+	if pick.tool {
+		req["agent"] = true
 	}
 	if pick.untilDone {
 		path = "/discuss/until-done" // older apps must refuse before sending to a shared chat
@@ -667,8 +675,52 @@ func callSession(ctx context.Context) string {
 	return id
 }
 
+// agyCall names the Gemini conversation that makes an MCP tool call and the
+// root of its tree. A subagent's conversation is not its root: the call speaks
+// as Conversation; Root only says whose subagent it is.
+type agyCall struct{ Conversation, Root string }
+
+// envAgyConversation and envAgyRoot hand an agyCall to the executable that
+// runs the call (delegateMCP).
+const (
+	envAgyConversation = "AGENTLINK_AGY_CONVERSATION"
+	envAgyRoot         = "AGENTLINK_AGY_ROOT"
+)
+
+type agyCallKey struct{}
+
+// withAgyCall is ctx carrying c, its client Gemini; ctx itself when c names no
+// conversation.
+func withAgyCall(ctx context.Context, c agyCall) context.Context {
+	if c.Conversation == "" {
+		return ctx
+	}
+	return withCallClient(context.WithValue(ctx, agyCallKey{}, c), hookAgy)
+}
+
+// agyCaller is the Gemini conversation of the call in ctx (withAgyCall, or
+// handed over by delegateMCP); zero for none.
+func agyCaller(ctx context.Context) agyCall {
+	if callClient(ctx) != hookAgy {
+		return agyCall{}
+	}
+	if c, ok := ctx.Value(agyCallKey{}).(agyCall); ok {
+		return c
+	}
+	return agyCall{os.Getenv(envAgyConversation), os.Getenv(envAgyRoot)}
+}
+
+// callOrigin is askOrigin for a call in ctx: a Gemini call has no Claude Code
+// subagent, whatever session its server's environment inherited.
+func callOrigin(ctx context.Context, askKey, body, bodyFile string) (agent, agentType string) {
+	if callClient(ctx) == hookAgy {
+		return "", ""
+	}
+	return askOrigin(askKey, askNeedle(body, bodyFile))
+}
+
 // envMCPClient names the client an MCP server's tool call came from
-// (hookClaude, hookCodex) to the executable that runs the call for it
+// (hookClaude, hookCodex, hookAgy) to the executable that runs the call for it
 // (delegateMCP): that process sees no initialize.
 const envMCPClient = "AGENTLINK_MCP_CLIENT"
 
@@ -692,7 +744,7 @@ func callClient(ctx context.Context) string {
 	if c, _ := ctx.Value(callClientKey{}).(string); c != "" {
 		return c
 	}
-	if c := os.Getenv(envMCPClient); c == hookClaude || c == hookCodex {
+	if c := os.Getenv(envMCPClient); c == hookClaude || c == hookCodex || c == hookAgy {
 		return c
 	}
 	return ""
@@ -706,6 +758,12 @@ func callClient(ctx context.Context) string {
 // the other way round).
 func agentSessionCtx(ctx context.Context) (id, client string) {
 	if os.Getenv(envJobID) != "" {
+		return "", ""
+	}
+	if callClient(ctx) == hookAgy {
+		if id := agyCaller(ctx).Conversation; id != "" {
+			return id, hookAgy
+		}
 		return "", ""
 	}
 	if id := callSession(ctx); id != "" {
@@ -760,11 +818,11 @@ func sendMessage(ctx context.Context, cfg config.Config, a sendArgs, ask []strin
 	var agent, agentType string
 	if a.session == "" {
 		a.session, _ = agentSessionCtx(ctx)
-		agent, agentType = askOrigin(a.askKey, askNeedle(a.body, a.bodyFile)) // the session's own subagent, if one sends
+		agent, agentType = callOrigin(ctx, a.askKey, a.body, a.bodyFile) // the session's own subagent, if one sends
 	}
 	r := node.SendRequest{To: a.to, Body: a.body, ReplyTo: a.replyTo, ChatID: a.chat, Area: a.area, SessionID: a.session, AgentID: agent, AgentType: agentType, Ask: ask,
 		AskSeats: a.askSeats, Seat: os.Getenv(envSeat)}
-	if wd, err := os.Getwd(); err == nil {
+	if wd, err := os.Getwd(); err == nil && callClient(ctx) != hookAgy { // Gemini's MCP server runs in its plugin's folder
 		r.Folder = wd // the node picks the project of this folder
 	}
 	for _, f := range a.files {

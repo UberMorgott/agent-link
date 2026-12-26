@@ -25,6 +25,9 @@ type discussRequest struct {
 	SessionID string `json:"session_id"`
 	Source    string `json:"source"`
 	Seat      string `json:"seat"`
+	// Agent: the caller is an agent (an MCP or native tool call) even when it
+	// names no session: never recorded as a person.
+	Agent bool `json:"agent"`
 	// AgentID and AgentType: the subagent of the session that asks
 	// (node.SendRequest.AgentID); its hooks take the reply while it lives.
 	AgentID   string `json:"agent_id"`
@@ -52,6 +55,9 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	}
 	req.UntilDone = req.UntilDone || r.URL.Path == "/discuss/until-done"
 	req.Topic = strings.TrimSpace(req.Topic)
+	provider, known := node.ParseProvider(req.Provider)
+	req.Provider = provider
+	source, knownSource := node.ParseProvider(req.Source)
 	dir, err := filepath.Abs(strings.TrimSpace(req.Folder))
 	picks := 0
 	for _, set := range []bool{req.Chat != "", req.Topic != "", req.Temporary, req.UntilDone} {
@@ -60,13 +66,13 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil || !filepath.IsAbs(req.Folder) || strings.TrimSpace(req.Body) == "" ||
-		(req.Provider != node.ProviderClaude && req.Provider != node.ProviderCodex) ||
-		(req.Source != "" && req.Source != node.ProviderClaude && req.Source != node.ProviderCodex) ||
+		!known || (req.Source != "" && !knownSource) ||
 		(req.SessionID == "") != (req.Source == "") || picks > 1 || !settings.ValidAlias(req.Topic) ||
 		(req.Shared && (req.Chat != "" || req.Temporary || req.UntilDone)) || !validAgentRef(req.AgentID, req.AgentType) {
 		writeCodedError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
+	req.Source = source
 	st, err := os.Stat(dir)
 	if err != nil || !st.IsDir() {
 		writeCodedError(w, http.StatusBadRequest, "dir")
@@ -125,7 +131,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	// also after the direct wait ends (controlUnread). AgentLink-launched
 	// seats use their explicit project selector in hooks.
 	send := node.SendRequest{ChatID: chat.ID, Body: req.Body, Folder: dir, SessionID: req.SessionID, AgentID: req.AgentID,
-		AgentType: req.AgentType, Seat: req.Seat, AuthorKind: authorKind(req.SessionID, req.Seat)}
+		AgentType: req.AgentType, Seat: req.Seat, AuthorKind: authorKind(req)}
 	// Serialize the check and addition across concurrent discuss requests of
 	// the binding (its node's seats), not the whole app.
 	// The seat is never the caller's own, nor one waiting upstream in the
@@ -218,8 +224,9 @@ func validAgentRef(id, typ string) bool {
 		len(typ) <= 128 && !strings.ContainsAny(typ, "\r\n")
 }
 
-func authorKind(session, seat string) string {
-	if session == "" && seat == "" {
+// authorKind is a person only for a direct call: no session, no seat, no tool.
+func authorKind(req discussRequest) string {
+	if req.SessionID == "" && req.Seat == "" && !req.Agent {
 		return node.AuthorHuman
 	}
 	return node.AuthorAgent

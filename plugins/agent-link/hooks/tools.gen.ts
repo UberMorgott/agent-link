@@ -62,7 +62,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "discuss",
-    "description": "Ask a local Claude Code or Codex agent in this folder's private agent chat. Each session (and each subagent) has its own chat and thread with that agent, reused on every call and closed when the session ends; topic names another own thread, shared the folder's shared project chat, chat an earlier chat by id, temporary a new one. For a caller whose lifecycle is unknown, start with until_done, reuse the returned chat across pauses, and call finish_discussion when the whole task ends. Local only, separate from any network project for the same folder, waits for the exact agent's reply (default 10m), and returns the reply compactly: chat, id (the question), reply (its text), reply_id, from, model and effort the agent ran with (full: the whole reply message and project). Use async to post without waiting; timed_out returns IDs for later history lookup; held with hold_reason seat_failed, seat_error and retry_at when the agent cannot answer (e.g. its usage limit), the question staying pending for it.",
+    "description": "Ask a local Claude Code, Codex or Gemini agent in this folder's private agent chat. Each session (and each subagent) has its own chat and thread with that agent, reused on every call and closed when the session ends; topic names another own thread, shared the folder's shared project chat, chat an earlier chat by id, temporary a new one. For a caller whose lifecycle is unknown, start with until_done, reuse the returned chat across pauses, and call finish_discussion when the whole task ends. Local only, separate from any network project for the same folder, waits for the exact agent's reply (default 10m), and returns the reply compactly: chat, id (the question), reply (its text), reply_id, from, model and effort the agent ran with (full: the whole reply message and project). Use async to post without waiting; timed_out returns IDs for later history lookup; held with hold_reason seat_failed, seat_error and retry_at when the agent cannot answer (e.g. its usage limit), the question staying pending for it.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -79,7 +79,7 @@ export const TOOLS: readonly ToolSpec[] = [
           "type": "string"
         },
         "folder": {
-          "description": "project working folder, default current folder",
+          "description": "project working folder, default current folder (required when called from Gemini)",
           "type": "string"
         },
         "full": {
@@ -107,7 +107,7 @@ export const TOOLS: readonly ToolSpec[] = [
           "type": "boolean"
         },
         "with": {
-          "description": "local agent to ask: claude or codex",
+          "description": "local agent to ask: claude, codex or gemini",
           "type": "string"
         }
       },
@@ -194,7 +194,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "seats",
-    "description": "List the local agents (seats: Claude Code, Codex sessions) of this node in a project; ask one with send ask_seats.",
+    "description": "List the local agents (seats: Claude Code, Codex, Gemini sessions) of this node in a project; ask one with send ask_seats.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

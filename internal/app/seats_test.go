@@ -50,6 +50,13 @@ func TestProjectSeatsAPI(t *testing.T) {
 	if code, raw := h.api(t, http.MethodPost, base, map[string]any{"provider": "codex"}, &codex); code != http.StatusOK || codex.Label != "Codex" {
 		t.Fatalf("add codex: %d %s", code, raw)
 	}
+	var gemini node.SeatView
+	if code, raw := h.api(t, http.MethodPost, base, map[string]any{"provider": "agy"}, &gemini); code != http.StatusOK || gemini.Label != "Gemini" || gemini.Provider != node.ProviderAgy {
+		t.Fatalf("add gemini: %d %s", code, raw)
+	}
+	if code, raw := h.api(t, http.MethodPost, base+"/"+gemini.ID+"/remove", nil, nil); code != http.StatusOK {
+		t.Fatalf("remove gemini: %d %s", code, raw)
+	}
 	h.wantError(t, http.MethodPost, base, map[string]any{"provider": "gpt"}, http.StatusBadRequest, "bad_request")
 	h.wantError(t, http.MethodPost, base+"/seat-none/stop", nil, http.StatusNotFound, "not_found")
 	var seats []node.SeatView
@@ -95,6 +102,7 @@ func TestNetworkProjectSeatsRefused(t *testing.T) {
 	}
 	base := "projects/" + site.ID + "/seats"
 	h.wantError(t, http.MethodPost, base, map[string]any{"provider": "claude"}, http.StatusConflict, "seats_local_only")
+	h.wantError(t, http.MethodPost, base, map[string]any{"provider": "agy"}, http.StatusConflict, "seats_local_only")
 	h.wantError(t, http.MethodPost, base+"/seat-none/start", map[string]any{}, http.StatusConflict, "seats_local_only")
 	h.wantError(t, http.MethodPost, base+"/seat-none/stop", nil, http.StatusNotFound, "not_found")
 	if code, raw := h.api(t, http.MethodGet, base, nil, nil); code != http.StatusOK {

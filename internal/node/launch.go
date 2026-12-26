@@ -102,7 +102,7 @@ func (n *Node) dropReopened(area string, msgs []UnreadMessage, seen map[string]b
 var (
 	// ErrNoTerminal: no Windows Terminal (wt.exe) to open a session in.
 	ErrNoTerminal = errors.New("no_terminal")
-	// ErrNoAgent: the agent's program (claude, codex) is not found.
+	// ErrNoAgent: the agent's program (claude, codex, agy) is not found.
 	ErrNoAgent = errors.New("no_agent")
 	// ErrTurnTimeout: a desktop launch's first turn ran out of time.
 	ErrTurnTimeout = errors.New("timeout")
@@ -113,8 +113,8 @@ var (
 	ErrOpenApp = errors.New("open_app")
 )
 
-// LaunchSpec is one session to open: Provider (ProviderClaude or
-// ProviderCodex) in Folder, resuming ResumeID when set, starting with Prompt.
+// LaunchSpec is one session to open: Provider (ProviderClaude,
+// ProviderCodex or ProviderAgy) in Folder, resuming ResumeID when set, starting with Prompt.
 type LaunchSpec struct {
 	Provider string
 	// ProgramPath is the configured executable for Provider; empty uses PATH.
@@ -239,6 +239,14 @@ func LaunchCommand(spec LaunchSpec) []string {
 		args = append(args, program, "resume", codexFullAccess, spec.ResumeID)
 	case spec.Provider == ProviderCodex:
 		args = append(args, program, codexFullAccess, "-C", spec.Folder)
+	case spec.Provider == ProviderAgy:
+		args = append(args, program, agyFullAccess)
+		if spec.ResumeID != "" {
+			args = append(args, "--conversation", spec.ResumeID)
+		}
+		if prompt != "" {
+			args = append(args, "--prompt-interactive")
+		}
 	case spec.ResumeID != "":
 		args = append(args, program, "--permission-mode", claudeFullAccess, "--resume", spec.ResumeID)
 	default:

@@ -402,3 +402,35 @@ func TestValidateStateAndSaveState(t *testing.T) {
 		}
 	}
 }
+
+// Gemini's CLI is found where its installer puts it; its --version prints a
+// number alone, and it is no handler.
+func TestDiscoverAgy(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, `agy\bin\agy.exe`)
+	if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := SystemFinder
+	f.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	f.Getenv = func(k string) string {
+		if k == "LOCALAPPDATA" {
+			return dir
+		}
+		return ""
+	}
+	f.Version = func(string) (string, error) { return "1.6.4", nil }
+	if got, ok := f.Discover("agy"); !ok || got.Path != exe {
+		t.Fatalf("Discover(agy) = %+v, %v", got, ok)
+	}
+	if _, ok := f.Discover("gpt"); ok {
+		t.Fatal("an unknown agent was found")
+	}
+	s := Settings{Node: "alice", Handler: "claude", AgentPath: `C:\claude.exe`}
+	if p := s.ProgramPath("agy"); p != "" {
+		t.Fatalf("Gemini runs %q", p)
+	}
+}

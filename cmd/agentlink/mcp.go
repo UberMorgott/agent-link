@@ -80,9 +80,9 @@ type (
 		Session string   `json:"session,omitempty" jsonschema:"the reading session's id; default: this agent session"`
 	}
 	mcpDiscuss struct {
-		With    string `json:"with" jsonschema:"local agent to ask: claude or codex"`
+		With    string `json:"with" jsonschema:"local agent to ask: claude, codex or gemini"`
 		Body    string `json:"body" jsonschema:"message for the agent, in this session's own chat with it"`
-		Folder  string `json:"folder,omitempty" jsonschema:"project working folder, default current folder"`
+		Folder  string `json:"folder,omitempty" jsonschema:"project working folder, default current folder (required when called from Gemini)"`
 		Async   bool   `json:"async,omitempty" jsonschema:"return message IDs immediately instead of waiting for the agent's reply"`
 		Timeout string `json:"timeout,omitempty" jsonschema:"maximum time to wait for the reply, default 10m, at most 15m"`
 		Chat    string `json:"chat,omitempty" jsonschema:"continue this local chat: the chat id an earlier discuss returned"`
@@ -148,7 +148,7 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 	addTool(s, "members", "List the members of a project, this node first.", func(ctx context.Context, in mcpProject) (any, error) {
 		return listMembers(ctx, cfg, proj(in.Project))
 	})
-	addTool(s, "seats", "List the local agents (seats: Claude Code, Codex sessions) of this node in a project; ask one with send ask_seats.", func(ctx context.Context, in mcpProject) (any, error) {
+	addTool(s, "seats", "List the local agents (seats: Claude Code, Codex, Gemini sessions) of this node in a project; ask one with send ask_seats.", func(ctx context.Context, in mcpProject) (any, error) {
 		return listSeats(ctx, cfg, proj(in.Project))
 	})
 	addTool(s, "chats", "List chats, most recent first.", func(ctx context.Context, in mcpChats) (any, error) {
@@ -171,9 +171,9 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		key, _ := mcpAskKey("send", args)
 		return mcpSendMessage(ctx, cfg, in, proj(""), key)
 	})
-	addToolArgs(s, "discuss", "Ask a local Claude Code or Codex agent in this folder's private agent chat. Each session (and each subagent) has its own chat and thread with that agent, reused on every call and closed when the session ends; topic names another own thread, shared the folder's shared project chat, chat an earlier chat by id, temporary a new one. For a caller whose lifecycle is unknown, start with until_done, reuse the returned chat across pauses, and call finish_discussion when the whole task ends. Local only, separate from any network project for the same folder, waits for the exact agent's reply (default 10m), and returns the reply compactly: chat, id (the question), reply (its text), reply_id, from, model and effort the agent ran with (full: the whole reply message and project). Use async to post without waiting; timed_out returns IDs for later history lookup; held with hold_reason seat_failed, seat_error and retry_at when the agent cannot answer (e.g. its usage limit), the question staying pending for it.", func(ctx context.Context, in mcpDiscuss, args json.RawMessage) (any, error) {
+	addToolArgs(s, "discuss", "Ask a local Claude Code, Codex or Gemini agent in this folder's private agent chat. Each session (and each subagent) has its own chat and thread with that agent, reused on every call and closed when the session ends; topic names another own thread, shared the folder's shared project chat, chat an earlier chat by id, temporary a new one. For a caller whose lifecycle is unknown, start with until_done, reuse the returned chat across pauses, and call finish_discussion when the whole task ends. Local only, separate from any network project for the same folder, waits for the exact agent's reply (default 10m), and returns the reply compactly: chat, id (the question), reply (its text), reply_id, from, model and effort the agent ran with (full: the whole reply message and project). Use async to post without waiting; timed_out returns IDs for later history lookup; held with hold_reason seat_failed, seat_error and retry_at when the agent cannot answer (e.g. its usage limit), the question staying pending for it.", func(ctx context.Context, in mcpDiscuss, args json.RawMessage) (any, error) {
 		key, _ := mcpAskKey("discuss", args)
-		r, err := discussMessage(ctx, cfg, in.With, in.Body, in.Folder, in.Async, in.Timeout, discussPick{chat: in.Chat, topic: in.Topic, temporary: in.Temporary, untilDone: in.UntilDone, shared: in.Shared, askKey: key})
+		r, err := discussMessage(ctx, cfg, in.With, in.Body, in.Folder, in.Async, in.Timeout, discussPick{chat: in.Chat, topic: in.Topic, temporary: in.Temporary, untilDone: in.UntilDone, shared: in.Shared, askKey: key, tool: true})
 		if err != nil {
 			return r, err
 		}
@@ -248,6 +248,9 @@ func delegateMCP(ctx context.Context, exe, api, tool string, args json.RawMessag
 	}
 	if id := callSession(ctx); id != "" {
 		cmd.Env = append(cmd.Env, envCodexThread+"="+id) // the calling Codex thread (mcpCallSession)
+	}
+	if c := agyCaller(ctx); c.Conversation != "" {
+		cmd.Env = append(cmd.Env, envAgyConversation+"="+c.Conversation, envAgyRoot+"="+c.Root)
 	}
 	if c := callClient(ctx); c != "" {
 		cmd.Env = append(cmd.Env, envMCPClient+"="+c) // whose server this is (sessionClient)
@@ -432,6 +435,15 @@ func mcpCallSession(meta map[string]any) string {
 	return sessionArg(id)
 }
 
+// mcpAgyCall is the Gemini conversation that makes an MCP tool call, and its
+// root, from the call's _meta; zero when it names none. agy gives its MCP
+// servers no id in their environment.
+func mcpAgyCall(meta map[string]any) agyCall {
+	id, _ := meta["antigravity.google/conversation_id"].(string)
+	root, _ := meta["antigravity.google/root_conversation_id"].(string)
+	return agyCall{sessionArg(id), sessionArg(root)}
+}
+
 // sessionArg is a session id a call gave, or "" when it cannot be one.
 func sessionArg(id string) string {
 	if len(id) > 128 || strings.IndexFunc(id, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
@@ -456,6 +468,9 @@ func sessionArg(id string) string {
 // pointer's argument is its only way to name its thread.
 func unreadSession(ctx context.Context, named string) string {
 	own, client := agentSessionCtx(ctx)
+	if callClient(ctx) == hookAgy {
+		return own // no pointer wakes a Gemini session
+	}
 	if callSession(ctx) == "" && client != hookClaude && callClient(ctx) != hookClaude && os.Getenv(envJobID) == "" {
 		if id := sessionArg(named); id != "" {
 			return id
@@ -466,7 +481,7 @@ func unreadSession(ctx context.Context, named string) string {
 
 // mcpClientKind is the hook client an MCP client that named itself name in
 // its initialize (clientInfo.name) is: Claude Code calls itself "claude-code",
-// Codex "codex-mcp-client". "" for any other (the environment decides,
+// Codex "codex-mcp-client", Gemini's agy "antigravity-client". "" for any other (the environment decides,
 // agentSession).
 func mcpClientKind(name string) string {
 	switch name = strings.ToLower(name); {
@@ -474,6 +489,8 @@ func mcpClientKind(name string) string {
 		return hookCodex
 	case strings.Contains(name, "claude"):
 		return hookClaude
+	case strings.Contains(name, "antigravity"):
+		return hookAgy
 	}
 	return ""
 }
@@ -516,6 +533,9 @@ func addToolArgs[In any](s *mcpTools, name, desc string, f func(context.Context,
 		}
 		if req != nil {
 			ctx = withCallClient(ctx, sessionClient(req.Session))
+		}
+		if req != nil && req.Params != nil {
+			ctx = withAgyCall(ctx, mcpAgyCall(req.Params.Meta)) // after the client: the ids are Gemini's, whatever it calls itself
 		}
 		if s.fresh != nil {
 			if exe := s.fresh(); exe != "" {

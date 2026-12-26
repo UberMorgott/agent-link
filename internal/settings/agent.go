@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/UberMorgott/agent-link/internal/node"
 	"github.com/UberMorgott/agent-link/internal/worker"
 )
 
@@ -95,6 +96,10 @@ var locations = map[string][]location{
 		{KindCursor, "USERPROFILE", `.cursor\extensions\anthropic.claude-code-*\resources\native-binary\claude.exe`},
 		{KindWindsurf, "USERPROFILE", `.windsurf\extensions\anthropic.claude-code-*\resources\native-binary\claude.exe`},
 	},
+	// Gemini runs seats only (no handler, no path setting).
+	node.ProviderAgy: {
+		{KindStandalone, "LOCALAPPDATA", `agy\bin\agy.exe`},
+	},
 }
 
 // versionMarks is what each agent's --version output contains; anything else
@@ -102,6 +107,7 @@ var locations = map[string][]location{
 var versionMarks = map[string]string{
 	worker.HandlerCodex:  "codex",
 	worker.HandlerClaude: "claude code",
+	node.ProviderAgy:     "", // prints its number alone
 }
 
 // Candidates returns every program of the handler's agent that exists, in
@@ -204,7 +210,7 @@ func parseVersion(s string) []int {
 // Discover returns the first candidate that runs: "<path> --version" must
 // succeed and name the agent. ok is false when none does.
 func (f Finder) Discover(handler string) (Found, bool) {
-	if _, ok := worker.ForHandler(handler); !ok {
+	if _, ok := locations[handler]; !ok {
 		return Found{}, false
 	}
 	for _, c := range f.Candidates(handler) {
