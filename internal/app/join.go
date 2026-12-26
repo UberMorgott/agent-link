@@ -87,6 +87,10 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
+	if a.managedSession(req.SessionID) {
+		writeCodedError(w, http.StatusConflict, "join_managed")
+		return
+	}
 	// Under the session's owner lock, like its registrations: a leave or a
 	// retirement of its chats does not run in between.
 	mu := a.ownerLock(req.SessionID)
@@ -164,6 +168,15 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 			Joined: s.Joined, Self: s.ID == seat.ID})
 	}
 	writeJSON(w, out)
+}
+
+// managedSession reports whether session sid is a seat agent-link runs itself
+// in any context: it is no open session of a person (node.JoinSeat tells it for
+// its own node alone).
+func (a *App) managedSession(sid string) bool {
+	return slices.ContainsFunc(a.routeContexts(), func(c routeCtx) bool {
+		return slices.Contains(c.n.SeatSessions(), sid) && c.n.JoinedSeat(sid) == ""
+	})
 }
 
 // registerJoined makes joined session sid live in n now: as it is registered in

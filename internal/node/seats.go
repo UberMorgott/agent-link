@@ -553,6 +553,11 @@ const (
 	archiveTimeout = 3 * time.Minute
 )
 
+// SetSeated sets what reports whether a seat of any node of the app has a
+// session, or may have it: such a thread is not archived with a seat of this
+// one. Set it before Serve or Run.
+func (n *Node) SetSeated(f func(session string) bool) { n.seated = f }
+
 // archiveJob is one archival: the Codex threads ids of closed seats of.
 type archiveJob struct{ of, ids []string }
 
@@ -636,8 +641,9 @@ func (n *Node) runArchives(ctx context.Context, ta ThreadArchiver) {
 		q.jobs = q.jobs[1:]
 		q.mu.Unlock()
 		n.waitTurnsOf(job.of, archiveTurnWait)
-		// A person may have joined with a closed seat's thread meanwhile.
-		job.ids = slices.DeleteFunc(job.ids, func(id string) bool { return n.JoinedSeat(id) != "" })
+		// A person may have joined with a closed seat's thread meanwhile, and
+		// another project's seat may have the same one.
+		job.ids = slices.DeleteFunc(job.ids, func(id string) bool { return n.JoinedSeat(id) != "" || n.seated != nil && n.seated(id) })
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), archiveTimeout)
 		var err error
 		if len(job.ids) > 0 {

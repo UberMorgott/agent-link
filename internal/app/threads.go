@@ -73,7 +73,7 @@ func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 	if len(orphans) == 0 {
 		return nil
 	}
-	archived, err := oa.ArchiveOrphanSessions(ctx, func(id string) bool { return !orphans[id] }, now.Add(-threadSweepIdle))
+	archived, err := oa.ArchiveOrphanSessions(ctx, func(id string) bool { return !orphans[id] || a.seated(id) }, now.Add(-threadSweepIdle))
 	a.threads.Drop(archived...)
 	switch {
 	case errors.Is(err, node.ErrNoAgent):
@@ -83,6 +83,14 @@ func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 		a.log.Info("archived orphan seat threads", "threads", len(archived))
 	}
 	return archived
+}
+
+// seated reports whether a seat of any context has session id. While a context
+// does not run nobody can tell: then every session counts, and the sweep takes
+// the thread later.
+func (a *App) seated(id string) bool {
+	keep, ok := a.seatSessions()
+	return !ok || keep[id]
 }
 
 // seatSessions are the sessions of the seats of every running context; false

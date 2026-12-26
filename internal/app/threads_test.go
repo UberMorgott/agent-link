@@ -151,3 +151,74 @@ func TestSweepSeatThreadsBadRecord(t *testing.T) {
 		})
 	}
 }
+
+// archiveRunner is a seatRunner that archives closed seats' threads.
+type archiveRunner struct {
+	seatRunner
+	archived []string
+}
+
+func (r *archiveRunner) ArchiveSessions(_ context.Context, _ string, ids []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.archived = append(r.archived, ids...)
+	return nil
+}
+
+// A thread that a seat of any context has, managed or joined, is not archived
+// when another context's seat goes, nor while a context does not run (nobody can
+// tell); and a managed session joins no chat of any context.
+func TestSessionOfAnyContextIsKept(t *testing.T) {
+	runner := &archiveRunner{}
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = runner })
+	remove := func(pid, seat string, want ...string) {
+		t.Helper()
+		n := h.app.projects[pid].n
+		if err := n.RemoveSeat(seat); err != nil {
+			t.Fatal(err)
+		}
+		if !n.WaitArchives(10 * time.Second) {
+			t.Fatal("an archival is still pending")
+		}
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		if !slices.Equal(runner.archived, want) {
+			t.Fatalf("archived %v, want %v", runner.archived, want)
+		}
+	}
+	add := func() (pid, seat string) { // the runner's Codex thread is codex-1 in every project
+		t.Helper()
+		pid, seat = addCodexSeat(t, h)
+		eventuallyApp(t, "the seat's own thread", func() bool { return slices.Contains(h.app.projects[pid].n.SeatSessions(), "codex-1") })
+		return pid, seat
+	}
+	one, seatOne := add()
+	bindings := len(h.app.s.Bindings)
+	h.wantCode(t, "/join", map[string]any{"session_id": "codex-1", "source": "codex", "folder": repoDir(t)}, http.StatusConflict, "join_managed")
+	if got := len(h.app.s.Bindings); got != bindings {
+		t.Fatalf("a refused join left %d bindings, want %d", got, bindings)
+	}
+	two := localProjectForTest(t, h, "Б", t.TempDir()).ID
+	joined, err := h.app.projects[two].n.JoinSeat(node.ProviderCodex, "codex-1") // as data of an app that let it in
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove(one, seatOne)
+	remove(two, joined.ID)
+	three, seatThree := add()
+	four, seatFour := add()
+	remove(three, seatThree)
+	h.app.mu.Lock()
+	c := h.app.projects[one]
+	delete(h.app.projects, one)
+	h.app.mu.Unlock()
+	remove(four, seatFour)
+	h.app.mu.Lock()
+	h.app.projects[one] = c
+	h.app.mu.Unlock()
+	if ids, err := h.app.threads.IDs(); err != nil || !ids["codex-1"] {
+		t.Fatalf("the sweep would never take it: %v, %v", ids, err)
+	}
+	five, seatFive := add()
+	remove(five, seatFive, "codex-1") // the last one
+}

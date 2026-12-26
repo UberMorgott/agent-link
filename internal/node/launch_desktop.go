@@ -817,6 +817,9 @@ func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version 
 	var archived []string
 	var errs []error
 	for _, id := range orphans {
+		if keep(id) { // a seat took it while the list was read
+			continue
+		}
 		var none struct{}
 		if err := c.call("thread/archive", map[string]any{"threadId": id}, &none); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))

@@ -893,3 +893,25 @@ func TestAgentOccupied(t *testing.T) {
 		t.Fatal("a Codex rollout of another folder occupies")
 	}
 }
+
+// A thread that got a seat while the sweep ran is kept: each is looked at again
+// right before its archival.
+func TestCodexArchiveOrphansChecksAgain(t *testing.T) {
+	sr, cw := io.Pipe()
+	cr, sw := io.Pipe()
+	var seen []string
+	done := make(chan struct{})
+	page := []map[string]any{{"id": "taken", "preview": SeatIntroPrefix + "Codex»", "updatedAt": int64(1)}}
+	go func() {
+		defer close(done)
+		threadServer(t, sr, sw, [][]map[string]any{page, nil}, &seen)
+		_ = sw.Close()
+	}()
+	asked := 0
+	archived, err := CodexArchiveOrphans(t.Context(), cr, cw, "1.0", func(string) bool { asked++; return asked > 1 }, time.Now())
+	_ = cw.Close()
+	<-done
+	if err != nil || len(archived) != 0 || slices.Contains(seen, "thread/archive:taken") {
+		t.Fatalf("archived %v (%v), requests %v", archived, err, seen)
+	}
+}
