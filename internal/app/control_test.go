@@ -55,9 +55,12 @@ func pairAppsWith(t *testing.T, setup func(*App), p settings.ProjectBinding, mor
 	pb.Dir, pb.Peers = t.TempDir(), []string{addr}
 	bob = startApp(t, settings.Settings{Node: "bob", Code: code, Peers: []config.Peer{{Addr: addr}}, Bindings: []settings.ProjectBinding{pb}})
 	eventuallyLong(t, "alice and bob connected", func() bool {
-		alice.mu.Lock()
-		defer alice.mu.Unlock()
-		return alice.n.Connected("bob") && alice.projects[p.ID].n.Connected("bob")
+		has := func(a *App, peer string) bool {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.n.Connected(peer) && a.projects[p.ID].n.Connected(peer)
+		}
+		return has(alice, "bob") && has(bob, "alice") // each side registers the session by itself
 	})
 	return alice, bob
 }
