@@ -120,10 +120,11 @@ func (a *App) deleteDeadThreads(ctx context.Context, now func() time.Time) []str
 	if !ok {
 		return nil
 	}
-	start := now().Round(0) // the clock's own time shows its jumps
-	if !a.threads.Tick(start) {
+	sample := now()
+	if !a.threads.Tick(sample) {
 		return nil
 	}
+	start := sample.Round(0)
 	threads, err := a.threads.Threads()
 	if err != nil {
 		return nil // sweepSeatThreads said so

@@ -70,7 +70,7 @@ func TestSweepLeft(t *testing.T) {
 	a.threads.Tick(now)
 	left := now.Add(time.Hour)
 	due := left.Add(leftKeptFor + time.Second)
-	gone := map[string]string{"old build": leftData(t, a, left), "local": leftData(t, a, left)}
+	gone := map[string]string{"local": leftData(t, a, left)}
 	putLeft(t, gone["local"], leftScopeFile, settings.ProjectScopeLocal)
 	putLeft(t, gone["local"], "members.json", `broken`) // its scope is enough
 	gone["cut off"] = leftData(t, a, left)
@@ -79,47 +79,21 @@ func TestSweepLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone["numbered"] = leftData(t, a, left)
+	putLeft(t, gone["numbered"], leftScopeFile, settings.ProjectScopeLocal)
 	if err := os.Rename(gone["numbered"], gone["numbered"]+"-1"); err != nil {
 		t.Fatal(err)
 	}
 	gone["numbered"] += "-1"
 
 	kept := map[string]string{"young": leftData(t, a, left.Add(time.Hour)), "from the future": leftData(t, a, due.Add(day))}
-	shared, unsure := 0, 0
-	for name, f := range map[string][2]string{
-		"network":             {leftScopeFile, settings.ProjectScopeNetwork},
-		"another member":      {"members.json", `[{"name":"alice","id":"n1","ver":1,"app":"0.6.50"},{"name":"bob","id":"n2","ver":1,"removed":true}]`},
-		"foreign message":     {"chats/c1/messages/2.json", `{"seq":2,"message":{"id":"2","from":"bob","to":"alice"}}`},
-		"message for another": {"chats/c1/messages/2.json", `{"seq":2,"message":{"id":"2","from":"alice","to":"bob"}}`},
-		"foreign participant": {"chats/c1/chat.json", `{"id":"c1","participants":["alice","bob"]}`},
-		"foreign inbox":       {"inbox/3.json", `{"message":{"id":"3","from":"bob","to":"alice"}}`},
-		"sent to another":     {"sent/bob/4.json", `{"id":"4","from":"alice","to":"bob"}`},
-		"queued for another":  {"outbox/bob/4.json", `{"id":"4","from":"alice","to":"bob"}`},
-		"held by another":     {"chats/c1/held.json", `{"k":{"id":"5","from":"bob","to":""}}`},
-	} {
-		kept[name] = leftData(t, a, left)
-		putLeft(t, kept[name], f[0], f[1])
-		shared++
-	}
-	for name, f := range map[string][2]string{
-		"no seat":              {"seats.json", `[]`},
-		"seats of any project": {"members.json", `[{"name":"alice","id":"n1","ver":1,"app":"0.6.49"}]`},
-		"unknown version":      {"members.json", `[{"name":"alice","id":"n1","ver":1,"app":"0.7.0-dev"}]`},
-		"unknown scope":        {leftScopeFile, ""},
-		"other node id":        {"node_id", "n2"},
-		"no members":           {"members.json", `[]`},
-		"unreadable members":   {"members.json", `{`},
-		"unreadable message":   {"chats/c1/messages/2.json", `{`},
-		"empty message":        {"chats/c1/messages/2.json", `{}`},
-		"corrupt file":         {"chats/c1/messages/2.json.bad", `{`},
-		"unknown file":         {"areas.json", `{}`},
-	} {
-		kept[name] = leftData(t, a, left)
-		putLeft(t, kept[name], f[0], f[1])
-		unsure++
-	}
+	kept["old build"] = leftData(t, a, left)
+	kept["network"] = leftData(t, a, left)
+	putLeft(t, kept["network"], leftScopeFile, settings.ProjectScopeNetwork)
+	kept["unknown scope"] = leftData(t, a, left)
+	putLeft(t, kept["unknown scope"], leftScopeFile, "")
+	unsure := 2
 	for name, base := range map[string]string{"odd name": "notes-1", "no project id": strings.Repeat("A", 25) + "1-" + strconv.FormatInt(left.Unix(), 10),
-		"suffix": filepath.Base(leftData(t, a, left)) + "-old"} {
+		"suffix": filepath.Base(kept["old build"]) + "-old"} {
 		kept[name] = filepath.Join(a.leftRoot(), base)
 		putLeft(t, kept[name], leftScopeFile, settings.ProjectScopeLocal)
 		unsure++
@@ -135,13 +109,31 @@ func TestSweepLeft(t *testing.T) {
 			t.Errorf("%s: deleted", name)
 		}
 	}
-	// The folder the odd suffix was made from is due too.
-	if want := (leftSweep{deleted: len(gone) + 1, young: 2, shared: shared, unsure: unsure}); s != want {
+	if want := (leftSweep{deleted: len(gone), young: 2, shared: 1, unsure: unsure}); s != want {
 		t.Fatalf("swept %+v, want %+v", s, want)
 	}
 	keptLast := a.logLeft(s, leftSweep{})
 	if again := sweepAt(t, a, due, due); again.deleted != 0 || a.logLeft(again, keptLast) != keptLast {
 		t.Fatalf("swept again %+v, kept %+v", again, keptLast)
+	}
+}
+
+// Losing or replacing a local marker between the scan and deletion keeps the folder.
+func TestDeleteLeftRechecksScope(t *testing.T) {
+	a := projectsHarness(t, "alice", "").app
+	dir := leftData(t, a, time.Now())
+	root, err := os.OpenRoot(a.leftRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, scope := range []string{"", settings.ProjectScopeNetwork} {
+		if scope != "" {
+			putLeft(t, dir, leftScopeFile, scope)
+		}
+		if deleteLeft(root, filepath.Base(dir)) == nil || !exists(t, filepath.Join(dir, "seats.json")) {
+			t.Fatalf("deleted data with scope %q", scope)
+		}
 	}
 }
 
@@ -152,6 +144,7 @@ func TestSweepLeftClock(t *testing.T) {
 	a := h.app
 	now := time.Now()
 	dir := leftData(t, a, now)
+	putLeft(t, dir, leftScopeFile, settings.ProjectScopeLocal)
 	at := func(at time.Time) leftSweep {
 		return a.sweepLeft(t.Context(), func() time.Time { return at })
 	}
@@ -206,7 +199,7 @@ func TestSweepLeftLinks(t *testing.T) {
 	inner := leftData(t, a, now)
 	putLeft(t, inner, leftScopeFile, settings.ProjectScopeLocal)
 	junction(filepath.Join(inner, "chats", "link"), moved)
-	old := leftData(t, a, now) // without a scope a link in it leaves it unsure
+	old := leftData(t, a, now)
 	junction(filepath.Join(old, "attachments"), moved)
 	if s := sweepAt(t, a, now, due); s != (leftSweep{deleted: 1, unsure: 2}) || exists(t, inner) || !exists(t, old) {
 		t.Fatalf("swept %+v", s)
@@ -289,8 +282,8 @@ func TestMoveToLeft(t *testing.T) {
 	if err := os.Rename(seated, dir); err != nil {
 		t.Fatal(err)
 	}
-	kept["orphan joined again"] = move(pid, leftUnknown) // its seat would prove it local
-	raw, err := os.ReadFile(outside)                     // #nosec G304 -- a test file
+	kept["orphan joined again"] = move(pid, leftUnknown)
+	raw, err := os.ReadFile(outside) // #nosec G304 -- a test file
 	if err != nil || string(raw) != settings.ProjectScopeNetwork {
 		t.Fatalf("a note was written to: %q, %v", raw, err)
 	}

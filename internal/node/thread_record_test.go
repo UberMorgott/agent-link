@@ -199,6 +199,7 @@ func TestThreadRecordTick(t *testing.T) {
 		ok    bool
 	}{
 		"in time":           {at: 6 * time.Hour, ok: true},
+		"two days ahead":    {at: 48 * time.Hour},
 		"a jump forward":    {at: 31 * 24 * time.Hour},
 		"back again":        {at: -time.Hour},
 		"a stamp to come":   {at: 6 * time.Hour, stamp: 48 * time.Hour},
@@ -410,5 +411,25 @@ func TestForgottenThreadStartsAnew(t *testing.T) {
 	})
 	if spec := l.all()[runs]; spec.ResumeID != "" || !strings.HasPrefix(spec.Prompt, SeatIntroPrefix) || !strings.Contains(spec.Prompt, "ещё раз") {
 		t.Fatalf("the new thread's turn %+v", spec)
+	}
+}
+
+func TestThreadRecordElapsed(t *testing.T) {
+	r := openRecord(t, filepath.Join(t.TempDir(), "r.json"))
+	now := time.Now()
+	r.Tick(now)
+	if _, ok := r.Steady(now.Add(5 * time.Hour)); !ok {
+		t.Fatal("steady clock rejected between six-hour sweeps")
+	}
+	if _, ok := r.Steady(now.Add(5 * time.Hour).Round(0)); ok {
+		t.Fatal("stale wall time trusted without a monotonic sample")
+	}
+	// Simulate a wall-clock advance of 10 minutes with no elapsed time.
+	r.f.Swept = wallTime(now.Add(-10 * time.Minute))
+	if _, ok := r.Steady(now); ok || r.Tick(now) {
+		t.Fatal("short clock jump accepted")
+	}
+	if since, ok := r.Steady(now); !ok || !since.Equal(now) {
+		t.Fatalf("clock did not restart: %v, %v", since, ok)
 	}
 }

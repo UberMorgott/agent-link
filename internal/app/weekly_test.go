@@ -37,6 +37,18 @@ func gcAt(h *harness, at time.Time) {
 	h.app.gcLocalChats(at)
 }
 
+// gcAfterJump runs both before and after the sweep notices a two-day clock jump.
+func gcAfterJump(h *harness) {
+	if h.ticked.IsZero() {
+		h.ticked = time.Now()
+		h.app.threads.Tick(h.ticked)
+	}
+	h.ticked = h.ticked.Add(2 * day)
+	h.app.gcLocalChats(h.ticked)
+	h.app.threads.Tick(h.ticked)
+	h.app.gcLocalChats(h.ticked)
+}
+
 // usedAt is when local binding pid was last used.
 func usedAt(t *testing.T, h *harness, pid string) time.Time {
 	t.Helper()
@@ -93,16 +105,6 @@ func TestUnusedLocalChatsLeave(t *testing.T) {
 	if scope, err := os.ReadFile(filepath.Join(left[0], leftScopeFile)); err != nil || string(scope) != settings.ProjectScopeLocal {
 		t.Fatalf("scope of the left data: %q, %v", scope, err)
 	}
-	// A build that noted no scope left the same data.
-	if alone, err := node.StoredLocal(left[0]); alone || err == nil {
-		t.Fatalf("the scope is no data of a node: %v, %v", alone, err)
-	}
-	if err := os.Remove(filepath.Join(left[0], leftScopeFile)); err != nil {
-		t.Fatal(err)
-	}
-	if alone, err := node.StoredLocal(left[0]); !alone || err != nil {
-		t.Fatalf("data of a local chat: alone %v, %v", alone, err)
-	}
 }
 
 // A chat stays while a turn of it runs, a discuss caller waits, its seats go, it
@@ -143,7 +145,7 @@ func TestUnusedLocalChatHeld(t *testing.T) {
 	set(func(a *App) { a.projects[chat.Project] = c })
 	st := localChatState(c, nil)
 	st.used = time.Time{}
-	if unused(settings.ProjectBinding{Chat: &settings.LocalChat{}}, c, st, h.app.weekIdle(h.ticked)) {
+	if unused(settings.ProjectBinding{Chat: &settings.LocalChat{}}, c, st, h.app.idleAge(h.ticked)) {
 		t.Fatal("a chat of unknown age is unused")
 	}
 	if _, err := c.n.StopSeat(chat.Seat); err != nil {
@@ -261,7 +263,7 @@ func TestUnusedLocalProjectLeaves(t *testing.T) {
 	c := h.app.projects[closed]
 	st := localChatState(c, nil)
 	st.used = made.Add(-day)
-	if unused(settings.ProjectBinding{}, c, st, h.app.weekIdle(h.ticked)) {
+	if unused(settings.ProjectBinding{}, c, st, h.app.idleAge(h.ticked)) {
 		t.Fatal("a project whose chat was closed later is unused")
 	}
 	gcAt(h, time.Now().Add(LocalIdleTTL+time.Minute))

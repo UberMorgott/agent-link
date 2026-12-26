@@ -121,7 +121,7 @@ is moved automatically.
   earlier nickname. A nickname another member already has is refused. The palette icon picks the
   theme, accent color and font (Inter, Manrope, IBM Plex Sans — bundled — or the system font).
 - **Leave** tells the members, stops the project and moves its data to
-  `data\projects\.left\<id>-<time>` (kept; the data of a local chat is deleted there after 7 days).
+  `data\projects\.left\<id>-<time>` (kept; only data explicitly marked local is deleted there after 7 days).
   Joining again later is a new member identity.
 - **Прежняя сеть**: a network from before projects (a `XXXX-XXXX-XXXX` code or an old long secret)
   keeps running as the project «Прежняя сеть» while its code exists; it is not converted. Its code is

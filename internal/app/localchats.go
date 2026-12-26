@@ -387,8 +387,9 @@ func (a *App) localChatEvictTierLocked(b settings.ProjectBinding, now time.Time,
 	retired := !lc.Retired.IsZero()
 	gone := folderGone(b.WorkDir())
 	pending := hasSeatPending(c)
+	age := a.idleAge(now)(st.last)
 	if lc.FinishRequested {
-		staleUnread := !st.last.IsZero() && now.Sub(st.last) >= StaleUnreadTTL
+		staleUnread := age >= StaleUnreadTTL
 		if (st.unread && !staleUnread) || (pending && (!gone || !staleUnread)) {
 			return 0, time.Time{}, false
 		}
@@ -404,7 +405,7 @@ func (a *App) localChatEvictTierLocked(b settings.ProjectBinding, now time.Time,
 		}
 		sessionLive = chatHasLiveSession(lc, *live)
 	}
-	expired := lc.Temporary && !sessionLive && !st.last.IsZero() && now.Sub(st.last) >= TempChatIdle
+	expired := lc.Temporary && !sessionLive && age >= TempChatIdle
 	dead := retired || gone || expired
 	switch {
 	case dead && !st.unread && !pending:
@@ -691,9 +692,9 @@ func (a *App) gcCandidates(now time.Time) map[string]*appContext {
 	}
 	live := a.liveAgentsLocked()
 	a.mu.Unlock()
-	idle := a.weekIdle(now)
+	idle := a.idleAge(now)
 	for _, b := range bindings {
-		if !gcDue(b, contexts[b.ID], live, now, idle) {
+		if !gcDue(b, contexts[b.ID], live, idle) {
 			delete(contexts, b.ID)
 		}
 	}
@@ -706,19 +707,21 @@ func (a *App) gcHeldLocked(b settings.ProjectBinding) bool {
 	return b.ScopeOf() != settings.ProjectScopeLocal || a.retiring[b.ID] || a.discussWaiters[b.ID] > 0
 }
 
-// weekIdle tells whether a use at a time was LocalIdleTTL ago by now. The clock is
-// trusted as for the threads' deletion (node.ThreadRecord.Steady): only after a
-// recent look at it, and after a jump the days count from there.
-func (a *App) weekIdle(now time.Time) func(at time.Time) bool {
+// idleAge counts only time since the last clock jump. Without a recent
+// successful sweep or a known activity time, no expiry is safe.
+func (a *App) idleAge(now time.Time) func(time.Time) time.Duration {
 	steady, ok := a.threads.Steady(now)
-	return func(at time.Time) bool {
-		return ok && !at.IsZero() && now.Sub(at) >= LocalIdleTTL && now.Sub(steady) >= LocalIdleTTL
+	return func(at time.Time) time.Duration {
+		if !ok || at.IsZero() {
+			return 0
+		}
+		return min(now.Sub(at), now.Sub(steady))
 	}
 }
 
 // gcDue reports whether local binding b, run by c, is one to remove now
 // (gcLocalChats).
-func gcDue(b settings.ProjectBinding, c *appContext, live map[string]map[string]bool, now time.Time, idle func(time.Time) bool) bool {
+func gcDue(b settings.ProjectBinding, c *appContext, live map[string]map[string]bool, idle func(time.Time) time.Duration) bool {
 	lc := b.Chat
 	st := localChatState(c, lc)
 	if unused(b, c, st, idle) {
@@ -735,7 +738,7 @@ func gcDue(b settings.ProjectBinding, c *appContext, live map[string]map[string]
 	if last.IsZero() && lc != nil {
 		last = lc.Retired
 	}
-	staleUnread := !last.IsZero() && now.Sub(last) >= StaleUnreadTTL
+	staleUnread := idle(last) >= StaleUnreadTTL
 	if st.unread && !staleUnread {
 		return false
 	}
@@ -746,10 +749,10 @@ func gcDue(b settings.ProjectBinding, c *appContext, live map[string]map[string]
 		return c != nil && (lc != nil || len(c.n.Sessions()) == 0) && (!hasSeatPending(c) || gone && staleUnread)
 	case !lc.Retired.IsZero():
 		return true
-	case c != nil && st.empty && now.Sub(st.last) >= EmptyChatGrace:
+	case c != nil && st.empty && idle(st.last) >= EmptyChatGrace:
 		return true
 	}
-	return now.Sub(st.last) >= TempChatIdle && !chatHasLiveSession(lc, live)
+	return idle(st.last) >= TempChatIdle && !chatHasLiveSession(lc, live)
 }
 
 // gcLeave removes the bindings of due (gcCandidates) that are still to remove now.
@@ -759,10 +762,10 @@ func (a *App) gcLeave(now time.Time, due map[string]*appContext) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	live, idle := a.liveAgentsLocked(), a.weekIdle(now)
+	live, idle := a.liveAgentsLocked(), a.idleAge(now)
 	var drop []string
 	for _, b := range a.s.Bindings {
-		if c, ok := due[b.ID]; ok && c == a.projects[b.ID] && !a.gcHeldLocked(b) && gcDue(b, c, live, now, idle) {
+		if c, ok := due[b.ID]; ok && c == a.projects[b.ID] && !a.gcHeldLocked(b) && gcDue(b, c, live, idle) {
 			drop = append(drop, b.ID)
 		}
 	}
@@ -805,13 +808,13 @@ func (a *App) gcLeave(now time.Time, due map[string]*appContext) {
 }
 
 // unused reports whether local binding b, run by c in state st, was not used for
-// LocalIdleTTL (idle: weekIdle) and nothing in it runs by itself. Unread messages, joined
+// LocalIdleTTL (idle: idleAge) and nothing in it runs by itself. Unread messages, joined
 // and live sessions do not hold a chat. A folder's project stays while a session
 // is live in it or it has settings of its own (and while a chat of it stays:
 // gcLocalChats). Of one that does not run, or without a known time, nobody can
 // tell.
-func unused(b settings.ProjectBinding, c *appContext, st chatState, idle func(time.Time) bool) bool {
-	if c == nil || st.runs || st.running || !idle(st.used) {
+func unused(b settings.ProjectBinding, c *appContext, st chatState, idle func(time.Time) time.Duration) bool {
+	if c == nil || st.runs || st.running || idle(st.used) < LocalIdleTTL {
 		return false
 	}
 	if b.Chat == nil && (len(c.n.Sessions()) > 0 || ownSettings(b, c.n.ProjectMeta())) {
@@ -819,7 +822,7 @@ func unused(b settings.ProjectBinding, c *appContext, st chatState, idle func(ti
 	}
 	closed, err := c.n.Chats(true, false) // one closed just now was used
 	return err == nil && !slices.ContainsFunc(closed, func(ci node.ChatInfo) bool {
-		return !idle(ci.LastAt) || !ci.ClosedAt.IsZero() && !idle(ci.ClosedAt)
+		return idle(ci.LastAt) < LocalIdleTTL || !ci.ClosedAt.IsZero() && idle(ci.ClosedAt) < LocalIdleTTL
 	})
 }
 

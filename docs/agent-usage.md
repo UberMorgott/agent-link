@@ -175,7 +175,7 @@ steps, every 6 hours:
    thread with its next message, which does not remember the old one.
 
 Taking a thread back in between (a message to its seat, unarchiving it) stops this. The 7 days start
-again when the app did not run for over 3 days or the computer's clock jumped.
+again when more than 24 hours pass between checks or the app detects a clock jump.
 
 Only threads that this data folder opened for its seats count (`data\seat_threads.json`). A thread
 in which a person did anything (a turn, a message into a running turn, a shell command, a review,
@@ -206,11 +206,9 @@ goes with its last chat 7 days after its own last use, unless a session is live 
 something of it (autonomy, hop limit, agent pause, alias, launch mode, name); `discuss` makes a new one
 on demand. Network projects never go by themselves. `expires_at` is the earliest time a chat goes.
 
-7 days after data was moved to `.left` it is **deleted for good** when it is provably of this computer
-alone: its project was local or, for data left by an older version, a local agent's seat is in it (network
-projects have none since 0.6.50) and nobody else in its member table and messages. Everything else in
-`.left` stays. The days start again after a jump of the clock, as for
-the threads above.
+After 7 days in `.left`, data is **deleted for good** only if `left_scope` explicitly marks it as local.
+Unmarked folders from older versions stay indefinitely. After a detected clock jump, the timers
+for chat expiry and data deletion start again, as for threads above.
 
 The
 project list (`GET /projects`) shows such chats as local projects with `local_chat {scope, topic,

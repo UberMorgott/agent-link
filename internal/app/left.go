@@ -11,16 +11,11 @@ import (
 	"time"
 
 	"github.com/UberMorgott/agent-link/internal/config"
-	"github.com/UberMorgott/agent-link/internal/node"
 	"github.com/UberMorgott/agent-link/internal/settings"
 )
 
-// The data of left projects (.left, moveToLeft) is deleted for good leftKeptFor
-// after it was put there, when it is provably of this computer alone: its binding
-// was local (leftScopeFile), or, left without that note, what is in it proves it
-// (node.StoredLocal). Everything else stays for good.
-// Nothing reads .left: the seats' threads have a record of their own
-// (node.ThreadRecord).
+// Only a local scope marker permits deleting a folder in .left after leftKeptFor.
+// A network project with a stale seat can look just like a local project.
 const (
 	leftKeptFor = 7 * 24 * time.Hour
 	// leftDeletes bounds the folders one run deletes.
@@ -39,8 +34,8 @@ func (a *App) leftRoot() string { return filepath.Join(a.projectsRoot(), ".left"
 // leftSweep counts what a run of sweepLeft did.
 type leftSweep struct {
 	deleted, young int
-	// Kept for good: of a network project, or with another node in it (shared),
-	// or nobody can tell (unsure). failed: not deleted, tried again.
+	// Network (shared) and unmarked or invalid (unsure) folders stay.
+	// Failed deletions are retried.
 	shared, unsure, failed int
 }
 
@@ -87,25 +82,25 @@ func (a *App) sweepLeft(ctx context.Context, now func() time.Time) (s leftSweep)
 			s.young++
 			continue
 		}
-		local, err := leftLocal(root, e.Name())
+		scope, err := readLeftScope(root, e.Name())
 		switch {
-		case err != nil:
-			s.unsure++
-		case !local:
+		case err == nil && scope == settings.ProjectScopeNetwork:
 			s.shared++
-		default:
+		case err == nil && scope == settings.ProjectScopeLocal:
 			if err := deleteLeft(root, e.Name()); err != nil {
 				a.log.Debug("delete left project data", "dir", e.Name(), "err", err)
 				s.failed++
 				continue
 			}
 			s.deleted++
+		default:
+			s.unsure++
 		}
 	}
 	return s
 }
 
-// markLeft notes scope in project data folder name of root, for leftLocal; made
+// markLeft notes scope in project data folder name of root; made
 // reports that it wrote the note. One that is there already is never written to:
 // one that says otherwise is replaced by leftUnknown, which keeps the data.
 func markLeft(root *os.Root, name, scope string) (made bool, err error) {
@@ -142,32 +137,15 @@ func readLeftScope(root *os.Root, name string) (string, error) {
 	return string(scope), err
 }
 
-// leftLocal reports whether left data folder name of root is of this computer
-// alone; an error: nobody can tell.
-func leftLocal(root *os.Root, name string) (bool, error) {
-	scope, err := readLeftScope(root, name)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return node.StoredLocal(filepath.Join(root.Name(), name))
-	case err != nil:
-		return false, err
-	case scope == settings.ProjectScopeLocal:
-		return true, nil
-	case scope == settings.ProjectScopeNetwork:
-		return false, nil
-	}
-	return false, errors.New("unknown scope of left data")
-}
-
 // deleteLeft deletes local folder name of root, no link in it followed. The note
 // of its scope goes last, so that a later run goes on with a deletion cut off.
 func deleteLeft(root *os.Root, name string) error {
-	if _, err := readLeftScope(root, name); errors.Is(err, fs.ErrNotExist) {
-		if _, err := markLeft(root, name, settings.ProjectScopeLocal); err != nil {
-			return err
-		}
-	} else if err != nil {
+	scope, err := readLeftScope(root, name)
+	if err != nil {
 		return err
+	}
+	if scope != settings.ProjectScopeLocal {
+		return errors.New("left data is not marked local")
 	}
 	entries, err := fs.ReadDir(root.FS(), name)
 	if err != nil {
