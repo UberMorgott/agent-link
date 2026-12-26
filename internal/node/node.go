@@ -140,6 +140,8 @@ type Node struct {
 	// arch: the closed seats' sessions waiting for archiveLoop
 	// (archiveSeatSessions).
 	arch archiveQueue
+	// threads records the Codex threads of the seats (SetThreadRecord); nil: none.
+	threads *ThreadRecord
 	// occupied replaces folderOccupied, launchAck the ack of a desktop
 	// launch's messages (tests); nil: the real ones.
 	occupied  func(dir string, now time.Time) bool

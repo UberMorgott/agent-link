@@ -636,14 +636,20 @@ func (n *Node) runArchives(ctx context.Context, ta ThreadArchiver) {
 		q.jobs = q.jobs[1:]
 		q.mu.Unlock()
 		n.waitTurnsOf(job.of, archiveTurnWait)
+		// A person may have joined with a closed seat's thread meanwhile.
+		job.ids = slices.DeleteFunc(job.ids, func(id string) bool { return n.JoinedSeat(id) != "" })
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), archiveTimeout)
-		err := ta.ArchiveSessions(actx, ProviderCodex, job.ids)
+		var err error
+		if len(job.ids) > 0 {
+			err = ta.ArchiveSessions(actx, ProviderCodex, job.ids)
+		}
 		cancel()
 		switch {
-		case errors.Is(err, ErrNoAgent):
+		case len(job.ids) == 0, errors.Is(err, ErrNoAgent):
 		case err != nil:
 			n.log.Warn("archive closed seats' Codex threads", "seats", job.of, "threads", job.ids, "err", err)
 		default:
+			n.threads.Drop(job.ids...)
 			n.log.Info("archived closed seats' Codex threads", "seats", job.of, "threads", job.ids)
 		}
 		q.mu.Lock()
@@ -1975,6 +1981,7 @@ func (n *Node) endTurnClaims(seat string, msgs []UnreadMessage) {
 
 // bindSeat keeps the session id, or archives a new one returned after the seat was removed.
 func (n *Node) bindSeat(seat Seat, id string) {
+	n.recordThreads(Seat{Provider: seat.Provider, SessionID: id, Joined: seat.Joined})
 	st := n.seats
 	st.mu.Lock()
 	s := st.getLocked(seat.ID)

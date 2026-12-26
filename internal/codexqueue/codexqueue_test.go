@@ -111,7 +111,7 @@ func TestQueueWakeArgv(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "queue|--thread|thread-1|--message|" + text + "|home="; string(got) != want {
+		if want := "queue|--thread|thread-1|--message|" + text + "|home=" + os.Getenv("CODEX_HOME"); string(got) != want {
 			t.Fatalf("codex got %d bytes, want %d: %.200q", len(got), len(want), got)
 		}
 	}
@@ -157,7 +157,7 @@ func TestQueueWakeImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(out) //nolint:gosec // G304: the test's own temp file
-	if want := "queue|--thread|thread-1|--message|look|--image|" + img + "|home="; string(got) != want {
+	if want := "queue|--thread|thread-1|--message|look|--image|" + img + "|home=" + os.Getenv("CODEX_HOME"); string(got) != want {
 		t.Fatalf("codex ran with %q, want %q", got, want)
 	}
 	for _, bad := range []string{"rel.png", "-x"} {

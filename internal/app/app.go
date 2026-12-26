@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -113,6 +114,9 @@ type App struct {
 	turns *node.TurnGate
 	// waits is who waits in a discuss call, kept over restarts of a context.
 	waits *node.WaitBook
+	// threads records the Codex threads every context opened for seats: the
+	// only ones the orphan sweep archives (threads.go).
+	threads *node.ThreadRecord
 
 	mu         sync.Mutex
 	s          settings.Settings
@@ -208,6 +212,7 @@ func New(path string, log *slog.Logger) (*App, error) {
 		Agents: settings.SystemFinder, zeroTier: true, Discovery: true,
 		Version: selfupdate.Version, Latest: latestRelease, Notes: selfupdate.Changelog,
 		events: newEventBroadcaster(), turns: node.NewTurnGate(node.MaxParallelTurns), waits: node.NewWaitBook(),
+		threads: node.OpenThreadRecord(filepath.Join(filepath.Dir(path), "data", "seat_threads.json"), log),
 	}, nil
 }
 

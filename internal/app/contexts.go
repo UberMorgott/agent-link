@@ -141,6 +141,7 @@ func (a *App) newNodeOf(pid string, cfg config.Config, key []byte) (*node.Node, 
 	// start unbounded agent processes).
 	n.SetTurnGate(a.turns)
 	n.SetWaits(a.waits)
+	n.SetThreadRecord(a.threads)
 	if a.Launcher != nil {
 		// A new session is of the handler's agent (Claude unless it is Codex);
 		// a known last session of the folder is resumed in its own agent.
