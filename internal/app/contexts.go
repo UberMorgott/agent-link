@@ -420,7 +420,12 @@ func (a *App) moveToLeft(pid, scope string) error {
 		}
 		dst = filepath.Join(".left", fmt.Sprintf("%s-%d", name, i))
 	}
-	if err := root.Rename(pid, dst); err != nil {
+	err = root.Rename(pid, dst)
+	for i := 0; err != nil && i < 10; i++ { // a scanner may still have the note just written open
+		time.Sleep(50 * time.Millisecond)
+		err = root.Rename(pid, dst)
+	}
+	if err != nil {
 		if marked {
 			err = errors.Join(err, root.Remove(filepath.Join(pid, leftScopeFile)))
 		}
