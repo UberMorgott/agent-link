@@ -145,7 +145,7 @@ func Render(req RenderRequest) (RenderResult, error) {
 				res.Rest, UnreadCommand(req.Folder, shown), shown[len(shown)-1].Cursor, cliCommand(cliExecutable()), req.SessionID)
 		}
 		if !req.CLI && !req.MCP { // the CLI line says it then
-			t.WriteString(PowerShellNote(cliExecutable()))
+			t.WriteString(PowerShellNote(cliExecutable(), t.String()))
 		}
 		text = strings.TrimRight(t.String(), "\n")
 	}
@@ -201,10 +201,10 @@ func EndedAgentReply(m UnreadMessage) UnreadMessage {
 }
 
 // EndedAgentPointer is the line of reply m for an ended subagent
-// (EndedAgentReply): who, chat id, reply id, where to read it.
-func EndedAgentPointer(m UnreadMessage) string {
-	return fmt.Sprintf("%s From %s, chat %s, id %s: information only, do not reply; text if needed: %s chat history --chat %s\n",
-		EndedAgentNote(m.ForAgentType, m.ForAgent), AuthorName(m.Message), m.ChatID, m.ID, cliCommand(cliExecutable()), m.ChatID)
+// (EndedAgentReply): who, chat id, reply id, where to read it (mcp: the tool).
+func EndedAgentPointer(m UnreadMessage, mcp bool) string {
+	return fmt.Sprintf("%s From %s, chat %s, id %s: information only, do not reply; text if needed: %s\n",
+		EndedAgentNote(m.ForAgentType, m.ForAgent), AuthorName(m.Message), m.ChatID, m.ID, historyCall(m.ChatID, mcp))
 }
 
 // WithNotes is text led by notes, the lines for the model that wait for its
@@ -223,9 +223,9 @@ func WorkerNote(id, chat string) string {
 }
 
 // CLIHint is what a session is told once, at its start: the agentlink CLI's
-// absolute path exe and how agents write (LanguageRule).
+// absolute path exe. Not LanguageRule: most sessions never write to an agent.
 func CLIHint(exe string) string {
-	return `agent-link CLI (if agentlink is not in PATH): "` + exe + "\" <command>; PowerShell: start it with &\nagent-link messages: " + LanguageRule
+	return `agent-link CLI (if agentlink is not in PATH): "` + exe + "\" <command>; PowerShell: start it with &"
 }
 
 // BatchNotice is the line the person sees: «agent-link: 2 сообщения от

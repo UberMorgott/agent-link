@@ -21,8 +21,8 @@ func classicBatchMsgs() []node.UnreadMessage {
 
 // replyLine is how to answer message id of chat c-1, said once per delivery.
 func replyLine(id string) string {
-	return fmt.Sprintf("\nReply: agentlink MCP tool send {chat: \"c-1\", reply_to: %q, body}; no MCP: \"%s\" send --chat <chat> --reply-to <id> --body-file <file>\n"+
-		"To agents: compressed English; to a person: their language.\n", id, selfExe())
+	return fmt.Sprintf("\nReply: agentlink MCP tool send {chat: \"c-1\", reply_to: %q, body}; no MCP: \"%s\" send --chat c-1 --reply-to %s --body-file <file>\n"+
+		"To agents: compressed English.\n", id, selfExe(), id)
 }
 
 // batchText is the text of a delivery of the messages forMe kept: the head, each
@@ -47,7 +47,7 @@ func batchText(kept []node.UnreadMessage, total int, folder, sid string, stop bo
 		fmt.Fprintf(&t, "\n%d more unread come at the next event. Read now: \"%s\" chat unread --folder %q --after %s ; then mark read: \"%s\" chat ack --ids <id,...> --session %s\n",
 			rest, selfExe(), folder, kept[len(kept)-1].Cursor, selfExe(), sid)
 	}
-	t.WriteString(node.PowerShellNote(selfExe())) // v0.6.85: the CLI by its full path, and how PowerShell runs it
+	t.WriteString("\n(PowerShell: start these commands with &)\n") // v0.6.85: the CLI by its full path, and how PowerShell runs it
 	return strings.TrimRight(t.String(), "\n")
 }
 
@@ -96,7 +96,7 @@ func TestClassicBatchOfSubagentReplies(t *testing.T) {
 	want := "agent-link: unread messages for this folder (4). The chat history keeps them all.\n\n" +
 		node.FormatUnread(classicBatchMsgs()[0]) + replyLine("m-1") +
 		"\n3 more unread come at the next event. Read now: \"" + selfExe() + "\" chat unread --folder \"C:\\\\work\" --after 0001 ; then mark read: \"" + selfExe() + "\" chat ack --ids <id,...> --session s\n" +
-		strings.TrimRight(node.PowerShellNote(selfExe()), "\n")
+		"\n(PowerShell: start these commands with &)"
 	if got := formatBatch(page, folder, sid, false, false).text; got != want {
 		t.Errorf("a live subagent's own reply:\n got %q\nwant %q", got, want)
 	}

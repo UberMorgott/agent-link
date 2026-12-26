@@ -182,7 +182,7 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		// (tools.gen.ts), where no listing reads anything.
 		return unreadForSession(ctx, cfg, in.Folder, in.After, limit(in.Limit), proj(in.Project), unreadSession(ctx, in.Session), true)
 	})
-	addToolArgs(s, "send", "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. In a local chat only the agents in ask_seats, and the author of the reply_to message, get it. Returns {id, chat}, plus seat_delivery (state per local agent), note when no agent gets it, and hold_reason when it is held (no agent answers it automatically). Body to agents: compressed English, no fact dropped; to a person: their language.", func(ctx context.Context, in mcpSend, args json.RawMessage) (any, error) {
+	addToolArgs(s, "send", "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. In a local chat only the agents in ask_seats, and the author of the reply_to message, get it. Returns {id, chat}, plus seat_delivery (state per local agent), note when no agent gets it or the body to agents is not English, and hold_reason when it is held (no agent answers it automatically). Body to agents: compressed English, no fact dropped; to a person: their language.", func(ctx context.Context, in mcpSend, args json.RawMessage) (any, error) {
 		key, _ := mcpAskKey("send", args)
 		return mcpSendMessage(ctx, cfg, in, proj(""), key)
 	})

@@ -1002,7 +1002,7 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 	if s.Joined {
 		out.Error = "the open session never took the message"
 	}
-	if !s.needsHuman() {
+	if !s.needsHuman() && !failed { // a failed lease is not tried again
 		out.RetryAt = s.RetryAt
 	}
 	// A turn that gave no reply (ErrNoReply) is told at once: its retry may
@@ -2148,8 +2148,8 @@ func (n *Node) seatIntro(seat Seat, chat string, setup bool) string {
 	name := n.ProjectMeta().Name
 	intro := fmt.Sprintf(SeatIntroPrefix+"%s» (%s) in the conversation of project «%s» on machine %s, chat %s. "+
 		"Other local agents here: %s. Messages come to you by themselves. "+
-		"A message asks you: your final message of the turn is the reply, agent-link posts it, no agentlink send; "+
-		"only when the delivery gives a reply command for it, reply with that. "+
+		"A message asks you: your final message of the turn is the reply, agent-link posts it; do not call send (MCP or CLI) for it. "+
+		"A message that asks nothing: reply only if needed, by the delivery's optional reply line. "+
 		"Ask another agent: agentlink MCP tool send {chat: %q, ask_seats: [\"<label>\"], body}; "+
 		"no MCP: agentlink send --chat %s --ask-seat <label> --body-file <file> "+ReplyTextNote+"; labels: agentlink seats. "+
 		"Never write to the chat on your own (no greeting, no introduction): only a reply to a message that asks you, "+

@@ -48,7 +48,7 @@ func TestRenderBatchAndWake(t *testing.T) {
 	for _, want := range []string{
 		"agent-link: unread messages for this folder (6).",
 		FormatUnread(ask), FormatUnread(fyi), FormatUnread(held), FormatUnread(mine),
-		"Asks you: reply.", "Information only, reply optional.", "Information only, no reply needed.",
+		"Asks you: reply.", "Information only, reply optional.", "Auto-chain hop limit reached: information only, no reply needed.",
 		"2 more unread", `--after c-m-4`, "--session s-1",
 	} {
 		if !strings.Contains(res.Text, want) {
@@ -143,6 +143,11 @@ func TestRenderForAgentsNotesAndCLI(t *testing.T) {
 		!strings.Contains(ended.Text, EndedAgentNote("Explore", "agent-1")+" From b, chat chat-1, id m-2: information only, do not reply; text if needed: \"C:\\apps\\agentlink.exe\" chat history --chat chat-1") ||
 		ended.Chats["chat-1"] != "m-1" {
 		t.Fatalf("an ended subagent's reply (chats %v):\n%s", ended.Chats, ended.Text)
+	}
+
+	// For a session that answers by MCP the pointer names the tool.
+	if mcp, _ := Render(RenderRequest{Messages: msgs, MCP: true}); !strings.Contains(mcp.Text, `text if needed: agentlink MCP tool history {chat: "chat-1"}`) || strings.Contains(mcp.Text, "agentlink.exe") {
+		t.Fatalf("an ended subagent's reply by MCP:\n%s", mcp.Text)
 	}
 
 	note := WorkerNote("m-9", "chat-9")

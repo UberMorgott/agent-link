@@ -12,16 +12,18 @@ import (
 // text both read has two wordings: HoldText and HoldNote, a SeatDelivery.Reason
 // and agentReason of it.
 
-// LanguageRule is how an agent writes, said in full once per session: at its
-// start, in a seat's introduction, in the answer to join and invite.
+// LanguageRule is how an agent writes, said in full where a session starts to
+// talk to agents: a seat's introduction, the answer to join and invite, the
+// skill.
 const LanguageRule = "To agents write compressed English: fragments, no greeting/recap/politeness, exact paths, names, numbers and errors; " +
 	"never drop a fact to be shorter; no invented codes or abbreviations. To a person write their language."
 
-// languageReminder is LanguageRule in a few words, once per delivery.
-const languageReminder = "To agents: compressed English; to a person: their language."
+// languageReminder is LanguageRule in a few words, once per delivery that may
+// be answered.
+const languageReminder = "To agents: compressed English."
 
 // languageNote is SendResult.Note for a body LanguageNote finds.
-const languageNote = "delivered, but the body is not English: next time write to agents in compressed English, no fact dropped"
+const languageNote = "sent unchanged, but the body is not English: next time write to agents in compressed English, no fact dropped"
 
 // Of a body's own words, at least minCyrillic letters and maxCyrillicShare of
 // all letters make it a non-English one.
@@ -77,7 +79,7 @@ func HoldNote(reason string) string {
 	case HoldNoAgent:
 		return "agent program not found: waits for a person"
 	case HoldAutoLimit:
-		return "paused: a person is needed"
+		return "auto-chain hop limit reached: paused, a person is needed"
 	case HoldChatClosed:
 		return "chat closed"
 	case HoldAnswered:
@@ -112,7 +114,7 @@ var agentReasons = map[string]string{
 	whyLeft:                 "left the chat",
 	whyExhausted:            "delivery failed, no attempts left",
 	whyStopped:              "agent stopped",
-	whyPaused:               "agents paused",
+	whyPaused:               "agents paused by owner",
 	HoldText(HoldAutoLimit): HoldNote(HoldAutoLimit),
 	whySlot:                 "waits for a free run slot",
 	whyRunning:              "agent is working",

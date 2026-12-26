@@ -57,7 +57,8 @@ func TestLanguageNote(t *testing.T) {
 	}
 	toAgents := []string{"codex"}
 	asked := send(SendRequest{Body: russianBody, AuthorKind: AuthorAgent, AskSeats: toAgents})
-	if asked.Note != languageNote || len(asked.SeatDelivery) != 1 {
+	// It waits still: the note must not call it delivered.
+	if asked.Note != languageNote || strings.Contains(asked.Note, "delivered") || len(asked.SeatDelivery) != 1 || asked.SeatDelivery[0].State != SeatDeliveryQueued {
 		t.Fatalf("an agent's Russian ask: %+v", asked)
 	}
 	if got := send(SendRequest{Body: russianBody, AuthorKind: AuthorAgent, ReplyTo: asked.ID}); got.Note != languageNote {
@@ -178,8 +179,64 @@ func TestReplyLinesOncePerDelivery(t *testing.T) {
 	if got := replyLines([]UnreadMessage{one, other}, false, false); strings.Count(got, "Reply:") != 1 || !strings.Contains(got, "send --chat <chat> --reply-to <id> --body-file <file>") {
 		t.Errorf("two chats: %q", got)
 	}
+	if got := replyLines([]UnreadMessage{one, two}, false, false); !strings.Contains(got, "send --chat chat-1 --reply-to <id> --body-file <file>") {
+		t.Errorf("one chat by CLI: %q", got)
+	}
+	if got := replyLines([]UnreadMessage{one}, false, false); !strings.Contains(got, "send --chat chat-1 --reply-to m-1 --body-file <file>") {
+		t.Errorf("one message by CLI: %q", got)
+	}
 	one.OwnHuman, two.Paused = true, true
 	if got := replyLines([]UnreadMessage{one, two}, false, false); got != "" {
 		t.Errorf("nothing to answer: %q", got)
+	}
+}
+
+// A seat's turn: the final message answers what asks, send only the rest, and
+// each text is true for the messages it comes with.
+func TestReplyLinesOfSeatTurn(t *testing.T) {
+	stubCLI(t)
+	ask, fyi := unreadOf("m-1", "b", "chat-1", "x"), unreadOf("m-2", "c", "chat-1", "y")
+	ask.AsksYou = true
+	const final = "\nReply to what asks you = your final message of this turn; agent-link posts it. Do not call send (MCP or CLI) for it (may post twice), only to ask another agent"
+	const optional = `Optional reply: agentlink MCP tool send {chat: "chat-1", reply_to: "m-2", body}; no MCP: "C:\apps\agentlink.exe" send --chat chat-1 --reply-to m-2 --body-file <file>` + "\n" + languageReminder + "\n"
+	for name, c := range map[string]struct {
+		msgs []UnreadMessage
+		want string
+	}{
+		"ask":      {[]UnreadMessage{ask}, final + ".\n" + languageReminder + "\n"},
+		"optional": {[]UnreadMessage{fyi}, "\n" + optional},
+		"both":     {[]UnreadMessage{ask, fyi}, final + " or for the optional reply below.\n" + optional},
+	} {
+		if got := replyLines(c.msgs, true, false); got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", name, got, c.want)
+		}
+	}
+}
+
+// How PowerShell starts the commands is said only when the text has one.
+func TestPowerShellNoteOnlyWithCommands(t *testing.T) {
+	stubCLI(t)
+	const note = "(PowerShell:"
+	ask, own := unreadOf("m-1", "b", "chat-1", "x"), unreadOf("m-2", "a", "chat-1", "y")
+	ask.AsksYou, own.OwnHuman = true, true
+	if got := wakePrompt([]UnreadMessage{ask}, 0, `C:\work`, "tok12345", true); strings.Contains(got, note) {
+		t.Errorf("a seat's turn without commands: %q", got)
+	}
+	if got := wakePrompt([]UnreadMessage{ask}, 1, `C:\work`, "tok12345", true); !strings.Contains(got, note) {
+		t.Errorf("a seat's turn with more unread: %q", got)
+	}
+	if got, _ := Render(RenderRequest{Messages: []UnreadMessage{own}}); strings.Contains(got.Text, note) {
+		t.Errorf("own person's message: %q", got.Text)
+	}
+	if got, _ := Render(RenderRequest{Messages: []UnreadMessage{ask}}); !strings.Contains(got.Text, note) {
+		t.Errorf("a reply command: %q", got.Text)
+	}
+}
+
+// A session's start names the CLI alone: most sessions write to no agent.
+func TestCLIHintWithoutRule(t *testing.T) {
+	const want = `agent-link CLI (if agentlink is not in PATH): "C:\a.exe" <command>; PowerShell: start it with &`
+	if got := CLIHint(`C:\a.exe`); got != want {
+		t.Fatalf("hint %q", got)
 	}
 }

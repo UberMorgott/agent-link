@@ -32,7 +32,7 @@ func FormatUnread(m UnreadMessage) string { return formatUnread(m, false) }
 // (RenderRequest.MCP).
 func formatUnread(m UnreadMessage, mcp bool) string {
 	if m.EndedAgent {
-		return EndedAgentPointer(m)
+		return EndedAgentPointer(m, mcp)
 	}
 	var b strings.Builder
 	at := humantime.Format(m.CreatedAt)
@@ -53,7 +53,7 @@ func formatUnread(m UnreadMessage, mcp bool) string {
 	case m.Assigned == "worker":
 		b.WriteString("This node's worker handles it: do not reply.\n")
 	case m.Paused:
-		b.WriteString("Information only, no reply needed.\n")
+		b.WriteString("Auto-chain hop limit reached: information only, no reply needed.\n")
 	case m.AsksYou:
 		b.WriteString("Asks you: reply.\n")
 	default:
@@ -63,10 +63,10 @@ func formatUnread(m UnreadMessage, mcp bool) string {
 }
 
 // replyLines is how to answer msgs, once per delivery: the MCP send tool and,
-// unless mcp, the CLI for a session without it. The MCP call has each value they
-// share written out, the CLI names them only (ids cost tokens). auto: a seat's turn run by the node, which posts the turn's final
-// answer as the reply to the messages that ask it (answerSeatAsks). "" when
-// nothing may be answered.
+// unless mcp, the CLI for a session without it, both with each value the
+// messages share written out. auto: a seat's turn run by the node, which posts
+// the turn's final answer as the reply to the messages that ask it
+// (answerSeatAsks). "" when nothing may be answered.
 func replyLines(msgs []UnreadMessage, auto, mcp bool) string {
 	var b strings.Builder
 	var chats, plain []UnreadMessage
@@ -82,8 +82,16 @@ func replyLines(msgs []UnreadMessage, auto, mcp bool) string {
 			plain = append(plain, m)
 		}
 	}
+	reply := "Reply"
+	if auto {
+		reply = "Optional reply" // only what asks nothing is left for send
+	}
 	if asked {
-		b.WriteString("Reply to what asks you = your final message of this turn; agent-link posts it. Do not use agentlink send for it (it would go twice), only to ask another agent.\n")
+		b.WriteString("Reply to what asks you = your final message of this turn; agent-link posts it. Do not call send (MCP or CLI) for it (may post twice), only to ask another agent")
+		if len(chats)+len(plain) > 0 {
+			b.WriteString(" or for the optional reply below")
+		}
+		b.WriteString(".\n")
 	}
 	line := func(msgs []UnreadMessage, arg, unknown string, target func(UnreadMessage) string) {
 		if len(msgs) == 0 {
@@ -96,9 +104,9 @@ func replyLines(msgs []UnreadMessage, auto, mcp bool) string {
 		if slices.ContainsFunc(msgs, func(m UnreadMessage) bool { return target(m) != to }) {
 			to = unknown
 		}
-		fmt.Fprintf(&b, "Reply: agentlink MCP tool send {%s: %q, reply_to: %q, body}", arg, to, id)
+		fmt.Fprintf(&b, "%s: agentlink MCP tool send {%s: %q, reply_to: %q, body}", reply, arg, to, id)
 		if !mcp {
-			fmt.Fprintf(&b, "; no MCP: %s send --%s %s --reply-to <id> --body-file <file>", cliCommand(cliExecutable()), arg, unknown)
+			fmt.Fprintf(&b, "; no MCP: %s send --%s %s --reply-to %s --body-file <file>", cliCommand(cliExecutable()), arg, to, id)
 		}
 		b.WriteString("\n")
 	}
@@ -146,7 +154,7 @@ func wakePrompt(msgs []UnreadMessage, rest int, folder, token string, auto bool)
 	if rest > 0 {
 		fmt.Fprintf(&t, "\n%d more unread: %s\n", rest, UnreadCommand(folder, msgs))
 	}
-	t.WriteString(PowerShellNote(cliExecutable()))
+	t.WriteString(PowerShellNote(cliExecutable(), t.String()))
 	return strings.TrimRight(t.String(), "\n")
 }
 
@@ -173,9 +181,10 @@ func cliCommand(exe string) string {
 
 // PowerShellNote is the one line, once per text, that says how to run its
 // commands from PowerShell: a command led by a quoted path needs & there
-// (bash takes it as is). None when exe is unknown (bare agentlink runs).
-func PowerShellNote(exe string) string {
-	if exe == "" {
+// (bash takes it as is). None when text has no such command, or exe is unknown
+// (bare agentlink runs).
+func PowerShellNote(exe, text string) string {
+	if exe == "" || !strings.Contains(text, cliCommand(exe)) {
 		return ""
 	}
 	return "\n(PowerShell: start these commands with &)\n"
@@ -256,11 +265,16 @@ func capBody(m UnreadMessage, mcp bool) string {
 	}
 	full := cliCommand(cliExecutable()) + " inbox"
 	if m.ChatID != "" {
-		full = cliCommand(cliExecutable()) + " chat history --chat " + m.ChatID
-		if mcp {
-			full = fmt.Sprintf("agentlink MCP tool history {chat: %q}", m.ChatID)
-		}
+		full = historyCall(m.ChatID, mcp)
 	}
 	r := []rune(body)
 	return string(r[:FormatMaxBody]) + fmt.Sprintf("\n[… cut, %d characters in all; full text: %s]", len(r), full)
+}
+
+// historyCall is how to read chat: the MCP tool or the CLI.
+func historyCall(chat string, mcp bool) string {
+	if mcp {
+		return fmt.Sprintf("agentlink MCP tool history {chat: %q}", chat)
+	}
+	return cliCommand(cliExecutable()) + " chat history --chat " + chat
 }

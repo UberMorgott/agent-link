@@ -394,8 +394,7 @@ func TestPointerPromptText(t *testing.T) {
 		`"C:\Program Files\agentlink\agentlink.exe" chat unread --session 019f-thread` + "\n" +
 		"The call returns what waits for this session now and marks it read: read it, answer where asked. " +
 		"A note in the answer = only a part came: repeat the same call, same arguments (no after), until no note. " +
-		"Nothing returned and no agent-link messages in the context of this turn = nothing to do: reply one short line, end the turn. " +
-		"To agents: compressed English; to a person: their language."
+		"Nothing returned and no agent-link messages in the context of this turn = nothing to do: reply one short line, end the turn."
 	if got != want {
 		t.Fatalf("pointer prompt:\n%s\nwant:\n%s", got, want)
 	}
@@ -918,8 +917,8 @@ func TestRenderTexts(t *testing.T) {
 	const (
 		head1 = "From KPECTIK (agent), chat c1 (members: KPECTIK, me), id id1, {AT}:\nhello\nAsks you: reply.\n\n"
 		msg2  = "From peer (person), id id2, {AT}:\nfyi\nInformation only, reply optional.\n\n"
-		toC1  = "Reply: agentlink MCP tool send {chat: \"c1\", reply_to: \"id1\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --chat <chat> --reply-to <id> --body-file <file>\n"
-		peer  = "Reply: agentlink MCP tool send {to: \"peer\", reply_to: \"id2\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --to <sender> --reply-to <id> --body-file <file>\nTo agents: compressed English; to a person: their language."
+		toC1  = "Reply: agentlink MCP tool send {chat: \"c1\", reply_to: \"id1\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --chat c1 --reply-to id1 --body-file <file>\n"
+		peer  = "Reply: agentlink MCP tool send {to: \"peer\", reply_to: \"id2\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --to peer --reply-to id2 --body-file <file>\nTo agents: compressed English."
 		ps    = "\n\n(PowerShell: start these commands with &)"
 		wake  = "agent-link: new messages (2). The chat history keeps them all. [agent-link wake tok12345]\n\n"
 		rest  = "\n\n3 more unread come at the next event. Read now: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\" --after 0002 ; then mark read: \"C:\\apps\\agentlink.exe\" chat ack --ids <id,...> --session s" + ps
@@ -927,7 +926,7 @@ func TestRenderTexts(t *testing.T) {
 	golden := map[string]string{
 		"inbox": wake + head1 + msg2 + toC1 + peer + "\n\n2 more unread: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,
 		"seat": wake + head1 + msg2 + "Reply to what asks you = your final message of this turn; agent-link posts it. " +
-			"Do not use agentlink send for it (it would go twice), only to ask another agent.\n" + peer + ps,
+			"Do not call send (MCP or CLI) for it (may post twice), only to ask another agent or for the optional reply below.\nOptional reply" + strings.TrimPrefix(peer, "Reply") + ps,
 		"render:":     "agent-link: unread messages for this folder (5). The chat history keeps them all.\n\n" + head1 + msg2 + toC1 + peer + rest,
 		"render:stop": "agent-link messages came while you worked. Read them, answer where asked, then finish.\n\n" + head1 + msg2 + toC1 + peer + rest,
 		"render:wake": wake + head1 + msg2 + toC1 + peer + "\n\n3 more unread: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,

@@ -109,8 +109,7 @@ func PointerPrompt(session, token, exe string) string {
 		"If there is no such tool, or its answer has messages but no delivered: true, run (PowerShell: & first): %s\n"+
 		"The call returns what waits for this session now and marks it read: read it, answer where asked. "+
 		"A note in the answer = only a part came: repeat the same call, same arguments (no after), until no note. "+
-		"Nothing returned and no agent-link messages in the context of this turn = nothing to do: reply one short line, end the turn. "+
-		languageReminder,
+		"Nothing returned and no agent-link messages in the context of this turn = nothing to do: reply one short line, end the turn.",
 		WakeMarker(token), session, cmd)
 }
 

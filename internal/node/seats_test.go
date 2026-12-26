@@ -1253,8 +1253,13 @@ func TestStartSeatClearsFailedLease(t *testing.T) {
 	if s := seatByLabel(t, a, "Codex"); s.Status != SeatNeedsHuman {
 		t.Fatalf("status %q, want %q", s.Status, SeatNeedsHuman)
 	}
-	if st := a.SeatAsk(codex.ID, m.ID, now.Add(time.Hour)); !st.Stuck {
-		t.Fatalf("ask state %+v, want stuck", st)
+	// Its failed turn's retry is for other messages, not for this one.
+	a.seats.mu.Lock()
+	s := a.seats.getLocked(codex.ID)
+	s.Fails, s.RetryAt = 1, now.Add(time.Minute)
+	a.seats.mu.Unlock()
+	if st := a.SeatAsk(codex.ID, m.ID, now.Add(time.Hour)); !st.Stuck || !st.RetryAt.IsZero() {
+		t.Fatalf("ask state %+v, want stuck without a retry", st)
 	}
 	if _, err := a.StartSeat(codex.ID, false); err != nil {
 		t.Fatal(err)
