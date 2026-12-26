@@ -207,21 +207,23 @@ func (h *codexHome) serve(t *testing.T, fn func(ctx context.Context, r io.Reader
 func TestCodexDelete(t *testing.T) {
 	now := time.Now()
 	old, stamp := now.Add(-40*24*time.Hour).Unix(), now.Add(-8*24*time.Hour)
-	ask := map[string]any{"type": "collabAgentToolCall", "prompt": "проверь"}
+	send := func(status, to, text string) map[string]any {
+		return map[string]any{"type": "collabAgentToolCall", "tool": "sendInput", "status": status, "receiverThreadIds": []string{to}, "prompt": text}
+	}
 	type home = *codexHome
 	// The base: thread "dead" of two recorded turns, the second with a child of
 	// both kinds and a grandchild, beside a person's thread.
 	base := func(archived bool) (*codexHome, ThreadEntry) {
 		h := &codexHome{refuse: map[string]string{}, attached: map[string]bool{}, queued: map[string]bool{}}
-		h.add("dead", "", ourTurn("t1", old), turnOfItems("t2", old, userMessage("agent-link: новые сообщения (1). …"), ask,
+		h.add("dead", "", ourTurn("t1", old), turnOfItems("t2", old, userMessage("agent-link: новые сообщения (1). …"), send("completed", "kid", "проверь"),
 			map[string]any{"type": "commandExecution", "source": "agent"}))
-		h.add("kid", "dead", childTurn("k1", "t2", old, userMessage("проверь"), map[string]any{"type": "collabAgentToolCall", "prompt": "глубже"}))
+		h.add("kid", "dead", childTurn("k1", "t2", old, userMessage("проверь"), send("completed", "grandkid", "глубже")))
 		h.add("kid2", "dead", childTurn("k2", "t2", old))
 		h.add("grandkid", "kid", childTurn("g1", "t2", old, userMessage("глубже")))
 		h.add("neighbour", "", personTurn("n1", old))
 		e := ThreadEntry{Turns: []string{"t1", "t2"}}
 		if archived {
-			e.Archived = stamp
+			e.Archived, e.Counted = stamp, stamp
 			for _, id := range []string{"dead", "kid", "kid2", "grandkid"} {
 				h.archived[id] = true
 			}
@@ -280,6 +282,14 @@ func TestCodexDelete(t *testing.T) {
 		}, want: unsure},
 		"a child got an agent's text twice": {change: func(h home, _ *ThreadEntry) {
 			h.add("kid", "dead", childTurn("k3", "t2", old, userMessage("проверь")))
+		}, want: unsure},
+		"a child got what another was sent": {change: func(h home, _ *ThreadEntry) {
+			h.turns["dead"] = append(h.turns["dead"], turnOfItems("t1", old, send("completed", "kid", "ещё")))
+			h.add("kid2", "dead", childTurn("k3", "t2", old, userMessage("ещё")))
+		}, want: unsure},
+		"a child got what an agent failed to send": {change: func(h home, _ *ThreadEntry) {
+			h.turns["dead"] = append(h.turns["dead"], turnOfItems("t1", old, send("failed", "kid", "ещё")))
+			h.add("kid", "dead", childTurn("k3", "t2", old, userMessage("ещё")))
 		}, want: unsure},
 		"a child's turn without a root": {change: func(h home, _ *ThreadEntry) { h.turns["kid"][0]["rootTurnId"] = nil }, want: unsure},
 		"a tool's output started a turn": {change: func(h home, _ *ThreadEntry) {
@@ -400,7 +410,7 @@ func TestCodexDelete(t *testing.T) {
 					t.Fatalf("err %v, requests %v, recorded %+v", err, h.changes, now)
 				}
 			default:
-				if err != nil || !h.archived["dead"] || time.Since(now.Archived).Abs() > time.Minute || now.Keep {
+				if err != nil || !h.archived["dead"] || time.Since(now.Archived).Abs() > time.Minute || now.Keep != (c.want == unsure) {
 					t.Fatalf("err %v, requests %v, recorded %+v", err, h.changes, now)
 				}
 			}
@@ -434,7 +444,14 @@ func TestCodexArchiveRecord(t *testing.T) {
 	if err := archive(good); err != nil || len(h.changes) != 0 || !good.f.Threads["other"].Archived.IsZero() {
 		t.Fatalf("%v, requests %v, recorded %+v", err, h.changes, good.f.Threads)
 	}
-	h.archived["other"], h.unknown = false, "thread/queue/list"
+	back := openRecord(t, filepath.Join(t.TempDir(), "back.json"))
+	back.addTurn("other", "t1")
+	back.SetArchived(time.Now(), "other")
+	h.archived["other"] = false
+	if err := archive(back); err != nil || len(h.changes) != 0 || !back.f.Threads["other"].Theirs {
+		t.Fatalf("brought back: %v, requests %v, recorded %+v", err, h.changes, back.f.Threads)
+	}
+	h.unknown = "thread/queue/list"
 	if err := archive(good); err != nil || len(h.changes) != 1 || good.f.Threads["other"].Archived.IsZero() {
 		t.Fatalf("%v, requests %v, recorded %+v", err, h.changes, good.f.Threads)
 	}

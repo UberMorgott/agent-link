@@ -218,10 +218,11 @@ func TestThreadRecordTick(t *testing.T) {
 			want = archived
 		}
 		got, err := openRecord(t, r.path).Threads()
-		if err != nil || !got["a"].Archived.Equal(want) || !got["seated"].Archived.IsZero() {
+		a, seated := got["a"], got["seated"]
+		if err != nil || !a.Counted.Equal(want) || !a.Archived.Equal(archived) || a.Keep != (c.stamp > 0) || !seated.Archived.IsZero() || !seated.Counted.IsZero() {
 			t.Fatalf("%s: %+v (%v), want %v", name, got, err, want)
 		}
-		if s := r.f.Swept.String() + r.f.Threads["a"].Archived.String(); strings.Contains(s, "m=") {
+		if s := r.f.Swept.String() + r.f.Threads["a"].Counted.String(); strings.Contains(s, "m=") {
 			t.Fatalf("a monotonic reading hides a jump: %s", s)
 		}
 	}
@@ -294,6 +295,26 @@ func TestLostSeats(t *testing.T) {
 		t.Fatalf("recorded %v", got)
 	}
 
+	// The seats file vanished without a trace: once more nobody knows its seats.
+	seats := filepath.Join(data, "seats.json")
+	if err := os.WriteFile(seats, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start(r)
+	if err := os.Remove(seats); err != nil {
+		t.Fatal(err)
+	}
+	r = openRecord(t, path)
+	start(r)
+	if got := recorded(t, r); len(got) != 0 {
+		t.Fatalf("threads of vanished seats: %v", got)
+	}
+	r.setSeated("newer")
+	start(r) // dealt with
+	if got := recorded(t, r); !slices.Equal(got, []string{"newer"}) {
+		t.Fatalf("recorded %v", got)
+	}
+
 	unbound := t.TempDir()
 	r.setSeated("unbound")
 	if err := os.WriteFile(filepath.Join(unbound, "seats.json"), []byte(`[{"id":"s","provider":"codex","session_id":"unbound"}]`), 0o600); err != nil {
@@ -301,7 +322,7 @@ func TestLostSeats(t *testing.T) {
 	}
 	r.KeepStored(unbound)
 	r.KeepStored(t.TempDir())
-	if got := recorded(t, r); !slices.Equal(got, []string{"new"}) {
+	if got := recorded(t, r); !slices.Equal(got, []string{"newer"}) {
 		t.Fatalf("recorded %v", got)
 	}
 	if err := os.WriteFile(filepath.Join(unbound, "seats.json"), []byte(`[{`), 0o600); err != nil {

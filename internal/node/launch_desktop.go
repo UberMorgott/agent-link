@@ -780,11 +780,16 @@ func (c *codexConn) archive(id string, rec *ThreadRecord, claim ArchiveClaim) (b
 		return false, nil
 	}
 	defer release()
-	_, tree, err := c.ownRecorded(id, rec)
+	e, tree, err := c.ownRecorded(id, rec)
 	switch {
 	case errors.Is(err, errForeignTurn), len(tree) > 0 && tree[0].Archived:
 		return false, nil
-	case err != nil && !errors.Is(err, errUnsure) && !errors.Is(err, ErrCodexOld):
+	case !e.Archived.IsZero() && len(tree) > 0: // a person brought it back
+		_ = rec.Disown(id)
+		return false, nil
+	case errors.Is(err, errUnsure):
+		rec.setKeep(id)
+	case err != nil && !errors.Is(err, ErrCodexOld):
 		return false, fmt.Errorf("%s: %w", id, err)
 	}
 	var none struct{}
