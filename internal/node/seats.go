@@ -624,6 +624,7 @@ func (n *Node) runArchives(ctx context.Context, ta ThreadArchiver) {
 		case err != nil:
 			n.log.Warn("archive closed seats' Codex threads", "seats", job.of, "threads", job.ids, "err", err)
 		default:
+			n.threads.Drop(job.ids...)
 			n.log.Info("archived closed seats' Codex threads", "seats", job.of, "threads", job.ids)
 		}
 		q.mu.Lock()
@@ -1930,6 +1931,7 @@ func (n *Node) endTurnClaims(seat string, msgs []UnreadMessage) {
 
 // bindSeat keeps the session id, or archives a new one returned after the seat was removed.
 func (n *Node) bindSeat(seat Seat, id string) {
+	n.recordThreads(Seat{Provider: seat.Provider, SessionID: id, Joined: seat.Joined})
 	st := n.seats
 	st.mu.Lock()
 	s := st.getLocked(seat.ID)

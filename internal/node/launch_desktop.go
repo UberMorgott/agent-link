@@ -743,7 +743,7 @@ func (c *codexConn) initialize(version string) error {
 
 // SeatIntroPrefix begins the first prompt of every seat's session (seatIntro):
 // a Codex thread whose first message starts with it was opened by agent-link
-// for a seat, never by a person.
+// for a seat, never by a person, but maybe by another instance (ThreadRecord).
 const SeatIntroPrefix = "agent-link: вы — агент «"
 
 // CodexArchive archives threads ids through a codex app-server connection (r:
@@ -770,7 +770,8 @@ const orphanListPages = 50
 
 // CodexArchiveOrphans archives, through a codex app-server connection, the
 // unarchived threads agent-link opened for seats (their first message starts
-// with SeatIntroPrefix) that keep does not keep (the live seats' sessions) and
+// with SeatIntroPrefix) that keep does not keep (the live seats' sessions and
+// every thread not this app's own: ThreadRecord) and
 // that were last updated before before (a seat's turn may have opened one
 // whose id it has not stored yet). A person's own thread never starts with
 // the prefix. It returns the archived threads; the failures are joined.

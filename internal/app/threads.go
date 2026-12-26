@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/UberMorgott/agent-link/internal/node"
@@ -13,8 +14,9 @@ import (
 // before that, or left behind when a seat's thread could not be resumed and a
 // new one took its place, stay in the Codex app's sidebar. A while after
 // start and then every threadSweepEvery, the app archives the threads
-// agent-link opened for seats (node.SeatIntroPrefix) that no seat of any of
-// its running contexts resumes and that were idle for threadSweepIdle. It
+// it opened for seats itself (node.ThreadRecord: another instance's threads in
+// the same CODEX_HOME look the same) that no seat of any of its running
+// contexts resumes and that were idle for threadSweepIdle. It
 // runs only while every binding's context runs (a seat of one that does not
 // would look orphaned); a thread archived anyway is unarchived when its seat
 // resumes it (node.CodexTurn).
@@ -57,12 +59,22 @@ func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 	if !ok {
 		return nil
 	}
+	orphans, err := a.threads.IDs()
+	if err != nil {
+		a.log.Warn("orphan seat threads: not swept, their record is unreadable", "err", err)
+		return nil
+	}
 	keep, ok := a.seatSessions()
 	if !ok {
 		a.log.Info("orphan seat threads: not swept while a context does not run")
 		return nil
 	}
-	archived, err := oa.ArchiveOrphanSessions(ctx, func(id string) bool { return keep[id] }, now.Add(-threadSweepIdle))
+	maps.DeleteFunc(orphans, func(id string, _ bool) bool { return keep[id] })
+	if len(orphans) == 0 {
+		return nil
+	}
+	archived, err := oa.ArchiveOrphanSessions(ctx, func(id string) bool { return !orphans[id] }, now.Add(-threadSweepIdle))
+	a.threads.Drop(archived...)
 	switch {
 	case errors.Is(err, node.ErrNoAgent):
 	case err != nil:
