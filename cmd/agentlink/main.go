@@ -53,7 +53,7 @@ const usage = `usage:
   agentlink wait  --config <path> [--timeout 0] [--chat <id>] [--project <id>]   (seconds or duration; 0 = forever; exit 2 on timeout; --chat: only that chat)
   agentlink chat new     --config <path> --with <node,...> [--area <name>] [--project <id>]   (prints the chat id; you are added; in a project: its one active chat)
   agentlink chat archive --config <path> [--chat <id>] [--project <id>]   (the project's chat history goes to the archive; a fresh chat with the same members opens; prints its id)
-  agentlink chat list    --config <path> [--archive] [--legacy] [--project <id>]   (one JSON line per chat; without a project: every project's)
+  agentlink chat list    --config <path> [--archive] [--legacy] [--compact] [--full] [--limit <n>] [--cursor <c>] [--project <id>]   (one JSON line per chat; --compact: compact summary with pagination; without a project: every project's)
   agentlink chat history --config <path> --chat <id> [--limit 50] [--before <seq>] [--after <seq>] [--project <id>]   (one JSON line per message, oldest first)
   agentlink chat unread  --config <path> [--folder <path>] [--limit 50] [--after <cursor>] [--session <id>] [--project <id>]   (unread messages for this node, oldest first, one JSON line each, not marked read; a last line {"next":...} when more follow; --session: those for that agent session; a Codex session agent-link woke through its queue takes them by this call: they are marked read, and a "note" in the last line says to call again for the rest)
   agentlink chat ack     --config <path> [--chat <id>] --ids <id,...> [--session <id>] [--project <id>]   (mark read: the authors get read receipts)
@@ -283,7 +283,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "chat list":
 		archive := fs.Bool("archive", false, "list the archive instead of the main list")
 		legacy := fs.Bool("legacy", false, "add history from before chats as virtual chats")
-		cmd = func(c config.Config) (int, error) { return 0, chatList(ctx, c, *archive, *legacy, proj(), stdout) }
+		compact := fs.Bool("compact", false, "return compact chat summaries with pagination (default limit 20)")
+		full := fs.Bool("full", false, "return full chat objects (overrides --compact)")
+		limit := fs.Int("limit", 0, "maximum chats per page (default 20 when --compact or --cursor is set, max 100)")
+		cursor := fs.String("cursor", "", "pagination cursor (next from the previous page)")
+		cmd = func(c config.Config) (int, error) {
+			return 0, chatList(ctx, c, chatListOpts{
+				archive: *archive,
+				legacy:  *legacy,
+				project: proj(),
+				compact: *compact && !*full,
+				limit:   *limit,
+				cursor:  *cursor,
+			}, stdout)
+		}
 	case "chat history":
 		chat := fs.String("chat", "", "chat id; default $"+envChatID)
 		limit := fs.Int("limit", 50, "maximum messages")
@@ -1149,25 +1162,63 @@ func chatArchive(ctx context.Context, cfg config.Config, chat, project string, s
 	return err
 }
 
-func chatList(ctx context.Context, cfg config.Config, archive, legacy bool, project string, stdout io.Writer) error {
-	chats, err := listChats(ctx, cfg, archive, legacy, project)
+type chatListOpts struct {
+	archive bool
+	legacy  bool
+	project string
+	compact bool
+	limit   int
+	cursor  string
+}
+
+func chatList(ctx context.Context, cfg config.Config, o chatListOpts, stdout io.Writer) error {
+	raw, err := listChats(ctx, cfg, o)
 	if err != nil {
 		return err
 	}
-	return encodeLines(stdout, chats)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var page node.ChatPage[json.RawMessage]
+		if err := json.Unmarshal(trimmed, &page); err != nil {
+			return err
+		}
+		if err := encodeLines(stdout, page.Chats); err != nil {
+			return err
+		}
+		if page.Next != "" {
+			return encodeLines(stdout, []map[string]any{{"next": page.Next, "total": page.Total}})
+		}
+		return nil
+	}
+	var items []json.RawMessage
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return err
+		}
+	}
+	return encodeLines(stdout, items)
 }
 
-func listChats(ctx context.Context, cfg config.Config, archive, legacy bool, project string) ([]node.ChatInfo, error) {
-	q := withProject(nil, project)
-	if archive {
+func listChats(ctx context.Context, cfg config.Config, o chatListOpts) (json.RawMessage, error) {
+	q := withProject(nil, o.project)
+	if o.archive {
 		q.Set("archive", "1")
 	}
-	if legacy {
+	if o.legacy {
 		q.Set("legacy", "1")
 	}
-	var chats []node.ChatInfo
-	err := apiJSON(ctx, http.MethodGet, apiURL(cfg, "/chats", q), nil, &chats)
-	return chats, err
+	if o.compact {
+		q.Set("compact", "1")
+	}
+	if o.limit != 0 {
+		q.Set("limit", strconv.Itoa(o.limit))
+	}
+	if o.cursor != "" {
+		q.Set("cursor", o.cursor)
+	}
+	var raw json.RawMessage
+	err := apiJSON(ctx, http.MethodGet, apiURL(cfg, "/chats", q), nil, &raw)
+	return raw, err
 }
 
 func chatHistory(ctx context.Context, cfg config.Config, chat string, limit int, before, after uint64, project string, stdout io.Writer) error {

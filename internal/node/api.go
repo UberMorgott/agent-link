@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -450,8 +451,31 @@ func (n *Node) ChatRoutes(mux *http.ServeMux, prefix string, withClose bool, fai
 	})
 	mux.HandleFunc("GET "+prefix+"/chats", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		pq, err := ParseChatPageQuery(q)
+		if err != nil {
+			failed(w, err)
+			return
+		}
 		chats, err := n.Chats(q.Get("archive") == "1", q.Get("legacy") == "1")
-		reply(w, chats, err)
+		if err != nil {
+			failed(w, err)
+			return
+		}
+		if !pq.Active {
+			reply(w, chats, nil)
+			return
+		}
+		if pq.Compact {
+			meta := n.ProjectMeta().Name
+			folder := n.folders.work
+			out := make([]CompactChat, 0, len(chats))
+			for _, ci := range chats {
+				out = append(out, CompactChatOf(ci, ci.Project, meta, folder))
+			}
+			reply(w, PaginateChats(out, pq, func(c CompactChat) (time.Time, string) { return c.LastAt, c.ID }), nil)
+			return
+		}
+		reply(w, PaginateChats(chats, pq, func(c ChatInfo) (time.Time, string) { return c.LastAt, c.ID }), nil)
 	})
 	mux.HandleFunc("GET "+prefix+"/chats/{id}", func(w http.ResponseWriter, r *http.Request) {
 		info, err := n.Chat(r.PathValue("id"))
@@ -715,4 +739,144 @@ func (n *Node) unreadListing(q url.Values, from *string) (page UnreadPage, fetch
 func writeJSONResponse(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// DefaultChatPageLimit and MaxChatPageLimit bound paginated GET /chats calls.
+const (
+	DefaultChatPageLimit = 20
+	MaxChatPageLimit     = 100
+)
+
+// CompactChat is the token-lean chat summary returned by GET /chats?compact=1.
+type CompactChat struct {
+	ID           string    `json:"id"`
+	Project      string    `json:"project,omitempty"`
+	ProjectName  string    `json:"project_name,omitempty"`
+	Folder       string    `json:"folder,omitempty"`
+	Title        string    `json:"title,omitempty"`
+	Participants []string  `json:"participants"`
+	Unread       int       `json:"unread"`
+	NeedsHuman   int       `json:"needs_human,omitempty"`
+	Count        int       `json:"count"`
+	LastAt       time.Time `json:"last_at"`
+	Active       bool      `json:"active,omitempty"`
+	Closed       bool      `json:"closed,omitempty"`
+	Archived     bool      `json:"archived,omitempty"`
+	Legacy       bool      `json:"legacy,omitempty"`
+	Peer         string    `json:"peer,omitempty"`
+}
+
+// ChatPage is the paginated answer of GET /chats when compact=1, limit, or
+// cursor is set.
+type ChatPage[T any] struct {
+	Chats []T    `json:"chats"`
+	Total int    `json:"total"`
+	Next  string `json:"next,omitempty"`
+}
+
+// ChatPageQuery is the parsed pagination/compaction query of GET /chats.
+type ChatPageQuery struct {
+	Active    bool
+	Compact   bool
+	Limit     int
+	HasCursor bool
+	CursorNS  int64
+	CursorID  string
+}
+
+// ParseChatPageQuery parses compact, limit and cursor from a GET /chats query.
+func ParseChatPageQuery(q url.Values) (ChatPageQuery, error) {
+	compact := q.Get("compact") == "1"
+	limitStr := q.Get("limit")
+	cursor := q.Get("cursor")
+	if !compact && limitStr == "" && cursor == "" {
+		return ChatPageQuery{}, nil
+	}
+	pq := ChatPageQuery{Active: true, Compact: compact, Limit: DefaultChatPageLimit}
+	if limitStr != "" {
+		v, err := strconv.Atoi(limitStr)
+		if err != nil || v < 1 {
+			return ChatPageQuery{}, fmt.Errorf("%w: invalid limit", ErrBadRequest)
+		}
+		pq.Limit = min(v, MaxChatPageLimit)
+	}
+	if cursor != "" {
+		tsStr, id, ok := strings.Cut(cursor, "|")
+		ns, err := strconv.ParseInt(tsStr, 10, 64)
+		if !ok || err != nil || id == "" {
+			return ChatPageQuery{}, fmt.Errorf("%w: invalid cursor", ErrBadRequest)
+		}
+		pq.HasCursor, pq.CursorNS, pq.CursorID = true, ns, id
+	}
+	return pq, nil
+}
+
+// CompactChatOf builds a CompactChat from ci and its context metadata.
+func CompactChatOf(ci ChatInfo, project, projectName, folder string) CompactChat {
+	parts := ci.Participants
+	if parts == nil {
+		parts = []string{}
+	}
+	return CompactChat{
+		ID:           ci.ID,
+		Project:      project,
+		ProjectName:  projectName,
+		Folder:       folder,
+		Title:        ci.Title,
+		Participants: parts,
+		Unread:       ci.Unread,
+		NeedsHuman:   ci.NeedsHuman,
+		Count:        ci.Count,
+		LastAt:       ci.LastAt,
+		Active:       ci.Active,
+		Closed:       ci.Closed,
+		Archived:     ci.Archived,
+		Legacy:       ci.Legacy,
+		Peer:         ci.Peer,
+	}
+}
+
+func chatCursorNS(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+// FormatChatCursor encodes (lastAt, id) for GET /chats?cursor=.
+func FormatChatCursor(lastAt time.Time, id string) string {
+	return strconv.FormatInt(chatCursorNS(lastAt), 10) + "|" + id
+}
+
+// PaginateChats sorts items by LastAt desc, ID asc, filters after pq's cursor,
+// and cuts to pq.Limit.
+func PaginateChats[T any](items []T, pq ChatPageQuery, key func(T) (time.Time, string)) ChatPage[T] {
+	slices.SortFunc(items, func(x, y T) int {
+		tx, ix := key(x)
+		ty, iy := key(y)
+		return cmp.Or(cmp.Compare(chatCursorNS(ty), chatCursorNS(tx)), strings.Compare(ix, iy))
+	})
+	total := len(items)
+	if pq.HasCursor {
+		start := len(items)
+		for i, it := range items {
+			t, id := key(it)
+			ns := chatCursorNS(t)
+			if ns < pq.CursorNS || (ns == pq.CursorNS && id > pq.CursorID) {
+				start = i
+				break
+			}
+		}
+		items = items[start:]
+	}
+	next := ""
+	if len(items) > pq.Limit {
+		items = items[:pq.Limit]
+		t, id := key(items[len(items)-1])
+		next = FormatChatCursor(t, id)
+	}
+	if items == nil {
+		items = []T{}
+	}
+	return ChatPage[T]{Chats: items, Total: total, Next: next}
 }

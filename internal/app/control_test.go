@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -690,7 +691,7 @@ func TestControlAPINoContext(t *testing.T) {
 		"/unread?cwd=" + url.QueryEscape(t.TempDir()):  http.StatusBadRequest,
 	} {
 		code, body := call(t, srv, http.MethodGet, path, "")
-		if code != want || (code == http.StatusBadRequest && !strings.Contains(body, "pass --project <id>; known: "+p.ID)) {
+		if code != want || (code == http.StatusBadRequest && !strings.Contains(body, "pass project <id>; known: "+p.ID)) {
 			t.Errorf("GET %s: %d %s, want %d", path, code, body, want)
 		}
 	}
@@ -759,5 +760,364 @@ func TestControlNativeSwitch(t *testing.T) {
 	t.Setenv(config.EnvNativeClaude, "0")
 	if got := native(a); got != `{"claude":false}` {
 		t.Fatalf("the environment's 0: %s", got)
+	}
+}
+
+// controlUnread stamps ProjectImplicit true only when the request's folder
+// provably resolves via route to the message's project; JSON always keeps Project.
+func TestControlUnreadProjectImplicit(t *testing.T) {
+	p := newBinding(t, t.TempDir())
+	alice, bob := pairAppsWith(t, func(a *App) { a.Launcher = &seatRunner{} }, p)
+	srv := httptest.NewServer(alice.Handler())
+	defer srv.Close()
+	const sid = "claude-implicit"
+	if code, body := call(t, srv, http.MethodPost, "/sessions", jsonOf(t, node.SessionRequest{
+		SessionID: sid, Provider: node.ProviderClaude, Folder: p.Dir,
+	})); code != http.StatusOK {
+		t.Fatalf("register: %d %s", code, body)
+	}
+	discuss := func(req map[string]any) discussResultAPI {
+		t.Helper()
+		code, body := call(t, srv, http.MethodPost, "/discuss", jsonOf(t, req))
+		var r discussResultAPI
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &r) != nil {
+			t.Fatalf("discuss %v: %d %s", req, code, body)
+		}
+		return r
+	}
+	localAsk := discuss(map[string]any{
+		"folder": p.Dir, "provider": node.ProviderCodex, "source": node.ProviderClaude,
+		"session_id": sid, "body": "shared local q", "shared": true,
+	})
+	topicAsk := discuss(map[string]any{
+		"folder": p.Dir, "provider": node.ProviderCodex, "source": node.ProviderClaude,
+		"session_id": sid, "body": "topic q", "topic": "notes",
+	})
+	localReply, err := alice.projects[localAsk.Project].n.SendRequest(node.SendRequest{
+		ChatID: localAsk.Chat, ReplyTo: localAsk.ID, Body: "local ans", Seat: localAsk.Seat, AuthorKind: node.AuthorAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicReply, err := alice.projects[topicAsk.Project].n.SendRequest(node.SendRequest{
+		ChatID: topicAsk.Chat, ReplyTo: topicAsk.ID, Body: "topic ans", Seat: topicAsk.Seat, AuthorKind: node.AuthorAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	netChat, err := bob.projects[p.ID].n.NewProjectChat([]string{"alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	netMsg, err := bob.projects[p.ID].n.SendRequest(node.SendRequest{
+		ChatID: netChat.ID, Body: "network q", Ask: []string{"alice"}, AuthorKind: node.AuthorHuman,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(q url.Values) map[string]node.UnreadMessage {
+		t.Helper()
+		code, body := call(t, srv, http.MethodGet, "/unread?"+q.Encode(), "")
+		var page node.UnreadPage
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil {
+			t.Fatalf("unread %v: %d %s", q, code, body)
+		}
+		out := map[string]node.UnreadMessage{}
+		for _, m := range page.Messages {
+			out[m.ID] = m
+		}
+		return out
+	}
+	eventuallyLong(t, "network msg at alice", func() bool {
+		_, ok := fetch(url.Values{"folder": {p.Dir}, "session": {sid}})[netMsg.ID]
+		return ok
+	})
+	got := fetch(url.Values{"folder": {p.Dir}, "session": {sid}})
+	if m, ok := got[netMsg.ID]; !ok || m.Project != p.ID || !m.ProjectImplicit {
+		t.Fatalf("exact folder network msg: %+v", m)
+	}
+	if m, ok := got[localReply.ID]; !ok || m.Project != localAsk.Project || m.ProjectImplicit {
+		t.Fatalf("dual-folder local msg should not be implicit: %+v", m)
+	}
+	if m, ok := got[topicReply.ID]; !ok || m.Project != topicAsk.Project || m.ProjectImplicit {
+		t.Fatalf("topic chat msg should not be implicit: %+v", m)
+	}
+
+	// Single local-only folder via joined=1: implicit when folder matches, false when folder omitted.
+	soloDir := t.TempDir()
+	solo := newBinding(t, soloDir)
+	solo.Scope = settings.ProjectScopeLocal
+	soloApp := startApp(t, settings.Settings{Bindings: []settings.ProjectBinding{solo}})
+	soloSrv := httptest.NewServer(soloApp.Handler())
+	defer soloSrv.Close()
+	soloN := soloApp.projects[solo.ID].n
+	seat, err := soloN.JoinSeat(node.ProviderClaude, "s-join")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := soloN.NewProjectChat(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := soloN.SendRequest(node.SendRequest{
+		ChatID: chat.ID, Body: "ping", AskSeats: []string{seat.ID}, AuthorKind: node.AuthorHuman,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		q        url.Values
+		implicit bool
+	}{
+		{"matching folder", url.Values{"joined": {"1"}, "folder": {soloDir}, "session": {"s-join"}}, true},
+		{"no folder", url.Values{"joined": {"1"}, "session": {"s-join"}}, false},
+	} {
+		code, body := call(t, soloSrv, http.MethodGet, "/unread?"+tc.q.Encode(), "")
+		var page node.UnreadPage
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil || len(page.Messages) != 1 {
+			t.Fatalf("%s: %d %s", tc.name, code, body)
+		}
+		m := page.Messages[0]
+		if m.ID != msg.ID || m.Project != solo.ID || m.ProjectImplicit != tc.implicit {
+			t.Fatalf("%s: got %+v, want project=%s implicit=%v", tc.name, m, solo.ID, tc.implicit)
+		}
+	}
+}
+
+// GET /chats?compact=1 returns compact paginated summaries well under MCP
+// output limits, cursor walks all chats without duplicates or gaps, full
+// preserves LastMessage, and bare GET /chats keeps returning the legacy array.
+func TestControlChatsCompactAndPagination(t *testing.T) {
+	dir1, dir2 := t.TempDir(), t.TempDir()
+	p1, p2 := newBinding(t, dir1), newBinding(t, dir2)
+	p1.Alias, p2.Alias = "alpha", "beta"
+	a := startApp(t, settings.Settings{
+		Code:     "K7Q2-MXPA-4RTB",
+		Peers:    []config.Peer{{Name: "bob", Addr: "127.0.0.1:1"}},
+		Bindings: []settings.ProjectBinding{p1, p2},
+	})
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+
+	bigBody := strings.Repeat("detailed-message-payload-", 80) // ~2 KB per chat
+	const legacyCount = 68
+	for i := range legacyCount {
+		ci, err := a.n.CreateChat([]string{"bob"}, "area"+string(rune('a'+i/26))+string(rune('a'+i%26)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.n.SendChat(node.ChatSend{ChatID: ci.ID, Body: bigBody}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pid := range []string{p1.ID, p2.ID} {
+		pn := a.projects[pid].n
+		ci, err := pn.NewProjectChat(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pn.SendChat(node.ChatSend{ChatID: ci.ID, Body: bigBody}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const wantTotal = legacyCount + 2
+
+	// Bare GET /chats preserves the legacy array with full LastMessage.
+	code, legacyBody := call(t, srv, http.MethodGet, "/chats", "")
+	var legacyList []ChatInfoView
+	if code != http.StatusOK || json.Unmarshal([]byte(legacyBody), &legacyList) != nil || len(legacyList) != wantTotal {
+		t.Fatalf("bare GET /chats: %d len=%d", code, len(legacyList))
+	}
+
+	// Default compact=1 page (limit 20) is far smaller than legacy full dump.
+	code, compactBody := call(t, srv, http.MethodGet, "/chats?compact=1", "")
+	var first node.ChatPage[node.CompactChat]
+	if code != http.StatusOK || json.Unmarshal([]byte(compactBody), &first) != nil {
+		t.Fatalf("compact GET /chats: %d %s", code, compactBody)
+	}
+	if first.Total != wantTotal || len(first.Chats) != node.DefaultChatPageLimit || first.Next == "" {
+		t.Fatalf("compact page 1: total=%d len=%d next=%q", first.Total, len(first.Chats), first.Next)
+	}
+	if strings.Contains(compactBody, `"last_message"`) || strings.Contains(compactBody, `"members"`) {
+		t.Fatalf("compact leaked full fields: %s", compactBody[:min(400, len(compactBody))])
+	}
+	if len(compactBody) >= 16000 || len(compactBody)*10 >= len(legacyBody) {
+		t.Fatalf("compact not small enough: compact=%d legacy=%d", len(compactBody), len(legacyBody))
+	}
+	t.Logf("70 chats: compact(limit=20)=%d chars (~%d tok), legacy(full 70)=%d chars (~%d tok)",
+		len(compactBody), (len(compactBody)+3)/4, len(legacyBody), (len(legacyBody)+3)/4)
+
+	// Paginate all 70 chats via limit=15 + cursor: no duplicates, no gaps, sorted LastAt desc, ID asc.
+	seen := map[string]bool{}
+	var all []node.CompactChat
+	cursor := ""
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatalf("pagination did not terminate after %d pages", pages)
+		}
+		q := url.Values{"compact": {"1"}, "limit": {"15"}}
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		code, body := call(t, srv, http.MethodGet, "/chats?"+q.Encode(), "")
+		var page node.ChatPage[node.CompactChat]
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil {
+			t.Fatalf("page %d: %d %s", pages, code, body)
+		}
+		if page.Total != wantTotal {
+			t.Fatalf("page %d total=%d, want %d", pages, page.Total, wantTotal)
+		}
+		for _, c := range page.Chats {
+			if seen[c.ID] {
+				t.Fatalf("duplicate chat %s on page %d", c.ID, pages)
+			}
+			seen[c.ID] = true
+			all = append(all, c)
+		}
+		if page.Next == "" {
+			break
+		}
+		cursor = page.Next
+	}
+	if len(all) != wantTotal {
+		t.Fatalf("paginated count %d, want %d", len(all), wantTotal)
+	}
+	for i := 1; i < len(all); i++ {
+		prev, cur := all[i-1], all[i]
+		if cur.LastAt.After(prev.LastAt) || (cur.LastAt.Equal(prev.LastAt) && cur.ID < prev.ID) {
+			t.Fatalf("out of order at %d: %v/%s before %v/%s", i, prev.LastAt, prev.ID, cur.LastAt, cur.ID)
+		}
+	}
+
+	// project selector with compact=1 populates project_name and folder.
+	code, body := call(t, srv, http.MethodGet, "/chats?compact=1&project="+p1.ID, "")
+	var p1Page node.ChatPage[node.CompactChat]
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &p1Page) != nil || len(p1Page.Chats) != 1 {
+		t.Fatalf("project compact: %d %s", code, body)
+	}
+	if got := p1Page.Chats[0]; got.Project != p1.ID || got.ProjectName != "alpha" || got.Folder != dir1 {
+		t.Fatalf("project compact metadata: %+v", got)
+	}
+
+	// Paginated full (limit without compact=1) preserves LastMessage.
+	code, body = call(t, srv, http.MethodGet, "/chats?limit=3", "")
+	var fullPage node.ChatPage[ChatInfoView]
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &fullPage) != nil || len(fullPage.Chats) != 3 || fullPage.Total != wantTotal || fullPage.Next == "" {
+		t.Fatalf("full paginated: %d len=%d total=%d next=%q", code, len(fullPage.Chats), fullPage.Total, fullPage.Next)
+	}
+	if fullPage.Chats[0].LastMessage == nil || fullPage.Chats[0].LastMessage.Body != bigBody {
+		t.Fatalf("full paginated dropped LastMessage: %+v", fullPage.Chats[0].LastMessage)
+	}
+
+	// Invalid limit and cursor return 400.
+	for _, bad := range []string{"/chats?limit=0", "/chats?limit=-1", "/chats?limit=abc", "/chats?cursor=bad"} {
+		if code, _ := call(t, srv, http.MethodGet, bad, ""); code != http.StatusBadRequest {
+			t.Errorf("GET %s: %d, want 400", bad, code)
+		}
+	}
+}
+
+// GET /seats prefers the local project over a network project in the same
+// folder, and outside any project returns a bounded nearest-folder-first list
+// with client-neutral wording (no --project).
+func TestControlSeatsPrefersLocalAndNoContext(t *testing.T) {
+	root := t.TempDir()
+	mkdir := func(elems ...string) string {
+		p := filepath.Join(elems...)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	sharedDir := mkdir(root, "work", "app")
+	netOnlyDir := mkdir(root, "work", "netonly")
+
+	netProj := newBinding(t, sharedDir)
+	netProj.Alias = "app-net"
+	localProj := newBinding(t, sharedDir)
+	localProj.Scope = settings.ProjectScopeLocal
+	localProj.Alias = "app-local"
+	netOnly := newBinding(t, netOnlyDir)
+	netOnly.Alias = "net-only"
+
+	// Add 10 more projects (some near root/work/near, some elsewhere, one with empty Dir)
+	// plus an ephemeral local chat binding (c.chat != nil) that must be excluded.
+	bindings := []settings.ProjectBinding{netProj, localProj, netOnly}
+	nearDir := mkdir(root, "work", "near", "sib")
+	nearProj := newBinding(t, nearDir)
+	nearProj.Alias = "nearest"
+	bindings = append(bindings, nearProj)
+	noDirProj := newBinding(t, "")
+	noDirProj.Alias = "nodir"
+	bindings = append(bindings, noDirProj)
+	for i := range 8 {
+		b := newBinding(t, mkdir(root, "far", "p"+string(rune('a'+i))))
+		b.Alias = "far-" + string(rune('a'+i))
+		bindings = append(bindings, b)
+	}
+	eph := newBinding(t, "")
+	eph.Scope = settings.ProjectScopeLocal
+	eph.Alias = "ephemeral-chat"
+	eph.Chat = &settings.LocalChat{Temporary: true, Folder: sharedDir}
+	bindings = append(bindings, eph)
+
+	a := startApp(t, settings.Settings{Bindings: bindings})
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+
+	// Add a seat to the local project in sharedDir.
+	if _, err := a.projects[localProj.ID].n.AddSeat(node.SeatRequest{Provider: node.ProviderCodex, Label: "Codex", Defer: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Folder with BOTH network + local project returns the local project's seats.
+	code, body := call(t, srv, http.MethodGet, "/seats?cwd="+url.QueryEscape(sharedDir), "")
+	var seats []node.SeatView
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &seats) != nil || len(seats) != 1 || seats[0].Label != "Codex" {
+		t.Fatalf("seats in dual folder: %d %s", code, body)
+	}
+	// Explicit network project still forwards to the network project ([]).
+	code, body = call(t, srv, http.MethodGet, "/seats?project="+netProj.ID, "")
+	if code != http.StatusOK || strings.TrimSpace(body) != "[]" {
+		t.Fatalf("seats with explicit network project: %d %s", code, body)
+	}
+	// Folder with only a network project falls back to it ([]).
+	code, body = call(t, srv, http.MethodGet, "/seats?cwd="+url.QueryEscape(netOnlyDir), "")
+	if code != http.StatusOK || strings.TrimSpace(body) != "[]" {
+		t.Fatalf("seats in network-only folder: %d %s", code, body)
+	}
+
+	// Outside any project: bounded to 8, nearest folder first, excludes ephemeral, client-neutral (no --project).
+	outside := filepath.Join(root, "work", "near", "me")
+	code, body = call(t, srv, http.MethodGet, "/seats?cwd="+url.QueryEscape(outside), "")
+	if code != http.StatusBadRequest {
+		t.Fatalf("seats outside project: %d %s", code, body)
+	}
+	if strings.Contains(body, "--project") {
+		t.Fatalf("error still contains --project: %s", body)
+	}
+	if !strings.HasPrefix(body, "folder is not in a project: pass project <id>; known: ") {
+		t.Fatalf("unexpected error prefix: %s", body)
+	}
+	if strings.Contains(body, "ephemeral-chat") || strings.Contains(body, eph.ID) {
+		t.Fatalf("ephemeral chat leaked into known projects: %s", body)
+	}
+	// Nearest folder (root/work/near/sib) must come first.
+	wantFirst := "known: nearest (" + nearProj.ID + ", " + nearDir + ")"
+	if !strings.Contains(body, wantFirst) {
+		t.Fatalf("nearest project not first: %s (want %q)", body, wantFirst)
+	}
+	// 13 non-ephemeral projects -> 8 shown + "; +5 more (use projects)".
+	if !strings.Contains(body, "; +5 more (use projects)") {
+		t.Fatalf("missing bounded overflow suffix: %s", body)
+	}
+	// Verify empty dir is omitted (no trailing comma) when noDirProj is included (query from unrelated dir with few bindings).
+	a2 := startApp(t, settings.Settings{Bindings: []settings.ProjectBinding{noDirProj, nearProj}})
+	srv2 := httptest.NewServer(a2.Handler())
+	defer srv2.Close()
+	code, body = call(t, srv2, http.MethodGet, "/seats?cwd="+url.QueryEscape(t.TempDir()), "")
+	if code != http.StatusBadRequest || !strings.Contains(body, "nodir ("+noDirProj.ID+")") {
+		t.Fatalf("empty dir formatting: %d %s", code, body)
 	}
 }

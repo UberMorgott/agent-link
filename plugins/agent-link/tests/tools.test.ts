@@ -46,7 +46,13 @@ test('the listing tools ask the node as agentlink mcp does and answer its JSON',
   expect(w.last('GET', '/seats')?.query).toEqual({ project: 'p-9' })
 
   expect(await call($, 'chats', { archive: true, legacy: true })).toBe('[{"id":"c-1"}]')
-  expect(w.last('GET', '/chats')?.query).toEqual({ archive: '1', legacy: '1' })
+  expect(w.last('GET', '/chats')?.query).toEqual({ archive: '1', legacy: '1', compact: '1' })
+  await call($, 'chats', { limit: 10, cursor: '123|c-1', project: 'p-9' })
+  expect(w.last('GET', '/chats')?.query).toEqual({ compact: '1', limit: '10', cursor: '123|c-1', project: 'p-9' })
+  await call($, 'chats', { full: true, limit: 5 })
+  expect(w.last('GET', '/chats')?.query).toEqual({ limit: '5' })
+  await call($, 'chats', { full: true })
+  expect(w.last('GET', '/chats')?.query).toEqual({})
 
   expect(await call($, 'history')).toBe('ERROR chat is required')
   expect(await call($, 'history', { chat: 'c-1', after_seq: 7 })).toBe('[{"at":"/chats/c-1/messages"}]')

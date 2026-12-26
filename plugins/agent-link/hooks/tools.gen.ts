@@ -40,7 +40,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "chats",
-    "description": "List chats, most recent first.",
+    "description": "List chats, most recent first. Returns a compact paginated summary ({chats, total, next?}, default limit 20) unless full is true; pass cursor (previous next) for more.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -48,9 +48,21 @@ export const TOOLS: readonly ToolSpec[] = [
           "description": "list the archive instead of the main list",
           "type": "boolean"
         },
+        "cursor": {
+          "description": "pagination cursor (next from the previous answer)",
+          "type": "string"
+        },
+        "full": {
+          "description": "return full chat objects (including last_message and members) instead of compact summaries",
+          "type": "boolean"
+        },
         "legacy": {
           "description": "add history from before chats as virtual chats",
           "type": "boolean"
+        },
+        "limit": {
+          "description": "maximum chats per page (default 20, max 100)",
+          "type": "integer"
         },
         "project": {
           "description": "project id (or legacy); default: $AGENTLINK_PROJECT_ID, else every project's chats",

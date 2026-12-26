@@ -10,9 +10,11 @@ import (
 	"maps"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/UberMorgott/agent-link/internal/config"
 	"github.com/UberMorgott/agent-link/internal/node"
@@ -36,11 +38,13 @@ import (
 
 // routeCtx is one running context as the router sees it.
 type routeCtx struct {
-	id    string // project id or LegacyProjectID
-	n     *node.Node
-	dir   string // bound folder of a project; "" for the legacy network or none
-	scope string // settings.ProjectScopeNetwork or settings.ProjectScopeLocal
-	chat  *settings.LocalChat
+	id      string // project id or LegacyProjectID
+	n       *node.Node
+	dir     string // bound folder of a project; "" for the legacy network or none
+	workDir string // working folder (dir, local chat's folder, or legacy work dir)
+	display string // human-readable project name (Alias, else ProjectMeta().Name)
+	scope   string // settings.ProjectScopeNetwork or settings.ProjectScopeLocal
+	chat    *settings.LocalChat
 }
 
 // routeError is a request the router refuses, as a plain-text control API error.
@@ -64,11 +68,19 @@ func (a *App) routeContexts() []routeCtx {
 	defer a.mu.Unlock()
 	var out []routeCtx
 	if a.legacy != nil {
-		out = append(out, routeCtx{id: LegacyProjectID, n: a.legacy.n})
+		out = append(out, routeCtx{id: LegacyProjectID, n: a.legacy.n, workDir: a.s.WorkDir, display: legacyName})
 	}
 	for _, b := range a.s.Bindings {
 		if c := a.projects[b.ID]; c != nil {
-			out = append(out, routeCtx{id: b.ID, n: c.n, dir: b.Dir, scope: b.ScopeOf(), chat: b.Chat})
+			out = append(out, routeCtx{
+				id:      b.ID,
+				n:       c.n,
+				dir:     b.Dir,
+				workDir: b.WorkDir(),
+				display: cmp.Or(b.Alias, c.n.ProjectMeta().Name),
+				scope:   b.ScopeOf(),
+				chat:    b.Chat,
+			})
 		}
 	}
 	return out
@@ -83,18 +95,86 @@ type selector struct {
 	cwd     string // the caller's working folder: picks a project, filters nothing
 }
 
+const maxNoContextKnown = 8
+
 // noContext is the error of a request no context takes: it names the
-// selector that would, with the known projects.
-func noContext(ctxs []routeCtx) *routeError {
-	ids := make([]string, 0, len(ctxs))
+// selector that would, with the known projects sorted nearest to folder first.
+func noContext(ctxs []routeCtx, folder string) *routeError {
+	cand := make([]routeCtx, 0, len(ctxs))
 	for _, c := range ctxs {
-		ids = append(ids, c.id)
+		if c.chat == nil {
+			cand = append(cand, c)
+		}
 	}
-	hint := "no project is joined yet"
-	if len(ids) > 0 {
-		hint = "pass --project <id>; known: " + strings.Join(ids, ", ")
+	if len(cand) == 0 {
+		cand = slices.Clone(ctxs)
+	}
+	if len(cand) == 0 {
+		return &routeError{http.StatusBadRequest, "folder is not in a project: no project is joined yet"}
+	}
+	fParts := pathParts(folder)
+	slices.SortFunc(cand, func(x, y routeCtx) int {
+		dx, dy := commonPathDepth(fParts, pathParts(x.workDir)), commonPathDepth(fParts, pathParts(y.workDir))
+		return cmp.Or(cmp.Compare(dy, dx), strings.Compare(x.display, y.display), strings.Compare(x.id, y.id))
+	})
+	more := 0
+	if len(cand) > maxNoContextKnown {
+		more = len(cand) - maxNoContextKnown
+		cand = cand[:maxNoContextKnown]
+	}
+	entries := make([]string, 0, len(cand))
+	for _, c := range cand {
+		entries = append(entries, formatNoContextEntry(c))
+	}
+	hint := "pass project <id>; known: " + strings.Join(entries, ", ")
+	if more > 0 {
+		hint += fmt.Sprintf("; +%d more (use projects)", more)
 	}
 	return &routeError{http.StatusBadRequest, "folder is not in a project: " + hint}
+}
+
+func formatNoContextEntry(c routeCtx) string {
+	switch {
+	case c.display != "" && c.workDir != "":
+		return fmt.Sprintf("%s (%s, %s)", c.display, c.id, c.workDir)
+	case c.display != "":
+		return fmt.Sprintf("%s (%s)", c.display, c.id)
+	case c.workDir != "":
+		return fmt.Sprintf("%s (%s)", c.id, c.workDir)
+	default:
+		return c.id
+	}
+}
+
+func pathParts(p string) []string {
+	if p == "" {
+		return nil
+	}
+	clean := filepath.Clean(p)
+	vol := filepath.VolumeName(clean)
+	rest := strings.Trim(strings.TrimPrefix(clean, vol), string(filepath.Separator))
+	var parts []string
+	if vol != "" {
+		parts = append(parts, vol)
+	}
+	if rest != "" && rest != "." {
+		parts = append(parts, strings.Split(rest, string(filepath.Separator))...)
+	}
+	return parts
+}
+
+func commonPathDepth(a, b []string) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		eq := a[i] == b[i]
+		if runtime.GOOS == "windows" {
+			eq = strings.EqualFold(a[i], b[i])
+		}
+		if !eq {
+			return i
+		}
+	}
+	return n
 }
 
 // route picks the context of sel.
@@ -151,7 +231,7 @@ func route(ctxs []routeCtx, sel selector) (routeCtx, *routeError) {
 	if len(ctxs) == 1 && sel.folder == "" && sel.cwd == "" {
 		return ctxs[0], nil
 	}
-	return routeCtx{}, noContext(ctxs)
+	return routeCtx{}, noContext(ctxs, cmp.Or(sel.folder, sel.cwd))
 }
 
 // owner is the one context for which has holds; ok is false for none.
@@ -341,6 +421,7 @@ func (a *App) controlAPI() http.Handler {
 		mux.HandleFunc(p, byChat)
 	}
 	mux.HandleFunc("GET /chats", a.controlChats)
+	mux.HandleFunc("GET /seats", a.controlSeats)
 	mux.HandleFunc("GET /projects", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, a.Projects()) })
 	// Whether Claude Code's in-process module may deliver (asked at a session's
 	// start): the app's setting, the same for every context.
@@ -356,7 +437,7 @@ func (a *App) controlAPI() http.Handler {
 		q := r.URL.Query()
 		a.forward(w, r, selector{project: q.Get("project"), cwd: q.Get("cwd")}, false)
 	}
-	for _, p := range []string{"POST /chats", "POST /chats/archive", "POST /session-pin", "DELETE /session-pin", "GET /inbox", "GET /members", "GET /seats", "POST /members", "POST /members/remove", "POST /attachments", "GET /attachments/{id}"} {
+	for _, p := range []string{"POST /chats", "POST /chats/archive", "POST /session-pin", "DELETE /session-pin", "GET /inbox", "GET /members", "POST /members", "POST /members/remove", "POST /attachments", "GET /attachments/{id}"} {
 		mux.HandleFunc(p, byProject)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -603,6 +684,12 @@ func (a *App) controlUnread(w http.ResponseWriter, r *http.Request) {
 		ctxs[0].n.APIHandler().ServeHTTP(w, r)
 		return
 	}
+	implicitProject := ""
+	if folder := q.Get("folder"); folder != "" {
+		if def, err := route(a.routeContexts(), selector{folder: folder}); err == nil {
+			implicitProject = def.id
+		}
+	}
 	exact := maps.Clone(q)
 	exact.Set("exact", "1")
 	// Held like one context's (node.WaitUnread) until some context has a message.
@@ -640,10 +727,12 @@ func (a *App) controlUnread(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, m := range page.Messages {
 				m.Project = c.id
+				m.ProjectImplicit = implicitProject != "" && c.id == implicitProject
 				out.Messages = append(out.Messages, m)
 			}
 			for _, m := range page.Woken {
 				m.Project = c.id
+				m.ProjectImplicit = implicitProject != "" && c.id == implicitProject
 				out.Woken = append(out.Woken, m)
 			}
 			out.Total += page.Total
@@ -849,17 +938,89 @@ func (a *App) controlClaim(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, granted)
 }
 
+// controlSeats serves GET /seats: with an explicit project, that context;
+// else for a folder/cwd it prefers the deepest local project holding it over
+// a network project in the same folder, falling back to normal routing.
+func (a *App) controlSeats(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	sel := selector{project: q.Get("project"), folder: q.Get("folder"), cwd: q.Get("cwd")}
+	ctxs := a.routeContexts()
+	if sel.project == "" {
+		for _, folder := range []string{sel.folder, sel.cwd} {
+			if folder == "" {
+				continue
+			}
+			best, anyMatch := -1, false
+			for i, c := range ctxs {
+				if c.dir == "" || !within(c.dir, folder) {
+					continue
+				}
+				anyMatch = true
+				if c.scope == settings.ProjectScopeLocal &&
+					(best < 0 || len(filepath.Clean(c.dir)) > len(filepath.Clean(ctxs[best].dir))) {
+					best = i
+				}
+			}
+			if best >= 0 {
+				ctxs[best].n.APIHandler().ServeHTTP(w, r)
+				return
+			}
+			if anyMatch {
+				break
+			}
+		}
+	}
+	c, err := route(ctxs, sel)
+	if err != nil {
+		err.write(w)
+		return
+	}
+	c.n.APIHandler().ServeHTTP(w, r)
+}
+
 // controlChats serves GET /chats: one context's with a selector, else every
-// context's, each naming its project, most recent first.
+// context's, each naming its project, most recent first. With compact=1,
+// limit, or cursor it returns a paginated ChatPage (CompactChat when compact=1,
+// else ChatInfoView); bare GET /chats keeps returning legacy []ChatInfoView.
 func (a *App) controlChats(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if q.Get("project") != "" {
-		a.forward(w, r, selector{project: q.Get("project")}, false)
+	pq, err := node.ParseChatPageQuery(q)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	ctxs := a.routeContexts()
+	if project := q.Get("project"); project != "" {
+		c, rerr := route(ctxs, selector{project: project})
+		if rerr != nil {
+			rerr.write(w)
+			return
+		}
+		if !pq.Active {
+			c.n.APIHandler().ServeHTTP(w, r)
+			return
+		}
+		ctxs = []routeCtx{c}
+	}
+	archive, legacy := q.Get("archive") == "1", q.Get("legacy") == "1"
+	if pq.Compact {
+		out := []node.CompactChat{}
+		for _, c := range ctxs {
+			chats, err := c.n.Chats(archive, legacy)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			for _, ci := range chats {
+				out = append(out, node.CompactChatOf(ci, c.id, c.display, c.workDir))
+			}
+		}
+		writeJSON(w, node.PaginateChats(out, pq, func(c node.CompactChat) (time.Time, string) { return c.LastAt, c.ID }))
 		return
 	}
 	out := []ChatInfoView{}
-	for _, c := range a.routeContexts() {
-		chats, err := c.n.Chats(q.Get("archive") == "1", q.Get("legacy") == "1")
+	for _, c := range ctxs {
+		chats, err := c.n.Chats(archive, legacy)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -867,6 +1028,10 @@ func (a *App) controlChats(w http.ResponseWriter, r *http.Request) {
 		for _, ci := range chats {
 			out = append(out, ChatInfoView{ChatInfo: ci, Project: c.id})
 		}
+	}
+	if pq.Active {
+		writeJSON(w, node.PaginateChats(out, pq, func(c ChatInfoView) (time.Time, string) { return c.LastAt, c.ID }))
+		return
 	}
 	slices.SortStableFunc(out, func(x, y ChatInfoView) int { return y.LastAt.Compare(x.LastAt) })
 	writeJSON(w, out)

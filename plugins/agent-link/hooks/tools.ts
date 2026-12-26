@@ -293,14 +293,16 @@ export async function serve(n: NodeApi, c: Caller, name: string, e: Args): Promi
       return passed(await n.call('GET', '/members', inFolder(c, proj(e.project))), api)
     case 'seats':
       return passed(await n.call('GET', '/seats', inFolder(c, proj(e.project))), api)
-    case 'chats':
-      return passed(
-        await n.call('GET', '/chats', withProject(proj(e.project), {
-          ...(e.archive === true ? { archive: '1' } : {}),
-          ...(e.legacy === true ? { legacy: '1' } : {}),
-        })),
-        api,
-      )
+    case 'chats': {
+      const q = withProject(proj(e.project), {
+        ...(e.archive === true ? { archive: '1' } : {}),
+        ...(e.legacy === true ? { legacy: '1' } : {}),
+        ...(e.full === true ? {} : { compact: '1' }),
+      })
+      if (num(e.limit) !== 0) q.limit = String(num(e.limit))
+      if (str(e.cursor) !== '') q.cursor = str(e.cursor)
+      return passed(await n.call('GET', '/chats', q), api)
+    }
     case 'history': {
       if (str(e.chat) === '') return { error: 'chat is required' }
       const q = withProject(proj(e.project), { limit })

@@ -49,6 +49,9 @@ type (
 		Project string `json:"project,omitempty" jsonschema:"project id (or legacy); default: $AGENTLINK_PROJECT_ID, else every project's chats"`
 		Archive bool   `json:"archive,omitempty" jsonschema:"list the archive instead of the main list"`
 		Legacy  bool   `json:"legacy,omitempty" jsonschema:"add history from before chats as virtual chats"`
+		Limit   int    `json:"limit,omitempty" jsonschema:"maximum chats per page (default 20, max 100)"`
+		Cursor  string `json:"cursor,omitempty" jsonschema:"pagination cursor (next from the previous answer)"`
+		Full    bool   `json:"full,omitempty" jsonschema:"return full chat objects (including last_message and members) instead of compact summaries"`
 	}
 	mcpHistory struct {
 		Chat      string `json:"chat" jsonschema:"chat id"`
@@ -171,8 +174,15 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 	addTool(s, "seats", "List the local agents (seats: Claude Code, Codex, Gemini sessions) of this node in a project; ask one with send ask_seats. "+seatStatusNote, func(ctx context.Context, in mcpProject) (any, error) {
 		return listSeats(ctx, cfg, proj(in.Project))
 	})
-	addTool(s, "chats", "List chats, most recent first.", func(ctx context.Context, in mcpChats) (any, error) {
-		return listChats(ctx, cfg, in.Archive, in.Legacy, proj(in.Project))
+	addTool(s, "chats", "List chats, most recent first. Returns a compact paginated summary ({chats, total, next?}, default limit 20) unless full is true; pass cursor (previous next) for more.", func(ctx context.Context, in mcpChats) (any, error) {
+		return listChats(ctx, cfg, chatListOpts{
+			archive: in.Archive,
+			legacy:  in.Legacy,
+			project: proj(in.Project),
+			compact: !in.Full,
+			limit:   in.Limit,
+			cursor:  in.Cursor,
+		})
 	})
 	addTool(s, "history", "Messages of a chat, oldest first.", func(ctx context.Context, in mcpHistory) (any, error) {
 		if in.Chat == "" {

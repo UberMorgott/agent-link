@@ -244,7 +244,8 @@ func TestMCPToolsMatchCLIRequests(t *testing.T) {
 		{[]string{"projects"}, "projects", nil},
 		{[]string{"members", "--project", "P1"}, "members", map[string]any{"project": "P1"}},
 		{[]string{"members"}, "members", nil},
-		{[]string{"chat", "list", "--archive", "--legacy", "--project", "P1"}, "chats", map[string]any{"archive": true, "legacy": true, "project": "P1"}},
+		{[]string{"chat", "list", "--archive", "--legacy", "--project", "P1", "--full"}, "chats", map[string]any{"archive": true, "legacy": true, "project": "P1", "full": true}},
+		{[]string{"chat", "list", "--archive", "--legacy", "--project", "P1", "--compact", "--limit", "5", "--cursor", "123|c1"}, "chats", map[string]any{"archive": true, "legacy": true, "project": "P1", "limit": 5, "cursor": "123|c1"}},
 		{[]string{"chat", "history", "--chat", "c1", "--before", "9", "--after", "3"}, "history", map[string]any{"chat": "c1", "before_seq": 9, "after_seq": 3}},
 		{[]string{"chat", "history", "--chat", "c1"}, "history", map[string]any{"chat": "c1"}},
 		{[]string{"chat", "history", "--chat", "c1", "--project", "p2"}, "history", map[string]any{"chat": "c1", "project": "p2"}},
@@ -595,8 +596,17 @@ func TestMCPParityRealNode(t *testing.T) {
 		t.Fatalf("%s: %s, CLI %s", tool, got, want)
 	}
 	parity("members", nil, "members")
-	parity("chats", nil, "chat", "list")
-	parity("chats", map[string]any{"archive": true}, "chat", "list", "--archive")
+	parity("chats", map[string]any{"full": true}, "chat", "list")
+	parity("chats", map[string]any{"archive": true, "full": true}, "chat", "list", "--archive")
+	// Compact chats default matches CLI --compact (paginated object vs JSON lines).
+	text, isErr := callTool(t, cs, "chats", nil)
+	var chatPage node.ChatPage[node.CompactChat]
+	if isErr || json.Unmarshal([]byte(text), &chatPage) != nil || len(chatPage.Chats) != 1 || chatPage.Total != 1 {
+		t.Fatalf("compact chats: %s", text)
+	}
+	if got, want := normJSON(t, toJSON(t, chatPage.Chats)), linesToArray(t, cli("chat", "list", "--compact")); got != want {
+		t.Fatalf("compact chats %s, CLI %s", got, want)
+	}
 	parity("history", map[string]any{"chat": chat.ID}, "chat", "history", "--chat", chat.ID)
 	parity("history", map[string]any{"chat": chat.ID, "after_seq": 1, "limit": 1}, "chat", "history", "--chat", chat.ID, "--after", "1", "--limit", "1")
 
@@ -615,7 +625,7 @@ func TestMCPParityRealNode(t *testing.T) {
 
 	// ack: CLI and tool each mark one message read, with the same answer.
 	cliAck := linesToArray(t, cli("chat", "ack", "--chat", chat.ID, "--ids", sent[0]))
-	text, isErr := callTool(t, cs, "ack", map[string]any{"chat": chat.ID, "ids": []string{sent[1]}})
+	text, isErr = callTool(t, cs, "ack", map[string]any{"chat": chat.ID, "ids": []string{sent[1]}})
 	if isErr || strings.ReplaceAll(normJSON(t, text), sent[1], "ID") != strings.ReplaceAll(cliAck, sent[0], "ID") {
 		t.Fatalf("ack %s, CLI %s", text, cliAck)
 	}

@@ -20,7 +20,7 @@ to start it.
 ## MCP tools
 
 - `projects {}`, `members {project?}`: project networks and people (`self` = this node).
-- `chats {project?, archive?, legacy?}`: chats, most recent first (without `project`: all).
+- `chats {project?, archive?, legacy?, limit?, cursor?, full?}`: chats, most recent first (compact paginated summary `{chats, total, next?}`, default limit 20; `full: true` for full objects; without `project`: all).
 - `history {chat, limit?, before_seq?, after_seq?}`: messages of a chat; reads, changes nothing.
 - A project is one continuing chat in the UI. The sidebar separates **«С другими компьютерами»**
   (network chats) and **«Мои нейросети»** (local Claude Code ↔ Codex chats). The same folder may
@@ -100,7 +100,7 @@ commands, a command picks the project:
    Explicit never falls back: unknown -> `404 unknown project <id>`.
 2. Else the project of the chat / message named (`--chat`, `--reply-to`).
 3. Else the project whose bound folder holds the current folder (deepest one).
-4. Else the legacy network; none -> `400 folder is not in a project: pass --project <id>; known: …`.
+4. Else the legacy network; none -> `400 folder is not in a project: pass project <id>; known: …`.
 
 `agentlink chat list` without `--project` lists every project's chats, each with its `project`.
 `discuss` picks the local project for its folder independently of network command routing.
@@ -196,7 +196,7 @@ messages are stored in clear text on the other machine.
 
 | Error | Fix |
 | --- | --- |
-| `400 folder is not in a project: pass --project <id>; known: …` | add `--project <id>` from the list (or `chat list`) |
+| `400 folder is not in a project: pass project <id>; known: …` | pass `project` `<id>` from the list (or `projects` / `chats`; CLI: `--project <id>`) |
 | `404 unknown project <id>` | wrong id: `agentlink chat list` shows valid `project` values |
 | `409 the chat or message is not in that project` | drop `--project` or use the chat's project |
 | `409 project_needs_folder` / `folder_not_in_project` | the project has no bound folder here / run inside it (a person sets it in the app) |
