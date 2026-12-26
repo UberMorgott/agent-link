@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,6 +88,14 @@ type SessionRequest struct {
 	// the module is heard: one silent for nativeSeenTTL (refused at a reload,
 	// disabled, crashed) gives the session back to its shell hooks.
 	Native bool `json:"native,omitempty"`
+	// Model is the model the session runs, as its hooks saw it last ("":
+	// unknown; it does not take back one known before).
+	Model string `json:"model,omitempty"`
+	// Terminal is the Herdr terminal (HC_TERMINAL_ID) a Gemini session's hook
+	// ran in and TerminalPID its agy process there: the node may wake the idle
+	// session through it (nudge.go).
+	Terminal    string `json:"terminal,omitempty"`
+	TerminalPID int    `json:"terminal_pid,omitempty"`
 }
 
 // Session is one registered live session.
@@ -152,6 +161,13 @@ type Session struct {
 	// shell hooks' never count).
 	Native     bool      `json:"native,omitempty"`
 	NativeSeen time.Time `json:"native_seen,omitzero"`
+	// Model, Terminal and TerminalPID: as in SessionRequest. Nudged are the
+	// messages the node nudged the session for (nudge.go), at most
+	// capNotedMax: none is nudged for twice.
+	Model       string   `json:"model,omitempty"`
+	Terminal    string   `json:"terminal,omitempty"`
+	TerminalPID int      `json:"terminal_pid,omitempty"`
+	Nudged      []string `json:"nudged,omitempty"`
 }
 
 // maxSessionAgents bounds SessionRequest.Agents.
@@ -523,6 +539,12 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 	if !validInboxSocket(req.InboxSocket) || !validInboxToken(req.InboxToken) || req.Provider != ProviderClaude {
 		req.InboxSocket, req.InboxToken = "", ""
 	}
+	if !validModel(req.Model) {
+		req.Model = ""
+	}
+	if req.Provider != ProviderAgy || req.TerminalPID <= 0 || !terminalPattern.MatchString(req.Terminal) {
+		req.Terminal, req.TerminalPID = "", 0
+	}
 	switch req.Wake {
 	case "":
 		req.Wake = WakeNextEvent
@@ -564,8 +586,8 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 	if s != nil && s.live(now) && s.Native && !req.Native {
 		// The session's module has it: its shell hooks stand down. Their
 		// registration keeps it live and changes nothing (no inbox, no idle
-		// state, no subagents of theirs).
-		s.LastSeen = now
+		// state, no subagents of theirs) but the model, which only they see.
+		s.LastSeen, s.Model = now, cmp.Or(req.Model, s.Model)
 		err := r.saveLocked(now)
 		out := r.withPrimaryLocked(*s, now)
 		r.mu.Unlock()
@@ -617,6 +639,7 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		}
 	}
 	s.Asked, s.Idle, s.CodexHome, s.Native = asked, req.Idle, req.CodexHome, req.Native
+	s.Model, s.Terminal, s.TerminalPID = cmp.Or(req.Model, s.Model), req.Terminal, req.TerminalPID
 	switch {
 	case req.Heartbeat:
 	case req.Idle:

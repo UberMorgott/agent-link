@@ -50,6 +50,9 @@ type RenderRequest struct {
 	// CLI adds the line naming this node's agentlink executable (a session's
 	// first text: agentlink need not be on the agent's own PATH).
 	CLI bool `json:"cli,omitempty"`
+	// MCP: the text names the MCP tools to answer with, not the CLI (Gemini,
+	// whose shell asks its person for each command).
+	MCP bool `json:"mcp,omitempty"`
 	// Kept: Messages are the run's own already, an ended subagent's reply
 	// marked (the shell hooks pick them themselves, hookSession.forMe): Agent
 	// and LiveAgents are not applied a second time. Never read from a request.
@@ -131,13 +134,16 @@ func Render(req RenderRequest) (RenderResult, error) {
 		}
 		for _, m := range shown {
 			t.WriteString("\n")
-			t.WriteString(FormatUnread(m))
+			t.WriteString(formatUnread(m, false, req.MCP))
 		}
-		if res.Rest > 0 {
+		switch {
+		case res.Rest > 0 && req.MCP:
+			fmt.Fprintf(&t, "\nЕщё %d непрочитанных придут на следующем шаге.\n", res.Rest)
+		case res.Rest > 0:
 			fmt.Fprintf(&t, "\nЕщё %d непрочитанных придут со следующим событием. Прочитать сейчас: %s --after %s ; прочитанные подтвердить: %s chat ack --ids <id,...> --session %s\n",
 				res.Rest, UnreadCommand(req.Folder, shown), shown[len(shown)-1].Cursor, cliCommand(cliExecutable()), req.SessionID)
 		}
-		if !req.CLI { // the CLI line says it then
+		if !req.CLI && !req.MCP { // the CLI line says it then
 			t.WriteString(PowerShellNote(cliExecutable()))
 		}
 		text = strings.TrimRight(t.String(), "\n")

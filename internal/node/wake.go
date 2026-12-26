@@ -120,6 +120,7 @@ func (n *Node) wakeLoop(ctx context.Context) {
 		// launchDue tells their authors why (held:<reason>).
 		if !n.Stopped() {
 			n.wakeIdle(ctx)
+			n.nudgeIdle(ctx)
 		}
 		n.seatsDue(ctx, time.Now())
 		n.launchMaintain(ctx, time.Now())

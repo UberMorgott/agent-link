@@ -775,7 +775,11 @@ func (n *Node) senderAgent(req SendRequest) (*AgentRef, error) {
 		s = st.bySessionLocked(req.SessionID)
 	}
 	var ref *AgentRef
+	open := "" // the open session of a joined seat
 	if s != nil {
+		if s.Joined {
+			open = s.SessionID
+		}
 		if st.quiet[s.ID] {
 			st.mu.Unlock()
 			return nil, fmt.Errorf("%w: %w (%s)", ErrBadRequest, ErrSeatSetup, s.Label)
@@ -784,6 +788,9 @@ func (n *Node) senderAgent(req SendRequest) (*AgentRef, error) {
 		ref = &AgentRef{Seat: s.ID, Label: s.Label, Provider: s.Provider, Model: ran.Model, Effort: ran.Effort}
 	}
 	st.mu.Unlock()
+	if open != "" {
+		ref.Model, ref.Effort = n.sessionModel(open)
+	}
 	if ref != nil || req.SessionID == "" {
 		return ref, nil
 	}

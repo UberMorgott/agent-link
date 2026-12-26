@@ -130,7 +130,7 @@ func (n *Node) AdoptSession(from *Node, sid string) (bool, error) {
 		return false, nil
 	}
 	req := SessionRequest{SessionID: sid, Provider: s.Provider, Folder: s.Folder, Wake: cmp.Or(s.Asked, s.Wake), TTLSec: s.TTLSec, Idle: s.Idle,
-		CodexHome: s.CodexHome, Native: s.Native, Agents: slices.Clone(s.Agents)}
+		CodexHome: s.CodexHome, Native: s.Native, Agents: slices.Clone(s.Agents), Model: s.Model, Terminal: s.Terminal, TerminalPID: s.TerminalPID}
 	if a, ok := r.inbox[sid]; ok {
 		req.InboxSocket, req.InboxToken = a.socket, a.token
 	}
@@ -279,6 +279,8 @@ func (n *Node) joinedReason(sid string) string {
 		return "сеанс не на связи — получит, когда его откроют"
 	case !s.Idle:
 		return "сеанс занят — получит на ближайшем шаге"
+	case n.nudger != nil && s.Terminal != "":
+		return n.nudgeReason(sid)
 	case s.Wake == WakeNextEvent && !s.Inbox:
 		return "сеанс ждёт своего человека — получит при следующем обращении"
 	}

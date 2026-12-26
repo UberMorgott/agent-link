@@ -174,7 +174,7 @@ func readAgyStream(r io.Reader, started func(string), doing func(string, int), w
 
 var (
 	agyModelLine = regexp.MustCompile(`selected model override to backend: label="([^"]+)"`)
-	agyEffort    = regexp.MustCompile(`^(.+) \((None|Low|Medium|High|XHigh|Max)\)$`)
+	agyEffort    = regexp.MustCompile(`(?i)^(.+?)(?: \((none|low|medium|high|xhigh|max)\)|-(none|low|medium|high|xhigh|max))$`)
 )
 
 // agyModel is the model, and its reasoning effort, agy last chose for its
@@ -194,10 +194,16 @@ func agyModel(logFile string) (model, effort string) {
 			model = string(m[1])
 		}
 	}
-	if m := agyEffort.FindStringSubmatch(model); m != nil {
-		return m[1], strings.ToLower(m[2])
+	return splitAgyModel(model)
+}
+
+// splitAgyModel is the model and the reasoning effort of agy's name for both
+// ("Gemini Neon (High)", in its hooks "gemini-4-neon-high").
+func splitAgyModel(name string) (model, effort string) {
+	if m := agyEffort.FindStringSubmatch(name); m != nil {
+		return m[1], strings.ToLower(m[2] + m[3])
 	}
-	return model, ""
+	return name, ""
 }
 
 // agyHome is agy's data folder, "" when unknown.
@@ -218,7 +224,7 @@ func agyOpen(home, id string) bool {
 	if home == "" || !validSessionID(id) {
 		return false
 	}
-	f, err := os.Open(filepath.Join(home, "presence", id+".lock"))
+	f, err := os.Open(filepath.Clean(filepath.Join(home, "presence", id+".lock")))
 	if err != nil {
 		return false
 	}

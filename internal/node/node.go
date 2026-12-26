@@ -126,6 +126,8 @@ type Node struct {
 	// project's autonomy allows (auto, autonomy.go). deliv is the delivery
 	// ladder's state.
 	poster   InboxPoster
+	nudger   TerminalNudger // wakes idle Gemini sessions through their Herdr terminal (nudge.go); nil: none
+	nudges   nudgeBook
 	launcher SessionLauncher
 	auto     *autonomy
 	deliv    *deliveryState
@@ -437,7 +439,7 @@ func (n *Node) run(ctx context.Context, peerLn net.Listener, ready chan<- struct
 	n.wg.Go(func() { n.meshLoop(ctx) }) // also dials the configured peers
 	n.wg.Go(func() { n.activityLoop(ctx) })
 	n.wg.Go(func() { n.attachSweepLoop(ctx) })
-	if n.waker != nil || n.poster != nil || n.launcher != nil {
+	if n.waker != nil || n.poster != nil || n.nudger != nil || n.launcher != nil {
 		n.wg.Go(func() { n.wakeLoop(ctx) })
 	}
 	if ta, ok := n.launcher.(ThreadArchiver); ok {
