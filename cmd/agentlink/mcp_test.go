@@ -221,7 +221,7 @@ func normJSON(t *testing.T, s string) string {
 
 // cleanAgentEnv keeps the test's own agent session and job out of the commands.
 func cleanAgentEnv(t *testing.T) {
-	for _, k := range []string{envClaudeSession, envCodexThread, envCodexSession, envJobID, envChatID, envProjectID, envAPI, envSeat, envMCPClient, envAgyConversation, envAgyRoot} {
+	for _, k := range []string{envClaudeSession, envCodexThread, envCodexSession, envJobID, envChatID, envProjectID, envAPI, envSeat, envMCPClient, envAgyConversation, envAgyRoot, envAntigravityConversation, envAntigravityRoot} {
 		t.Setenv(k, "")
 	}
 	dir := t.TempDir()
@@ -799,10 +799,15 @@ func TestMCPGeminiCallMeta(t *testing.T) {
 	if f.discuss["session_id"] != "" || f.discuss["source"] != "" || f.discuss["agent"] != true {
 		t.Fatalf("discuss without an id %+v", f.discuss)
 	}
-	// Its server runs in its plugin's folder: that is no project.
+	// Its server runs in its plugin's folder, no project: the node resolves the
+	// calling conversation's folder, and a call without one must name it.
+	bare := map[string]any{"with": "codex", "body": "q", "async": true}
+	if text, isErr := call("discuss", bare, sub); isErr || f.discuss["folder"] != "" || f.discuss["session_id"] != "conv-sub" {
+		t.Fatalf("discuss without a folder: %q %v %+v", text, isErr, f.discuss)
+	}
 	f.reqs = nil
-	if text, isErr := call("discuss", map[string]any{"with": "codex", "body": "q"}, sub); !isErr || !strings.Contains(text, "folder is required") || len(f.reqs) != 0 {
-		t.Fatalf("discuss without a folder: %q %v %q", text, isErr, f.reqs)
+	if text, isErr := call("discuss", bare, nil); !isErr || !strings.Contains(text, "folder is required") || len(f.reqs) != 0 {
+		t.Fatalf("discuss without a folder or an id: %q %v %q", text, isErr, f.reqs)
 	}
 	// Both ids stay apart, also in the executable the call is handed to.
 	want := agyCall{Conversation: "conv-sub", Root: "conv-root"}

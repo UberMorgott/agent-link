@@ -79,7 +79,7 @@ export const TOOLS: readonly ToolSpec[] = [
           "type": "string"
         },
         "folder": {
-          "description": "project working folder, default current folder (required when called from Gemini)",
+          "description": "project working folder, default current folder (from Gemini: the calling session's)",
           "type": "string"
         },
         "full": {
@@ -167,6 +167,38 @@ export const TOOLS: readonly ToolSpec[] = [
       "required": [
         "chat"
       ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "join",
+    "description": "Join the shared local chat of this folder (topic: the project's shared chat of that name) as this open session: Claude Code, Codex and Gemini sessions of this machine talk there, and the person too. Joining again changes nothing. Returns chat, this session's seat label and participants (labels to ask; status closed: out of contact now, its messages wait). Ask with send {chat, ask_seats: [labels or all]}; answer a message with send {chat, reply_to}.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "project folder of the chat, default this session's own",
+          "type": "string"
+        },
+        "topic": {
+          "description": "join the project's shared chat of this name instead of the folder's one (required outside project folders)",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "name": "leave",
+    "description": "Leave the shared local chats this session joined (chat: only that one). The session and the chat's history stay.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "chat": {
+          "description": "chat id to leave (default: every shared chat this session joined)",
+          "type": "string"
+        }
+      },
       "type": "object"
     }
   },

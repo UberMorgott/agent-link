@@ -25,6 +25,7 @@ type fakeAPI struct {
 	reassign node.ReassignRequest
 	pin      node.PinSessionRequest
 	discuss  map[string]any
+	join     map[string]string
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
@@ -32,6 +33,8 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	t.Setenv(envClaudeSession, "")
 	t.Setenv(envCodexThread, "")
 	t.Setenv(envCodexSession, "")
+	t.Setenv(envAntigravityConversation, "")
+	t.Setenv(envAntigravityRoot, "")
 	f := &fakeAPI{t: t}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.reqs = append(f.reqs, r.Method+" "+r.URL.RequestURI())
@@ -41,6 +44,10 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 			f.discuss = map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&f.discuss)
 			_ = json.NewEncoder(w).Encode(discussResult{Project: "p1", Chat: "c1", ID: "m1", Seat: "seat-codex"})
+		case r.URL.Path == "/join" || r.URL.Path == "/leave":
+			f.join = map[string]string{}
+			_ = json.NewDecoder(r.Body).Decode(&f.join)
+			_, _ = w.Write([]byte(`{"chat":"c1","label":"Gemini"}`))
 		case r.URL.Path == "/discuss/finish":
 			var in struct {
 				Chat string `json:"chat"`

@@ -45,6 +45,8 @@ const usage = `usage:
   agentlink send  --config <path> [--to <node|area:NAME>] [--area <name>] (--body-file <path|-> | --body <text>) [--reply-to <id>] [--ask <node,...>] [--project <id>]   (into the one open chat with them; no --to: the only peer; the area defaults to this folder's project)
   agentlink send  --config <path> --chat <id> (--body-file <path|-> | --body <text>) [--ask <node,...>] [--ask-seat <label>] [--reply-to <id>] [--project <id>]   (to every chat participant; --ask: who must answer; --ask-seat: a local agent of this node, repeatable)
   agentlink discuss --with <claude|codex|gemini> (--body-file <path|-> | --body <text>) [--folder <path>] [--chat <id> | --topic <name> | --temporary | --until-done] [--shared] [--timeout 10m] [--async] [--compact]   (message text: a file, never a shell argument with quotes; ask in this session's own local agent chat, separate from network chats; --shared: the folder's shared project chat; --async returns IDs immediately; exit 2 on timeout, 3 when held: no answer comes automatically)
+  agentlink join [--folder <path>] [--topic <name>]   (this open Claude Code, Codex or Gemini session joins the folder's shared local chat, or the project's shared chat of that topic, as its own seat; prints the chat, the seat label and who is there; ask them with send --chat <id> --ask-seat <label|all>)
+  agentlink leave [--chat <id>]   (this session leaves the shared local chats it joined, or that one)
   agentlink discuss finish --chat <id>   (release a private discussion created with --until-done once its task is finished)
   agentlink wait  --config <path> [--timeout 0] [--chat <id>] [--project <id>]   (seconds or duration; 0 = forever; exit 2 on timeout; --chat: only that chat)
   agentlink chat new     --config <path> --with <node,...> [--area <name>] [--project <id>]   (prints the chat id; you are added; in a project: its one active chat)
@@ -61,7 +63,7 @@ const usage = `usage:
   agentlink members --config <path> [--project <id>]   (one JSON line per member, this node first)
   agentlink seats [--project <id>]   (one JSON line per local agent (seat) of this node in the project; send --ask-seat <label> asks one)
   agentlink projects [--config <path>]   (one JSON line per project of the desktop app; online/total count the other members, members lists this node too)
-  agentlink mcp [--config <path>]   (stdio MCP server "agentlink" for an agent session: tools projects, members, seats, chats, history, unread, send, discuss, finish_discussion, ack)
+  agentlink mcp [--config <path>]   (stdio MCP server "agentlink" for an agent session: tools projects, members, seats, chats, history, unread, send, discuss, finish_discussion, join, leave, ack)
   agentlink add    --config <path> --addr <ip[:port]> [--project <id>]   (dial a member's address; it spreads to all members)
   agentlink remove --config <path> --name <node> [--project <id>]   (remove a member from the whole network)
   agentlink hook <claude|codex> [--event auto]   (run by an agent's hooks: hands the session the new messages for it and reports what it does)
@@ -301,6 +303,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			return 0, encodeLines(stdout, list)
 		}
+	case "join":
+		folder := fs.String("folder", "", "project folder of the chat (default: this session's folder)")
+		topic := fs.String("topic", "", "join the project's shared chat of this name instead of the folder's one")
+		cmd = func(c config.Config) (int, error) {
+			return 0, printJSON(stdout)(joinChat(ctx, c, *folder, *topic, cliKey("join")))
+		}
+	case "leave":
+		chat := fs.String("chat", "", "leave only this chat (default: every one this session joined)")
+		cmd = func(c config.Config) (int, error) {
+			return 0, printJSON(stdout)(leaveChat(ctx, c, *chat, cliKey("leave")))
+		}
 	case "projects":
 		cmd = func(c config.Config) (int, error) { return 0, projects(ctx, c, stdout) }
 	case "mcp":
@@ -529,16 +542,20 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 		return discussResult{}, errors.New("--timeout must be greater than 0 and at most " + discussMaxWait.String())
 	}
 	dir := folder
-	if dir == "" {
-		if callClient(ctx) == hookAgy {
-			return discussResult{}, errors.New("folder is required: Gemini starts its MCP servers outside the project")
+	switch {
+	case dir == "" && callClient(ctx) == hookAgy:
+		// Gemini starts its MCP servers outside the project: the node knows the
+		// folder of the calling session.
+		if agyCaller(ctx).Conversation == "" {
+			return discussResult{}, errors.New("folder is required: this Gemini call names no conversation")
 		}
+	case dir == "":
 		var wdErr error
 		dir, wdErr = os.Getwd()
 		if wdErr != nil {
 			return discussResult{}, wdErr
 		}
-	} else {
+	default:
 		var absErr error
 		dir, absErr = filepath.Abs(dir)
 		if absErr != nil {
@@ -554,7 +571,7 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 		"source": source, "seat": os.Getenv(envSeat), "agent_id": agent, "agent_type": agentType,
 		"chat": pick.chat, "topic": pick.topic, "temporary": pick.temporary, "shared": pick.shared,
 	}
-	if pick.tool {
+	if pick.tool || agyShell() != (agyCall{}) {
 		req["agent"] = true
 	}
 	if pick.untilDone {
@@ -604,6 +621,58 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 	return result, nil
 }
 
+// joinRequest is what join and leave say of their caller: the open session, its
+// provider, the seat of a turn the node runs, and the subagent that calls (the
+// node refuses both: neither is the session itself).
+func joinRequest(ctx context.Context, askKey string) map[string]string {
+	session, source := agentSessionCtx(ctx)
+	agent, _ := callOrigin(ctx, askKey, "", "")
+	if c := agyCaller(ctx); c.Root != "" && c.Root != c.Conversation {
+		agent = c.Conversation
+	}
+	return map[string]string{"session_id": session, "source": source, "seat": os.Getenv(envSeat), "agent_id": agent}
+}
+
+// joinChat joins this session to the shared local chat of folder ("": the
+// session's own) or of topic.
+func joinChat(ctx context.Context, cfg config.Config, folder, topic, askKey string) (json.RawMessage, error) {
+	req := joinRequest(ctx, askKey)
+	if folder != "" {
+		dir, err := filepath.Abs(folder)
+		if err != nil {
+			return nil, err
+		}
+		folder = dir
+	}
+	req["folder"], req["topic"] = folder, topic
+	if wd, err := os.Getwd(); err == nil && callClient(ctx) != hookAgy { // Gemini's MCP server runs in its plugin's folder
+		req["cwd"] = wd
+	}
+	var out json.RawMessage
+	err := apiJSON(ctx, http.MethodPost, apiURL(cfg, "/join", nil), req, &out)
+	return out, err
+}
+
+// leaveChat takes this session out of the shared local chats it joined (chat:
+// that one).
+func leaveChat(ctx context.Context, cfg config.Config, chat, askKey string) (json.RawMessage, error) {
+	req := joinRequest(ctx, askKey)
+	req["chat"] = chat
+	var out json.RawMessage
+	err := apiJSON(ctx, http.MethodPost, apiURL(cfg, "/leave", nil), req, &out)
+	return out, err
+}
+
+// printJSON prints an API answer as it is, or passes its error on.
+func printJSON(stdout io.Writer) func(json.RawMessage, error) error {
+	return func(data json.RawMessage, err error) error {
+		if err != nil {
+			return err
+		}
+		return encodeLines(stdout, []json.RawMessage{data})
+	}
+}
+
 func finishDiscussion(ctx context.Context, cfg config.Config, chat string) (map[string]bool, error) {
 	chat = strings.TrimSpace(chat)
 	if chat == "" {
@@ -639,7 +708,18 @@ const (
 	envClaudeSession = "CLAUDE_CODE_SESSION_ID"
 	envCodexThread   = "CODEX_THREAD_ID"
 	envCodexSession  = "CODEX_SESSION_ID" // older Codex builds
+
+	// Antigravity gives the shells of a Gemini conversation its id and its
+	// root's (a subagent's conversation is not its root).
+	envAntigravityConversation = "ANTIGRAVITY_CONVERSATION_ID"
+	envAntigravityRoot         = "ANTIGRAVITY_ROOT_CONVERSATION_ID"
 )
+
+// agyShell is the Gemini conversation whose shell runs this process; zero
+// outside one.
+func agyShell() agyCall {
+	return agyCall{sessionArg(os.Getenv(envAntigravityConversation)), sessionArg(os.Getenv(envAntigravityRoot))}
+}
 
 // agentSession is the id of the agent session this command runs in, and its
 // hook client; empty outside one and inside a worker's job (not a session).
@@ -652,6 +732,9 @@ func agentSession() (id, client string) {
 	}
 	if id := cmp.Or(os.Getenv(envCodexThread), os.Getenv(envCodexSession)); id != "" {
 		return id, hookCodex
+	}
+	if id := agyShell().Conversation; id != "" {
+		return id, hookAgy
 	}
 	return "", ""
 }
@@ -699,9 +782,17 @@ func withAgyCall(ctx context.Context, c agyCall) context.Context {
 }
 
 // agyCaller is the Gemini conversation of the call in ctx (withAgyCall, or
-// handed over by delegateMCP); zero for none.
+// handed over by delegateMCP), or of the shell a command runs in; zero for
+// none.
 func agyCaller(ctx context.Context) agyCall {
-	if callClient(ctx) != hookAgy {
+	switch callClient(ctx) {
+	case hookAgy:
+	case "":
+		if _, client := agentSession(); client == hookAgy {
+			return agyShell()
+		}
+		return agyCall{}
+	default:
 		return agyCall{}
 	}
 	if c, ok := ctx.Value(agyCallKey{}).(agyCall); ok {

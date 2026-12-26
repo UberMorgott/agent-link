@@ -322,6 +322,8 @@ error whose text is the API's message.
 | `send` | exactly one of `chat` / `to` / `new_chat_with[]`, `body`, `ask?[]`, `ask_seats?[]`, `reply_to?` | `send` (`new_chat_with`: `chat new` first); `ask` addresses network members, `ask_seats` local agents; answers `{id, chat}` |
 | `discuss` | `with` (`claude`, `codex` or `gemini`), `body`, `folder?`, `timeout?`, `async?`, one of `chat?` / `topic?` / `temporary?` / `until_done?`, `shared?` | uses or creates the calling session's own local chat (a person's or `shared`: the folder's project chat; or the named or temporary chat) and seat; returns IDs, `scope`, `expires_at?` and the direct reply, `queued`, or `timed_out` |
 | `finish_discussion` | `chat` | `agentlink discuss finish --chat <id>` marks an `until_done` discussion complete |
+| `join` | `folder?`, `topic?` | `agentlink join`: this open session becomes its own seat of the folder's (or topic's) shared local chat; answers `{project, chat, topic?, seat, label, participants[]}` |
+| `leave` | `chat?` | `agentlink leave`: out of the shared chats it joined (or that one) |
 | `ack` | `ids[]`, `chat?`, `project?`, `session?` (default: this session) | `chat ack` |
 
 There is no wait tool: the hooks tell a live session about new messages.

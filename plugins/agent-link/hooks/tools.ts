@@ -87,6 +87,14 @@ function duration(s: string): number | undefined {
   return total
 }
 
+/** main.joinRequest: who joins or leaves a shared chat. */
+const speaker = (c: Caller): Record<string, string> => ({
+  session_id: c.sessionId,
+  source: c.sessionId === '' ? '' : 'claude',
+  seat: c.seat,
+  agent_id: c.agentId,
+})
+
 async function send(n: NodeApi, c: Caller, e: Args): Promise<ToolAnswer> {
   const chat = str(e.chat)
   const to = str(e.to)
@@ -312,6 +320,20 @@ export async function serve(n: NodeApi, c: Caller, name: string, e: Args): Promi
       return send(n, c, e)
     case 'discuss':
       return discuss(n, c, e)
+    // An open session joins the shared local chat, or leaves it: the node refuses
+    // a subagent, a seat's turn and a job (no session).
+    case 'join':
+      return passed(
+        await n.call('POST', '/join', {}, {
+          ...speaker(c),
+          folder: str(e.folder) === '' ? '' : abs(c, str(e.folder)),
+          cwd: c.link.folder,
+          topic: str(e.topic),
+        }),
+        api,
+      )
+    case 'leave':
+      return passed(await n.call('POST', '/leave', {}, { ...speaker(c), chat: str(e.chat) }), api)
     case 'finish_discussion': {
       const chat = str(e.chat).trim()
       if (chat === '') return { error: 'chat is required' }

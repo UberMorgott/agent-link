@@ -79,10 +79,17 @@ type (
 		Project string   `json:"project,omitempty" jsonschema:"project id (or legacy); default: $AGENTLINK_PROJECT_ID"`
 		Session string   `json:"session,omitempty" jsonschema:"the reading session's id; default: this agent session"`
 	}
+	mcpJoin struct {
+		Folder string `json:"folder,omitempty" jsonschema:"project folder of the chat, default this session's own"`
+		Topic  string `json:"topic,omitempty" jsonschema:"join the project's shared chat of this name instead of the folder's one (required outside project folders)"`
+	}
+	mcpLeave struct {
+		Chat string `json:"chat,omitempty" jsonschema:"chat id to leave (default: every shared chat this session joined)"`
+	}
 	mcpDiscuss struct {
 		With    string `json:"with" jsonschema:"local agent to ask: claude, codex or gemini"`
 		Body    string `json:"body" jsonschema:"message for the agent, in this session's own chat with it"`
-		Folder  string `json:"folder,omitempty" jsonschema:"project working folder, default current folder (required when called from Gemini)"`
+		Folder  string `json:"folder,omitempty" jsonschema:"project working folder, default current folder (from Gemini: the calling session's)"`
 		Async   bool   `json:"async,omitempty" jsonschema:"return message IDs immediately instead of waiting for the agent's reply"`
 		Timeout string `json:"timeout,omitempty" jsonschema:"maximum time to wait for the reply, default 10m, at most 15m"`
 		Chat    string `json:"chat,omitempty" jsonschema:"continue this local chat: the chat id an earlier discuss returned"`
@@ -189,6 +196,14 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		Chat string `json:"chat" jsonschema:"chat id returned when the private discussion was created"`
 	}) (any, error) {
 		return finishDiscussion(ctx, cfg, in.Chat)
+	})
+	addToolArgs(s, "join", "Join the shared local chat of this folder (topic: the project's shared chat of that name) as this open session: Claude Code, Codex and Gemini sessions of this machine talk there, and the person too. Joining again changes nothing. Returns chat, this session's seat label and participants (labels to ask; status closed: out of contact now, its messages wait). Ask with send {chat, ask_seats: [labels or all]}; answer a message with send {chat, reply_to}.", func(ctx context.Context, in mcpJoin, args json.RawMessage) (any, error) {
+		key, _ := mcpAskKey("join", args)
+		return joinChat(ctx, cfg, in.Folder, in.Topic, key)
+	})
+	addToolArgs(s, "leave", "Leave the shared local chats this session joined (chat: only that one). The session and the chat's history stay.", func(ctx context.Context, in mcpLeave, args json.RawMessage) (any, error) {
+		key, _ := mcpAskKey("leave", args)
+		return leaveChat(ctx, cfg, in.Chat, key)
 	})
 	addTool(s, "ack", "Mark messages read: their authors get read receipts.", func(ctx context.Context, in mcpAck) (any, error) {
 		if len(in.IDs) == 0 {

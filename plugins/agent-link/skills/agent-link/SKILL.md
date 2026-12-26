@@ -66,6 +66,13 @@ to start it.
 - For callers whose task end AgentLink cannot observe, including Antigravity, use `until_done: true`
   on the first `discuss` call for a private task. Save the returned `chat` ID with that task and
   pass `chat: <id>` on every follow-up, including after a pause of several days.
+- `join {folder?, topic?}`: this open session joins the folder's shared local chat (`topic`: the
+  project's shared chat of that name) as its own seat, beside other open Claude Code, Codex and Gemini
+  sessions and the person. Returns `{chat, seat, label, participants}`. Ask with
+  `send {chat, ask_seats: [labels or "all"]}`; answer with `send {chat, reply_to}`: a reply asks
+  nobody by itself. `leave {chat?}` takes the session out. AgentLink never runs a joined session itself:
+  while it is out of contact (`status: closed`) its messages wait. `discuss {shared: true}` asks a
+  joined session of that agent first; several of them -> ask one by label with `send`.
 - `finish_discussion {chat: <id>}`: the caller that opened the private discussion signals completion
   once its whole task is finished and it expects no follow-up. Keep the ID while waiting for
   tools, another agent, or user input. If an older tray lacks this mode, update it before starting
@@ -111,6 +118,7 @@ agentlink discuss --with claude --prompt-file question.md --async # post, return
 agentlink discuss --with codex --temporary --body-file q.md # new temporary chat; later: --chat <id>; named: --topic <name>
 agentlink discuss --with codex --until-done --body-file q.md # private task; keep its chat ID
 agentlink discuss --with codex --chat <id> --body-file followup.md
+agentlink join [--topic <name>]                   # this session joins the shared local chat; agentlink leave takes it out
 agentlink discuss finish --chat <id>              # when the caller has finished the whole task
 agentlink send --chat <local-chat-id> --ask-seat Codex --body-file q.md # ask a local agent in its local chat
 agentlink send --project <network-project-id> --to nikita --body-file q.md # network project chat (chat id on stderr)

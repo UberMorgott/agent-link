@@ -10,7 +10,7 @@ async function call($: Engine, name: string, args: Record<string, unknown> = {})
   return res.deny === undefined ? String(res.result) : `ERROR ${res.deny}`
 }
 
-const NAMES = ['ack', 'chats', 'discuss', 'finish_discussion', 'history', 'members', 'projects', 'seats', 'send', 'unread']
+const NAMES = ['ack', 'chats', 'discuss', 'finish_discussion', 'history', 'join', 'leave', 'members', 'projects', 'seats', 'send', 'unread']
 
 /** The node answers a list for every listing a tool asks. */
 function lists(w: World): void {
@@ -206,6 +206,19 @@ test('an explicit discussion continues by chat ID until its caller finishes it',
   expect(await call($, 'finish_discussion', {})).toBe('ERROR chat is required')
   expect(await call($, 'finish_discussion', { chat })).toBe('{"finished":true}')
   expect(w.last('POST', '/discuss/finish')?.body).toEqual({ chat: 'c-9' })
+})
+
+test('join and leave name the session, its folder and the subagent that calls', async ($, on) => {
+  const w = world(on)
+  w.answer.set('/join', () => ({ status: 200, body: { chat: 'c-1', label: 'Claude Code' } }))
+  w.answer.set('/leave', () => ({ status: 404, body: { error: 'not in a chat', code: 'not_joined' } }))
+  await start($, w)
+  expect(await call($, 'join', { topic: 'plan' })).toBe('{"chat":"c-1","label":"Claude Code"}')
+  expect(w.last('POST', '/join')?.body).toEqual({
+    session_id: SESSION, source: 'claude', seat: '', agent_id: '', folder: '', cwd: FOLDER, topic: 'plan',
+  })
+  expect(await call($, 'leave')).toBe('ERROR not in a chat (not_joined)')
+  expect(w.last('POST', '/leave')?.body).toEqual({ session_id: SESSION, source: 'claude', seat: '', agent_id: '', chat: '' })
 })
 
 test('discuss says when nothing will answer: async, queued, held, out of time', async ($, on) => {
