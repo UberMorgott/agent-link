@@ -1449,22 +1449,23 @@ func (n *Node) seatAck(session, seat string, ids, paused []string) map[string]bo
 		if !slices.Contains(ids, p.ID) {
 			continue
 		}
-		delete(st.marks, seatKey(s.ID, p.ID))
+		k := seatKey(s.ID, p.ID)
 		if r, ok := n.chats.message(p.ID); session != "" && ok && !n.chats.seatReplied(n.cfg.Node, s.ID, p.ID) {
-			if n.seatPaused(p, r.Message) {
-				s.Pending[i].Shown, shown = true, true
-				if ferr := n.leases.forget(leaseKey(s.ID, p.ID)); ferr != nil {
-					n.log.Warn("save leases", "err", ferr)
+			isPaused := n.seatPaused(p, r.Message)
+			if isPaused || (p.Ask && slices.Contains(paused, p.ID)) {
+				if isPaused {
+					s.Pending[i].Shown, shown = true, true
 				}
-				continue
-			}
-			if p.Ask && slices.Contains(paused, p.ID) {
-				if ferr := n.leases.forget(leaseKey(s.ID, p.ID)); ferr != nil {
+				if m, ok := st.marks[k]; ok && m.kind == holdHook {
+					delete(st.marks, k)
+				}
+				if ferr := n.leases.forgetHook(leaseKey(s.ID, p.ID), session); ferr != nil {
 					n.log.Warn("save leases", "err", ferr)
 				}
 				continue
 			}
 		}
+		delete(st.marks, k)
 		done[p.ID] = true
 	}
 	var err error
