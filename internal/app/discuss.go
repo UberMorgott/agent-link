@@ -227,12 +227,12 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		// HoldReason: no seat answers it automatically (node.HoldAutoLimit):
 		// the caller returns at once instead of waiting for a reply.
 		HoldReason string `json:"hold_reason,omitempty"`
-		// Held and Note say the same in words (node.HoldText), for a caller
+		// Held and Note say the same in words (node.HoldNote), for a caller
 		// that words nothing itself (Claude Code's in-process module).
 		Held bool   `json:"held,omitempty"`
 		Note string `json:"note,omitempty"`
 	}{pid, chat.ID, message.ID, seat, queued, view.Scope, view.Topic, view.ExpiresAt, message.HoldReason,
-		message.HoldReason != "", cmp.Or(holdNote(message.HoldReason), c.n.SeatUnreachable(seat))})
+		message.HoldReason != "", joinNotes(cmp.Or(holdNote(message.HoldReason), c.n.SeatUnreachable(seat)), c.n.LanguageNote(message))})
 }
 
 // writeSeveralJoined refuses a discuss with an agent that several open sessions
@@ -243,12 +243,17 @@ func writeSeveralJoined(w http.ResponseWriter, labels []string) {
 	_ = json.NewEncoder(w).Encode(apiError{Error: msg("error.discuss_several", map[string]string{"labels": strings.Join(labels, ", ")}), Code: "discuss_several"})
 }
 
-// holdNote is node.HoldText of a hold reason, "" for none.
+// joinNotes is the notes that are not empty, as one.
+func joinNotes(notes ...string) string {
+	return strings.Join(slices.DeleteFunc(notes, func(s string) bool { return s == "" }), "; ")
+}
+
+// holdNote is node.HoldNote of a hold reason, "" for none.
 func holdNote(reason string) string {
 	if reason == "" {
 		return ""
 	}
-	return node.HoldText(reason)
+	return node.HoldNote(reason)
 }
 
 // validAgentRef reports a subagent id of at most 128 printable ASCII
@@ -423,7 +428,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 		if st := c.n.SeatAsk(seat, id, deadline); st.Stuck {
 			// The seat's turns fail and it does not try again in time: the
 			// caller learns why now; the question stays pending for the seat.
-			writeDiscussHeld(w, st)
+			writeDiscussHeld(w, st, c.n.LanguageNote(ask.Message))
 			return
 		}
 		select {
@@ -472,12 +477,14 @@ func (a *App) discussReplied(w http.ResponseWriter, n *node.Node, chat string, r
 
 // writeDiscussHeld answers a discuss wait whose seat cannot answer in time
 // (node.SeatAskState): 409 with the hold reason, the seat's error and its next
-// try, like a held message (node.HoldSeatFailed).
-func writeDiscussHeld(w http.ResponseWriter, st node.SeatAskState) {
-	text := cmp.Or(st.Error, "—")
+// try, like a held message (node.HoldSeatFailed). Its error is the caller's
+// note, an agent's: note, the question's own one, goes with it.
+func writeDiscussHeld(w http.ResponseWriter, st node.SeatAskState, note string) {
+	text := "the agent could not answer: " + cmp.Or(st.Error, "no error given")
 	if !st.RetryAt.IsZero() {
 		text += "; next try " + humantime.Format(st.RetryAt)
 	}
+	text += "; the question waits for its retry or a person"
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusConflict)
 	_ = json.NewEncoder(w).Encode(struct {
@@ -486,7 +493,7 @@ func writeDiscussHeld(w http.ResponseWriter, st node.SeatAskState) {
 		HoldReason string    `json:"hold_reason"`
 		SeatError  string    `json:"seat_error,omitempty"`
 		RetryAt    time.Time `json:"retry_at,omitzero"`
-	}{msg("error.seat_failed", map[string]string{"error": text}), node.HoldSeatFailed, node.HoldSeatFailed, st.Error, st.RetryAt})
+	}{joinNotes(text, note), node.HoldSeatFailed, node.HoldSeatFailed, st.Error, st.RetryAt})
 }
 
 // discussQueued reports whether seat takes nothing now: paused, or an open

@@ -69,9 +69,9 @@ func TestHookRoutesRepliesToTheAskingSubagent(t *testing.T) {
 	}
 	out = parseOut(t, c.run(hookClaude, evPostTool, `,"tool_name":"Read"`))
 	ctx := out.HookSpecificOutput.AdditionalContext
-	if strings.Contains(ctx, "late answer") || !strings.Contains(ctx, "завершившегося субагента Explore/a1") ||
+	if strings.Contains(ctx, "late answer") || !strings.Contains(ctx, "reply for ended subagent Explore/a1") ||
 		!strings.Contains(ctx, "id r2") || !strings.Contains(ctx, `" chat history --chat c1`) ||
-		!strings.Contains(ctx, "отвечать не нужно") || strings.Contains(ctx, "--reply-to r2") {
+		!strings.Contains(ctx, "do not reply") || strings.Contains(ctx, "--reply-to r2") {
 		t.Fatalf("the main agent did not get a pointer to the ended subagent's reply: %q", ctx)
 	}
 	if !slices.Contains(c.f.ackedIDs(), "r2") {

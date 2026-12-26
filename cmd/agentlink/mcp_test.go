@@ -460,7 +460,7 @@ func TestMCPUnreadSessionArgument(t *testing.T) {
 		t.Fatalf("a job's unread: %s %q", text, f.reqs)
 	}
 	// The prompt's own words name the argument and its value.
-	if p := node.PointerPrompt("019f-thread", "p-0123456789abcdef", ""); !strings.Contains(p, `session: "019f-thread"`) || !strings.Contains(p, "ещё раз без аргументов") {
+	if p := node.PointerPrompt("019f-thread", "p-0123456789abcdef", ""); !strings.Contains(p, `session: "019f-thread"`) || !strings.Contains(p, "again without arguments") {
 		t.Fatalf("the pointer names no session argument: %s", p)
 	}
 }

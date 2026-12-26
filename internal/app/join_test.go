@@ -174,7 +174,7 @@ func TestDiscussSharedAsksJoined(t *testing.T) {
 	if err := n.EndSession("s-1"); err != nil {
 		t.Fatal(err)
 	}
-	if code, got, raw := post(); code != http.StatusOK || !got.Queued || !strings.Contains(raw, "не на связи") {
+	if code, got, raw := post(); code != http.StatusOK || !got.Queued || !strings.Contains(raw, "out of contact") {
 		t.Fatalf("out of contact: %d %s", code, raw)
 	}
 	runner.mu.Lock()

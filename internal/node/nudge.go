@@ -42,7 +42,7 @@ func (n *Node) SetTerminalNudger(t TerminalNudger) { n.nudger = t }
 
 const (
 	// nudgeText is the whole prompt of a nudge.
-	nudgeText = "agent-link: в общем чате есть новые сообщения, они показаны ниже. Прочитайте их и, где просят ответа, ответьте."
+	nudgeText = "agent-link: new messages in the shared chat, shown below. Read them, answer where asked."
 	// nudgeRetry: a refused nudge is tried again this much later.
 	nudgeRetry = 30 * time.Second
 	// nudgeMax bounds one nudge.

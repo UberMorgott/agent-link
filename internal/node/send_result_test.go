@@ -37,7 +37,7 @@ func TestSendResultNamesReceivers(t *testing.T) {
 	}
 	deep := reply.Message
 	deep.AutoDepth = MaxAutoDepth + 1
-	if got := a.SendResult(deep); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Reason == HoldText(HoldAutoLimit) {
+	if got := a.SendResult(deep); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Reason == HoldNote(HoldAutoLimit) {
 		t.Fatalf("the hop limit holds only what asks: %+v", got.SeatDelivery)
 	}
 	now := time.Now()

@@ -115,7 +115,7 @@ func TestPointerConsumedLateFetchesCurrent(t *testing.T) {
 	answered, kept := q.send("request answered meanwhile"), q.send("request still open")
 	q.pass()
 	first := wakeTokenOf(q.lastWake())
-	if q.w.count() != 1 || !strings.Contains(q.lastWake(), "новые сообщения;") {
+	if q.w.count() != 1 || !strings.Contains(q.lastWake(), "new messages wait") {
 		t.Fatalf("first pointer: %v", q.w.calls)
 	}
 	// A person read and answered one of them in the app.
@@ -387,21 +387,22 @@ func TestFetchOnlyForQueueSessions(t *testing.T) {
 // path would be text the agent's shell expands.
 func TestPointerPromptText(t *testing.T) {
 	got := PointerPrompt("019f-thread", "p-0123456789abcdef", `C:\Program Files\agentlink\agentlink.exe`)
-	want := "agent-link: для этой сессии есть новые сообщения; их текста здесь нет. [agent-link wake p-0123456789abcdef]\n" +
-		"Получите их сейчас: вызовите инструмент unread MCP-сервера agentlink с одним аргументом session: \"019f-thread\". " +
-		"Если вызов отклонён из-за этого аргумента (инструмент его не принимает), вызовите unread ещё раз без аргументов. " +
-		"Если такого инструмента нет или в его ответе есть сообщения, но нет delivered: true, выполните команду (в PowerShell начните её с &): " +
+	want := "agent-link: new messages wait for this session; their text is not here. [agent-link wake p-0123456789abcdef]\n" +
+		"Fetch them now: call tool unread of MCP server agentlink with one argument, session: \"019f-thread\". " +
+		"If the call is refused for that argument, call unread again without arguments. " +
+		"If there is no such tool, or its answer has messages but no delivered: true, run (PowerShell: & first): " +
 		`"C:\Program Files\agentlink\agentlink.exe" chat unread --session 019f-thread` + "\n" +
-		"Вызов выдаёт сообщения, которые ждут эту сессию сейчас, и сразу отмечает их прочитанными: прочитайте их и, где просят ответа, ответьте. " +
-		"Если в ответе есть note, выдана только часть: повторяйте тот же вызов с теми же аргументами (без after), пока note не исчезнет. " +
-		"Если он ничего не вернул и сообщений agent-link нет в контексте этого хода, делать нечего: ответьте одной короткой строкой и завершите ход."
+		"The call returns what waits for this session now and marks it read: read it, answer where asked. " +
+		"A note in the answer = only a part came: repeat the same call, same arguments (no after), until no note. " +
+		"Nothing returned and no agent-link messages in the context of this turn = nothing to do: reply one short line, end the turn. " +
+		"To agents: compressed English; to a person: their language."
 	if got != want {
 		t.Fatalf("pointer prompt:\n%s\nwant:\n%s", got, want)
 	}
 	if !validWakeToken("p-0123456789abcdef") || pointerToken(randomHex(8)) || !pointerToken(pointerTokenPrefix+randomHex(8)) {
 		t.Fatal("pointer tokens are not told from the others")
 	}
-	if got := PointerPrompt("s", "p-0123456789abcdef", ""); !strings.Contains(got, "&): agentlink chat unread --session s\n") {
+	if got := PointerPrompt("s", "p-0123456789abcdef", ""); !strings.Contains(got, "first): agentlink chat unread --session s\n") {
 		t.Fatalf("without an executable: %s", got)
 	}
 	// The node queues it with its own executable (cliExecutable, as Render's CLI line).
@@ -411,7 +412,7 @@ func TestPointerPromptText(t *testing.T) {
 	q := newStaleQueue(t)
 	q.send("request")
 	q.pass()
-	if text := q.w.texts[0]; !strings.Contains(text, `&): "C:\apps\agentlink.exe" chat unread --session s-q`+"\n") || !strings.Contains(text, `session: "s-q". `) {
+	if text := q.w.texts[0]; !strings.Contains(text, `first): "C:\apps\agentlink.exe" chat unread --session s-q`+"\n") || !strings.Contains(text, `session: "s-q". `) {
 		t.Fatalf("the queued pointer's CLI line: %s", text)
 	}
 }
@@ -486,7 +487,7 @@ func TestFetchFitsBudget(t *testing.T) {
 		if page.Next != "" || (page.Note != "") != more {
 			t.Fatalf("call %d: next %q note %q with %d left", call, page.Next, page.Note, total-len(got))
 		}
-		if more && !strings.Contains(page.Note, fmt.Sprintf("ещё %d ждут", total-len(got))) {
+		if more && !strings.Contains(page.Note, fmt.Sprintf("%d more wait", total-len(got))) {
 			t.Fatalf("call %d: the note does not say what is left: %q", call, page.Note)
 		}
 		if call > total {
@@ -904,10 +905,9 @@ func TestPointerFetchDeliversSeatMessage(t *testing.T) {
 	}
 }
 
-// What a Claude session's inbox wake, a seat's turn and the hooks render is
-// what v0.6.75 rendered, to the byte, but for the CLI named by its full path
-// (v0.6.85): pointers changed the queue prompt only.
-func TestRenderUnchangedBesidePointers(t *testing.T) {
+// What a Claude session's inbox wake, a seat's turn and the hooks render, to the
+// byte.
+func TestRenderTexts(t *testing.T) {
 	stubCLI(t)
 	at := time.Date(2026, 10, 1, 12, 30, 0, 0, time.UTC)
 	a := UnreadMessage{AsksYou: true, Cursor: "0001"}
@@ -916,23 +916,23 @@ func TestRenderUnchangedBesidePointers(t *testing.T) {
 	b.ID, b.From, b.AuthorKind, b.Body, b.CreatedAt = "id2", "peer", "human", "fyi", at
 	msgs := []UnreadMessage{a, b}
 	const (
-		head1 = "От KPECTIK (агент) в чате c1 (участники: KPECTIK, me), id id1, {AT}:\nhello\n"
-		ask1  = "Просит ответа от вас. Ответить: \"C:\\apps\\agentlink.exe\" send --chat c1 --reply-to id1 --body-file <файл>\n\n"
-		msg2  = "От peer (человек), id id2, {AT}:\nfyi\nК сведению, ответ не обязателен. Ответить: \"C:\\apps\\agentlink.exe\" send --to peer --reply-to id2 --body-file <файл>"
-		ps    = "\n\n(в PowerShell начинайте команды с &: & \"C:\\apps\\agentlink.exe\" <команда>)"
-		wake  = "agent-link: новые сообщения (2). Вся переписка остаётся в истории чата. [agent-link wake tok12345]\n\n"
-		rest  = "\n\nЕщё 3 непрочитанных придут со следующим событием. Прочитать сейчас: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\" --after 0002 ; прочитанные подтвердить: \"C:\\apps\\agentlink.exe\" chat ack --ids <id,...> --session s" + ps
+		head1 = "From KPECTIK (agent), chat c1 (members: KPECTIK, me), id id1, {AT}:\nhello\nAsks you: reply.\n\n"
+		msg2  = "From peer (person), id id2, {AT}:\nfyi\nInformation only, reply optional.\n\n"
+		toC1  = "Reply: agentlink MCP tool send {chat: \"c1\", reply_to: \"id1\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --chat <chat> --reply-to <id> --body-file <file>\n"
+		peer  = "Reply: agentlink MCP tool send {to: \"peer\", reply_to: \"id2\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --to <sender> --reply-to <id> --body-file <file>\nTo agents: compressed English; to a person: their language."
+		ps    = "\n\n(PowerShell: start these commands with &)"
+		wake  = "agent-link: new messages (2). The chat history keeps them all. [agent-link wake tok12345]\n\n"
+		rest  = "\n\n3 more unread come at the next event. Read now: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\" --after 0002 ; then mark read: \"C:\\apps\\agentlink.exe\" chat ack --ids <id,...> --session s" + ps
 	)
 	golden := map[string]string{
-		"inbox": wake + head1 + ask1 + msg2 + "\n\nЕщё 2 непрочитанных: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,
-		"seat": wake + head1 + "Просит ответа от вас. Ответ — ваше итоговое сообщение в этом ходе: agent-link сам отправит его в чат ответом на это сообщение. " +
-			"Для ответа agentlink send не запускайте (иначе ответ уйдёт дважды); send — только чтобы спросить другого агента.\n\n" + msg2 + ps,
-		"render:": "agent-link: непрочитанные сообщения для этой папки (5). Вся переписка остаётся в истории чата.\n\n" + head1 + ask1 + msg2 + rest,
-		"render:stop": "Пока вы работали, пришли сообщения agent-link. Прочитайте их и, где просят ответа, ответьте; затем завершайте.\n\n" +
-			head1 + ask1 + msg2 + rest,
-		"render:wake": wake + head1 + ask1 + msg2 + "\n\nЕщё 3 непрочитанных: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,
-		"render:nudge": "agent-link: выше в этом разговоре уже есть новые сообщения agent-link (5): они пришли под конец прошлого хода, их ещё никто не читал. " +
-			"Прочитайте их и, где просят ответа, ответьте. [agent-link wake tok12345]",
+		"inbox": wake + head1 + msg2 + toC1 + peer + "\n\n2 more unread: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,
+		"seat": wake + head1 + msg2 + "Reply to what asks you = your final message of this turn; agent-link posts it. " +
+			"Do not use agentlink send for it (it would go twice), only to ask another agent.\n" + peer + ps,
+		"render:":     "agent-link: unread messages for this folder (5). The chat history keeps them all.\n\n" + head1 + msg2 + toC1 + peer + rest,
+		"render:stop": "agent-link messages came while you worked. Read them, answer where asked, then finish.\n\n" + head1 + msg2 + toC1 + peer + rest,
+		"render:wake": wake + head1 + msg2 + toC1 + peer + "\n\n3 more unread: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,
+		"render:nudge": "agent-link: new agent-link messages (5) are already above in this conversation: they came at the end of the last turn, nobody has read them. " +
+			"Read them, answer where asked. [agent-link wake tok12345]",
 	}
 	got := map[string]string{
 		"inbox": WakePrompt(msgs, 2, `C:\work`, "tok12345"),

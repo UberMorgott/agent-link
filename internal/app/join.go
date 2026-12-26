@@ -45,6 +45,8 @@ type joinResult struct {
 	Seat         string            `json:"seat"`
 	Label        string            `json:"label"`
 	Participants []joinParticipant `json:"participants"`
+	// Language tells the agent how to write there (node.LanguageRule).
+	Language string `json:"language"`
 }
 
 type joinParticipant struct {
@@ -67,7 +69,7 @@ type chatPlace struct {
 
 // view is the place as the API answers it, with everyone in the chat.
 func (p chatPlace) view() joinResult {
-	out := joinResult{Project: p.pid, Chat: p.chat, Topic: p.topic, Seat: p.seat}
+	out := joinResult{Project: p.pid, Chat: p.chat, Topic: p.topic, Seat: p.seat, Language: node.LanguageRule}
 	for _, s := range p.n.Seats() {
 		if s.ID == p.seat {
 			out.Label = s.Label

@@ -30,7 +30,7 @@ func askCodex(t *testing.T, during func(a *testNode, spec LaunchSpec)) (*testNod
 		return s.Status != SeatRunning && (len(s.Pending) == 0 || s.Fails > 0)
 	})
 	runs := l.all()
-	if last := runs[len(runs)-1]; !strings.Contains(last.Prompt, "agent-link сам отправит его в чат ответом") || strings.Contains(last.Prompt, "--reply-to "+m.ID) {
+	if last := runs[len(runs)-1]; !strings.Contains(last.Prompt, "your final message of this turn; agent-link posts it") || strings.Contains(last.Prompt, "--reply-to "+m.ID) {
 		t.Fatalf("turn prompt %q", last.Prompt)
 	}
 	return a, codex, chat.ID, m

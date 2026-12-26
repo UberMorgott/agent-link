@@ -24,14 +24,13 @@ const (
 )
 
 // FormatUnread is one message for the model: who wrote it, where, the text
-// and what to do with it.
-func FormatUnread(m UnreadMessage) string { return formatUnread(m, false, false) }
+// and whether it asks an answer. How to answer is said once per delivery
+// (replyLines).
+func FormatUnread(m UnreadMessage) string { return formatUnread(m, false) }
 
-// formatUnread is FormatUnread; auto for a seat's turn run by the node, which
-// posts the turn's final answer as the reply to a message that asks it
-// (answerSeatAsks): the agent answers in plain text, no agentlink send. mcp
-// names the MCP tools instead of the CLI (RenderRequest.MCP).
-func formatUnread(m UnreadMessage, auto, mcp bool) string {
+// formatUnread is FormatUnread; mcp names the MCP tools instead of the CLI
+// (RenderRequest.MCP).
+func formatUnread(m UnreadMessage, mcp bool) string {
 	if m.EndedAgent {
 		return EndedAgentPointer(m)
 	}
@@ -40,50 +39,75 @@ func formatUnread(m UnreadMessage, auto, mcp bool) string {
 	from := AuthorName(m.Message)
 	switch {
 	case m.OwnHuman:
-		fmt.Fprintf(&b, "Ваш человек написал всем (%s, чат %s, id %s) — к сведению, отвечать не нужно:\n", at, m.ChatID, m.ID)
+		fmt.Fprintf(&b, "Your person wrote to everyone (%s, chat %s, id %s); information only, do not reply:\n", at, m.ChatID, m.ID)
 	case m.ChatID != "":
-		fmt.Fprintf(&b, "От %s (%s) в чате %s (участники: %s), id %s, %s:\n", from, authorKind(m.AuthorKind), m.ChatID, strings.Join(m.Participants, ", "), m.ID, at)
+		fmt.Fprintf(&b, "From %s (%s), chat %s (members: %s), id %s, %s:\n", from, authorKind(m.AuthorKind), m.ChatID, strings.Join(m.Participants, ", "), m.ID, at)
 	default:
-		fmt.Fprintf(&b, "От %s (%s), id %s, %s:\n", from, authorKind(m.AuthorKind), m.ID, at)
+		fmt.Fprintf(&b, "From %s (%s), id %s, %s:\n", from, authorKind(m.AuthorKind), m.ID, at)
 	}
 	b.WriteString(capBody(m, mcp))
 	b.WriteString("\n")
 	b.WriteString(attachmentLines(m.Attachments))
-	if m.OwnHuman {
-		return b.String()
-	}
-	cli := cliCommand(cliExecutable())
-	reply := fmt.Sprintf("%s send --to %s --reply-to %s --body-file <файл>", cli, m.From, m.ID)
-	if m.ChatID != "" {
-		reply = fmt.Sprintf("%s send --chat %s --reply-to %s --body-file <файл>", cli, m.ChatID, m.ID)
-	}
-	if mcp {
-		reply = fmt.Sprintf("MCP-инструмент agentlink send {%s, body: <текст>}", mcpTarget(m))
-	}
 	switch {
+	case m.OwnHuman:
 	case m.Assigned == "worker":
-		b.WriteString("Это уже обрабатывает агент-обработчик этого узла — не отвечайте.\n")
+		b.WriteString("This node's worker handles it: do not reply.\n")
 	case m.Paused:
-		b.WriteString("К сведению, ответ не требуется.\n")
-	case m.AsksYou && auto:
-		b.WriteString("Просит ответа от вас. Ответ — ваше итоговое сообщение в этом ходе: agent-link сам отправит его в чат ответом на это сообщение. " +
-			"Для ответа agentlink send не запускайте (иначе ответ уйдёт дважды); send — только чтобы спросить другого агента.\n")
+		b.WriteString("Information only, no reply needed.\n")
 	case m.AsksYou:
-		fmt.Fprintf(&b, "Просит ответа от вас. Ответить: %s\n", reply)
+		b.WriteString("Asks you: reply.\n")
 	default:
-		fmt.Fprintf(&b, "К сведению, ответ не обязателен. Ответить: %s\n", reply)
+		b.WriteString("Information only, reply optional.\n")
 	}
 	return b.String()
 }
 
-// mcpTarget is the arguments of the MCP send tool that address a reply to m;
-// it takes no project, a chat's id finds it.
-func mcpTarget(m UnreadMessage) string {
-	to := fmt.Sprintf("to: %q", m.From)
-	if m.ChatID != "" {
-		to = fmt.Sprintf("chat: %q", m.ChatID)
+// replyLines is how to answer msgs, once per delivery: the MCP send tool and,
+// unless mcp, the CLI for a session without it. The MCP call has each value they
+// share written out, the CLI names them only (ids cost tokens). auto: a seat's turn run by the node, which posts the turn's final
+// answer as the reply to the messages that ask it (answerSeatAsks). "" when
+// nothing may be answered.
+func replyLines(msgs []UnreadMessage, auto, mcp bool) string {
+	var b strings.Builder
+	var chats, plain []UnreadMessage
+	asked := false
+	for _, m := range msgs {
+		switch {
+		case m.EndedAgent || m.OwnHuman || m.Paused || m.Assigned == "worker":
+		case m.AsksYou && auto:
+			asked = true
+		case m.ChatID != "":
+			chats = append(chats, m)
+		default:
+			plain = append(plain, m)
+		}
 	}
-	return to + fmt.Sprintf(", reply_to: %q", m.ID)
+	if asked {
+		b.WriteString("Reply to what asks you = your final message of this turn; agent-link posts it. Do not use agentlink send for it (it would go twice), only to ask another agent.\n")
+	}
+	line := func(msgs []UnreadMessage, arg, unknown string, target func(UnreadMessage) string) {
+		if len(msgs) == 0 {
+			return
+		}
+		to, id := target(msgs[0]), msgs[0].ID
+		if len(msgs) > 1 {
+			id = "<id>"
+		}
+		if slices.ContainsFunc(msgs, func(m UnreadMessage) bool { return target(m) != to }) {
+			to = unknown
+		}
+		fmt.Fprintf(&b, "Reply: agentlink MCP tool send {%s: %q, reply_to: %q, body}", arg, to, id)
+		if !mcp {
+			fmt.Fprintf(&b, "; no MCP: %s send --%s %s --reply-to <id> --body-file <file>", cliCommand(cliExecutable()), arg, unknown)
+		}
+		b.WriteString("\n")
+	}
+	line(chats, "chat", "<chat>", func(m UnreadMessage) string { return m.ChatID })
+	line(plain, "to", "<sender>", func(m UnreadMessage) string { return m.From })
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n" + b.String() + languageReminder + "\n"
 }
 
 // FitUnread is how many of msgs, from the first, fit FormatBudget runes
@@ -110,16 +134,17 @@ func WakePrompt(msgs []UnreadMessage, rest int, folder, token string) string {
 }
 
 // wakePrompt is WakePrompt; auto for a seat's turn run by the node
-// (formatUnread).
+// (replyLines).
 func wakePrompt(msgs []UnreadMessage, rest int, folder, token string, auto bool) string {
 	var t strings.Builder
-	fmt.Fprintf(&t, "agent-link: новые сообщения (%d). Вся переписка остаётся в истории чата. %s\n", len(msgs), WakeMarker(token))
+	fmt.Fprintf(&t, "agent-link: new messages (%d). The chat history keeps them all. %s\n", len(msgs), WakeMarker(token))
 	for _, m := range msgs {
 		t.WriteString("\n")
-		t.WriteString(formatUnread(m, auto, false))
+		t.WriteString(formatUnread(m, false))
 	}
+	t.WriteString(replyLines(msgs, auto, false))
 	if rest > 0 {
-		fmt.Fprintf(&t, "\nЕщё %d непрочитанных: %s\n", rest, UnreadCommand(folder, msgs))
+		fmt.Fprintf(&t, "\n%d more unread: %s\n", rest, UnreadCommand(folder, msgs))
 	}
 	t.WriteString(PowerShellNote(cliExecutable()))
 	return strings.TrimRight(t.String(), "\n")
@@ -153,7 +178,7 @@ func PowerShellNote(exe string) string {
 	if exe == "" {
 		return ""
 	}
-	return "\n(в PowerShell начинайте команды с &: & " + cliCommand(exe) + " <команда>)\n"
+	return "\n(PowerShell: start these commands with &)\n"
 }
 
 // WakeMarker is the line part by which a wake prompt with token is known.
@@ -168,9 +193,9 @@ func WokenBy(prompt string, m UnreadMessage) bool {
 
 // ReplyTextNote tells an agent how a message's text reaches agentlink intact:
 // never on the command line, where the shell rewrites quotes ("" → ") and
-// splits the text. FormatUnread's reply line only names --body-file (the
-// hooks' budget); a seat's introduction says it in full.
-const ReplyTextNote = "(или MCP-инструмент agentlink send; текст — только файлом или через MCP, не в --body: оболочка портит кавычки)"
+// splits the text. A delivery's reply line only names --body-file (the hooks'
+// budget); a seat's introduction says it in full.
+const ReplyTextNote = "(text by MCP or file only, never --body: the shell breaks quotes)"
 
 // AuthorName is who wrote m as people see it: its node, and the local agent
 // that wrote it ("Morgott · Codex").
@@ -184,13 +209,13 @@ func AuthorName(m Message) string {
 func authorKind(k string) string {
 	switch k {
 	case "human":
-		return "человек"
+		return "person"
 	case "agent":
-		return "агент"
+		return "agent"
 	case "worker":
-		return "агент-обработчик"
+		return "worker agent"
 	}
-	return "автор не указан"
+	return "author unknown"
 }
 
 // attachmentLines lists a message's attachments by absolute path, for the
@@ -200,10 +225,10 @@ func attachmentLines(atts []Attachment) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Вложения (откройте по пути: изображения и PDF — средством просмотра файлов, текст — чтением файла):\n")
+	b.WriteString("Attachments (open by path: images and PDF with the file viewer, text by reading the file):\n")
 	for _, a := range atts {
 		if a.Failed || a.Path == "" {
-			fmt.Fprintf(&b, "- %s — не получено\n", a.Name)
+			fmt.Fprintf(&b, "- %s: not received\n", a.Name)
 			continue
 		}
 		fmt.Fprintf(&b, "- %s (%s, %s)\n", a.Path, a.MIME, sizeText(a.Size))
@@ -211,15 +236,15 @@ func attachmentLines(atts []Attachment) string {
 	return b.String()
 }
 
-// sizeText is a byte count for people: 512 Б, 12 КБ, 3.4 МБ.
+// sizeText is a byte count: 512 B, 12 KB, 3.4 MB.
 func sizeText(n int64) string {
 	switch {
 	case n < 1<<10:
-		return fmt.Sprintf("%d Б", n)
+		return fmt.Sprintf("%d B", n)
 	case n < 1<<20:
-		return fmt.Sprintf("%d КБ", n>>10)
+		return fmt.Sprintf("%d KB", n>>10)
 	}
-	return fmt.Sprintf("%.1f МБ", float64(n)/(1<<20))
+	return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 }
 
 // capBody cuts a long body, pointing at the command that shows all of it. The
@@ -233,9 +258,9 @@ func capBody(m UnreadMessage, mcp bool) string {
 	if m.ChatID != "" {
 		full = cliCommand(cliExecutable()) + " chat history --chat " + m.ChatID
 		if mcp {
-			full = fmt.Sprintf("MCP-инструмент agentlink history {chat: %q}", m.ChatID)
+			full = fmt.Sprintf("agentlink MCP tool history {chat: %q}", m.ChatID)
 		}
 	}
 	r := []rune(body)
-	return string(r[:FormatMaxBody]) + fmt.Sprintf("\n[… обрезано, всего %d символов; полностью: %s]", len(r), full)
+	return string(r[:FormatMaxBody]) + fmt.Sprintf("\n[… cut, %d characters in all; full text: %s]", len(r), full)
 }

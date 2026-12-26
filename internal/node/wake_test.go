@@ -273,9 +273,9 @@ func TestWakeIdleQueueSession(t *testing.T) {
 	reg(true)
 	first, _ := a.Unread("", "", 10)
 	// The prompt is a pointer: where to fetch, no message of its own.
-	if s := wake(); !s.Woken || w.count() != 1 || !strings.HasPrefix(w.calls[0], home+"|s-q|agent-link: для этой сессии есть новые сообщения; их текста здесь нет. [agent-link wake p-") ||
+	if s := wake(); !s.Woken || w.count() != 1 || !strings.HasPrefix(w.calls[0], home+"|s-q|agent-link: new messages wait for this session; their text is not here. [agent-link wake p-") ||
 		!strings.Contains(w.calls[0], "[pointer for] wake up") || strings.Contains(w.texts[0], "wake up") || strings.Contains(w.texts[0], first.Messages[0].ID) ||
-		!strings.Contains(w.texts[0], "инструмент unread MCP-сервера agentlink") || !strings.Contains(w.texts[0], " chat unread --session s-q\n") || strings.Contains(w.texts[0], dir) {
+		!strings.Contains(w.texts[0], "tool unread of MCP server agentlink") || !strings.Contains(w.texts[0], " chat unread --session s-q\n") || strings.Contains(w.texts[0], dir) {
 		t.Fatalf("idle session: %+v %v", s, w.calls)
 	}
 	reg(true) // a heartbeat of the same idle period
@@ -453,7 +453,7 @@ func TestWakePromptCapAndLapse(t *testing.T) {
 		t.Fatalf("wakes %v", w.calls)
 	}
 	text := w.calls[0]
-	if !strings.Contains(text, "новые сообщения;") || strings.Contains(w.texts[0], long) {
+	if !strings.Contains(text, "new messages wait") || strings.Contains(w.texts[0], long) {
 		t.Fatalf("text %q", text)
 	}
 	for i := range 4 {
@@ -562,7 +562,7 @@ func TestWakePromptCapAndLapse(t *testing.T) {
 	hookSilence(a.Node, "s-q", pointerLostWait+time.Second)
 	a.wakeIdle(context.Background())
 	if l := leasedTo("m5 "); w.count() != 2 || l.State != LeaseLeased || l.Token == token || l.Token != wakeTokenOf(w.texts[1]) || l.Attempts != 1 ||
-		!strings.Contains(w.calls[1], "новые сообщения;") {
+		!strings.Contains(w.calls[1], "new messages wait") {
 		t.Fatalf("new idle period not woken: %d %+v", w.count(), l)
 	}
 	if l := leasedTo("m0 "); l.State != LeaseRetry || l.Reason != reasonLost || l.Attempts != 1 {
@@ -580,8 +580,8 @@ func TestWakePromptFormat(t *testing.T) {
 	m := UnreadMessage{AsksYou: true}
 	m.ID, m.ChatID, m.From, m.AuthorKind, m.Body, m.Participants = "id1", "c1", "KPECTIK", "agent", "hello", []string{"KPECTIK", "me"}
 	got := WakePrompt([]UnreadMessage{m}, 0, `C:\p`, "tok1")
-	want := "agent-link: новые сообщения (1). Вся переписка остаётся в истории чата. [agent-link wake tok1]\n\n" + FormatUnread(m) + PowerShellNote(`C:\apps\agentlink.exe`)
-	if got != strings.TrimRight(want, "\n") || !strings.Contains(got, `"C:\apps\agentlink.exe" send --chat c1 --reply-to id1`) {
+	want := "agent-link: new messages (1). The chat history keeps them all. [agent-link wake tok1]\n\n" + FormatUnread(m) + replyLines([]UnreadMessage{m}, false, false) + PowerShellNote(`C:\apps\agentlink.exe`)
+	if got != strings.TrimRight(want, "\n") || !strings.Contains(got, `"C:\apps\agentlink.exe" send --chat <chat> --reply-to <id>`) {
 		t.Fatalf("got %q", got)
 	}
 	// Only the prompt of that wake acknowledges the message.

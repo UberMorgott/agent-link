@@ -600,7 +600,7 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 	}
 	err = apiJSON(ctx, http.MethodPost, apiURL(cfg, path, nil), req, &result)
 	if err == nil && result.HoldReason != "" {
-		result.Held, result.Note = true, node.HoldText(result.HoldReason)
+		result.Held, result.Note = true, cmp.Or(result.Note, node.HoldNote(result.HoldReason))
 	}
 	if err != nil || async || result.Queued || result.Held {
 		return result, err
@@ -625,7 +625,7 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 	if resp.StatusCode == http.StatusConflict {
 		var held discussHeld
 		if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&held) == nil && held.HoldReason != "" {
-			result.Held, result.HoldReason, result.Note = true, held.HoldReason, cmp.Or(held.Error, node.HoldText(held.HoldReason))
+			result.Held, result.HoldReason, result.Note = true, held.HoldReason, cmp.Or(held.Error, node.HoldNote(held.HoldReason))
 			result.SeatError, result.RetryAt = held.SeatError, held.RetryAt
 			return result, nil
 		}
@@ -1026,7 +1026,7 @@ func send(ctx context.Context, cfg config.Config, a sendArgs, stdout, stderr io.
 	}
 	if m.HoldReason != "" {
 		// stdout stays the id alone; nobody answers it automatically.
-		_, _ = fmt.Fprintln(stderr, "held: "+node.HoldText(m.HoldReason))
+		_, _ = fmt.Fprintln(stderr, "held: "+node.HoldNote(m.HoldReason))
 	}
 	for _, d := range m.SeatDelivery {
 		_, _ = fmt.Fprintln(stderr, strings.TrimSuffix(d.Label+": "+d.State+": "+d.Reason, ": "))

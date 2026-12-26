@@ -470,6 +470,9 @@ func (n *Node) ChatRoutes(mux *http.ServeMux, prefix string, withClose bool, fai
 			}
 		}
 		msgs, err := n.ChatMessages(r.PathValue("id"), nums[0], nums[1], int(min(nums[2], 1000)))
+		for i := range msgs { // agents read it here, people in the app
+			msgs[i].SeatDelivery = forAgent(msgs[i].SeatDelivery)
+		}
 		reply(w, msgs, err)
 	})
 	if withClose {

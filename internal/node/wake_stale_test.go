@@ -430,7 +430,7 @@ func TestWakeFitSkipsFailedMessages(t *testing.T) {
 	q.reg(true)
 	q.pass()
 	if text := q.lastWake(); q.w.count() != 2 || !strings.Contains(text, "[pointer for] m2 ") || strings.Contains(text, "m0 ") || strings.Contains(text, "m1 ") ||
-		!strings.Contains(text, "новые сообщения;") {
+		!strings.Contains(text, "new messages wait") {
 		t.Fatalf("the failed messages kept the newer one out: %v", q.w.calls)
 	}
 }

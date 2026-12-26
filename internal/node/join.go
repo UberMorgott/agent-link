@@ -363,7 +363,8 @@ const (
 
 // SeatDelivery is how this node's own message reached one of the seats it
 // asks: delivered once the seat's session or turn acknowledged it, failed when
-// its attempts are exhausted or the seat left the chat before it did. Reason is shown to a person as it is.
+// its attempts are exhausted or the seat left the chat before it did. Reason is
+// worded for a person; the API an agent calls answers with agentReason of it.
 type SeatDelivery struct {
 	Seat   string `json:"seat"`
 	Label  string `json:"label"`
@@ -387,14 +388,15 @@ func (n *Node) seatDelivery(r chatRecord) []SeatDelivery {
 		if d, ok := n.seatPendingState(id, r.Message); ok {
 			out = append(out, d)
 		} else if label, ok := r.SeatLeft[id]; ok {
-			out = append(out, SeatDelivery{Seat: id, Label: label, State: SeatDeliveryFailed, Reason: "вышел из чата"})
+			out = append(out, SeatDelivery{Seat: id, Label: label, State: SeatDeliveryFailed, Reason: whyLeft})
 		}
 	}
 	return out
 }
 
 // SendResult is the answer to POST /send: the message, how it reaches the
-// local agents it goes to, and a Note when it goes to none of them.
+// local agents it goes to, and a Note when it goes to none of them or is not
+// in the agents' language (LanguageNote).
 type SendResult struct {
 	Message
 	SeatDelivery []SeatDelivery `json:"seat_delivery,omitempty"`
@@ -403,11 +405,11 @@ type SendResult struct {
 
 // noteNobody: only asked seats and the author of the message replied to get a
 // message, so one that names nobody stays in the history.
-const noteNobody = "ни один агент это сообщение не получит, оно осталось только в истории чата; чтобы его получили, укажите ask_seats (имена или \"all\") или reply_to"
+const noteNobody = "no agent gets this message, it stays in the chat history only; to reach agents set ask_seats (labels or \"all\") or reply_to"
 
 // SendResult describes m, just sent by this node, as POST /send answers.
-func (n *Node) SendResult(m Message) SendResult {
-	res := SendResult{Message: m}
+func (n *Node) SendResult(m Message) (res SendResult) {
+	res.Message = m
 	if m.ChatID == "" || n.cfg.DisableSeats {
 		return res
 	}
@@ -415,6 +417,8 @@ func (n *Node) SendResult(m Message) SendResult {
 	if !ok {
 		return res
 	}
+	defer func() { res.SeatDelivery = forAgent(res.SeatDelivery) }()
+	res.Note = n.LanguageNote(m)
 	res.SeatDelivery = n.seatDelivery(r)
 	author := n.repliedSeat(m.ReplyTo) // informed by a reply (deliverToSeats)
 	if author != "" && !slices.Contains(m.AskSeats, author) {
@@ -462,30 +466,30 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 	l, _ := n.leases.get(leaseKey(seat, m.ID))
 	switch {
 	case l.Failed || c.needsHuman():
-		d.State, d.Reason = SeatDeliveryFailed, "не удалось передать, попытки исчерпаны"
+		d.State, d.Reason = SeatDeliveryFailed, whyExhausted
 		if failure != "" {
 			d.Reason += ": " + failure
 		}
 	case c.Stopped:
-		d.Reason = "агент остановлен"
+		d.Reason = whyStopped
 	case n.Stopped():
-		d.Reason = "агенты на паузе"
+		d.Reason = whyPaused
 	case n.seatPaused(p, m):
 		d.Reason = HoldText(HoldAutoLimit)
 	case c.Joined:
 		d.Reason = n.joinedReason(c.SessionID)
 	case queued:
-		d.Reason = "ждёт свободного места для запуска"
+		d.Reason = whySlot
 	case running:
-		d.Reason = "агент работает"
+		d.Reason = whyRunning
 	case busy && c.Provider == ProviderAgy && errors.Is(agyPresence(agyHome(), c.SessionID), errAgyUnsure):
-		d.Reason = "не удалось проверить, не открыт ли сеанс в другом окне — получит, когда это станет ясно"
+		d.Reason = whyUnsure
 	case busy:
-		d.Reason = "сеанс открыт в приложении агента"
+		d.Reason = whyOpen
 	case c.Fails > 0:
-		d.Reason = "запуск не удался, будет повтор"
+		d.Reason = whyRetry
 	default:
-		d.Reason = "ждёт запуска агента"
+		d.Reason = whyStarting
 	}
 	return d, true
 }
@@ -495,15 +499,15 @@ func (n *Node) joinedReason(sid string) string {
 	s, live := n.SessionLive(sid)
 	switch {
 	case !live:
-		return "сеанс не на связи — получит, когда его откроют"
+		return whyOffline
 	case !s.Idle:
-		return "сеанс занят — получит на ближайшем шаге"
+		return whyBusy
 	case n.nudger != nil && s.Terminal != "":
 		return n.nudgeReason(sid)
 	case s.Wake == WakeNextEvent && !s.Inbox:
-		return "сеанс ждёт своего человека — получит при следующем обращении"
+		return whyPerson
 	}
-	return "сеанс сейчас разбудят"
+	return nudgeWaits
 }
 
 // AnswersAlone reports whether joined session sid takes a message without its
@@ -515,11 +519,12 @@ func (n *Node) AnswersAlone(sid string) bool {
 }
 
 // SeatUnreachable is why joined seat takes nothing now, its session being out
-// of contact; "" while it is live, or for a seat the node runs.
+// of contact, in an agent's words; "" while it is live, or for a seat the node
+// runs.
 func (n *Node) SeatUnreachable(seat string) string {
 	for _, s := range n.Seats() {
 		if s.ID == seat && s.Joined && s.Status == SeatOffline {
-			return n.joinedReason(s.SessionID)
+			return agentReason(n.joinedReason(s.SessionID))
 		}
 	}
 	return ""
