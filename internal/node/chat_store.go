@@ -97,6 +97,9 @@ type chatRecord struct {
 	AbandonedAt time.Time `json:"abandoned_at,omitzero"`
 	// Receipts: on this node's own messages, the latest receipt per recipient.
 	Receipts map[string]Receipt `json:"receipts,omitempty"`
+	// SeatRead: on this node's own messages, the asked seats that acknowledged
+	// it, with the label each had then (seatDelivery).
+	SeatRead map[string]string `json:"seat_read,omitempty"`
 	// Attempts: on this node's own messages, the latest delivery attempt
 	// events per recipient (at most maxAttemptsKept each), oldest first.
 	Attempts map[string][]Attempt `json:"attempts,omitempty"`
@@ -701,6 +704,25 @@ func (cs *chatStore) applyReceipt(peer string, rc Receipt) (bool, error) {
 			r.Receipts = map[string]Receipt{}
 		}
 		r.Receipts[peer] = rc
+		return true
+	})
+	return changed, err
+}
+
+// seatRead records that seat (label), asked by this node's message id,
+// acknowledged it. It reports whether anything changed.
+func (cs *chatStore) seatRead(id, seat, label string) (bool, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	_, changed, err := cs.updateLocked(id, func(r *chatRecord) bool {
+		if _, ok := r.SeatRead[seat]; ok || !slices.Contains(r.Message.AskSeats, seat) {
+			return false
+		}
+		r.SeatRead = maps.Clone(r.SeatRead)
+		if r.SeatRead == nil {
+			r.SeatRead = map[string]string{}
+		}
+		r.SeatRead[seat] = label
 		return true
 	})
 	return changed, err

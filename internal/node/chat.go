@@ -181,6 +181,8 @@ type ChatMessage struct {
 	Direction string     `json:"direction"`          // "in" or "out"
 	Held      bool       `json:"held,omitempty"`     // deprecated: always false; kept for API compatibility
 	Delivery  []Delivery `json:"delivery,omitempty"` // out only
+	// SeatDelivery is how it reached the seats it asks (out only).
+	SeatDelivery []SeatDelivery `json:"seat_delivery,omitempty"`
 	// Unread: this node's sessions have not acknowledged it (see Ack). A
 	// browser showing it does not change that.
 	Unread bool `json:"unread,omitempty"`
@@ -1815,6 +1817,7 @@ func (n *Node) chatMessage(c Chat, r chatRecord) ChatMessage {
 		if r.Message.Kind != "" {
 			return cm
 		}
+		cm.SeatDelivery = n.seatDelivery(r)
 		replied := n.chats.repliedBy(r.Message.ID)
 		for i, p := range c.Participants {
 			if p == n.cfg.Node || !c.owes(p, r.Seq) {

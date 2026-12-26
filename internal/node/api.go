@@ -121,6 +121,13 @@ func (n *Node) SendRequest(req SendRequest) (Message, error) {
 			n.log.Warn("record sending session", "id", m.ID, "err", serr)
 		}
 	}
+	if err == nil && req.ReplyTo != "" && n.JoinedSeat(req.SessionID) != "" && n.seatPendingFor(req.SessionID, req.ReplyTo) != "" {
+		// An open session answers what it read itself (history, unread): the
+		// answer is the proof it has the message.
+		if _, aerr := n.Ack("", AckRequest{IDs: []string{req.ReplyTo}, SessionID: req.SessionID}); aerr != nil {
+			n.log.Warn("acknowledge an answered message", "id", req.ReplyTo, "err", aerr)
+		}
+	}
 	if err == nil && req.ReplyTo != "" && req.Parent != req.ReplyTo && n.onLocalReply != nil {
 		n.onLocalReply(req.ReplyTo)
 	}

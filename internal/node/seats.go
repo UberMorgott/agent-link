@@ -1,7 +1,6 @@
 package node
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -52,7 +51,7 @@ const (
 	SeatActive     = "active"      // its session is live and in a turn
 	SeatIdle       = "idle"        // its session is live and waits
 	SeatRunning    = "running"     // the node runs a turn of it
-	SeatOffline    = "closed"      // no live session: the node runs it for a message
+	SeatOffline    = "closed"      // no live session: the node runs it for a message (a joined one is out of contact)
 	SeatStopped    = "stopped"     // stopped by the person
 	SeatBusy       = "busy"        // open in the agent's app: its messages wait for its hooks
 	SeatNeedsHuman = "needs_human" // its turns kept failing (a new message or Start runs it again), or every message's lease failed (Start runs them again)
@@ -80,6 +79,9 @@ type Seat struct {
 	SessionID string    `json:"session_id,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	Stopped   bool      `json:"stopped,omitempty"`
+	// Joined: an open session of a person that joined the chat itself
+	// (JoinSeat): the node never runs, resumes or archives it.
+	Joined bool `json:"joined,omitempty"`
 	// Pending are the messages for it not yet acknowledged, oldest first.
 	Pending []SeatPending `json:"pending,omitempty"`
 	// LastTurn is when the node's last turn of it ended (seatOccupied); Fails
@@ -150,6 +152,9 @@ type seatStore struct {
 	gated, lent map[string]bool
 	// doing: what each running node turn does (its agent's stream: setSeatDoing).
 	doing map[string]agentDoing
+	// waiting: per seat, the messages whose answers its discuss calls wait for
+	// (WaitForReply).
+	waiting map[string][]Message
 	// ran: the model and reasoning effort each seat's latest turn ran with, as
 	// its agent reported them (setSeatRan); stamped on the seat's messages.
 	ran map[string]AgentRef
@@ -166,7 +171,7 @@ func seatKey(seat, id string) string { return seat + "/" + id }
 func openSeats(dir string) (*seatStore, error) {
 	st := &seatStore{path: filepath.Join(dir, "seats.json"), run: map[string]context.CancelFunc{}, queued: map[string]bool{}, errs: map[string]string{},
 		busy: map[string]bool{}, quiet: map[string]bool{}, deferred: map[string]bool{}, marks: map[string]hold{}, pauseLogged: map[string]bool{},
-		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, ran: map[string]AgentRef{}}
+		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, waiting: map[string][]Message{}, ran: map[string]AgentRef{}}
 	if _, err := readRecord(st.path, &st.seats, &st.bad); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -235,6 +240,8 @@ func (n *Node) Seats() []SeatView {
 			v.Status = SeatIdle
 		case l.ok:
 			v.Status = SeatActive
+		case s.Joined:
+			v.Status = SeatOffline
 		case s.needsHuman():
 			v.Status = SeatNeedsHuman
 		case st.busy[s.ID] && len(s.Pending) > 0:
@@ -247,7 +254,7 @@ func (n *Node) Seats() []SeatView {
 	st.mu.Unlock()
 	for i := range out {
 		switch {
-		case out[i].Status != SeatOffline && out[i].Status != SeatBusy:
+		case out[i].Joined || out[i].Status != SeatOffline && out[i].Status != SeatBusy:
 		case n.seatAllFailed(out[i].ID, out[i].Pending):
 			out[i].Status = SeatNeedsHuman
 		case out[i].Status == SeatOffline && n.seatAllPaused(out[i].Pending):
@@ -310,8 +317,8 @@ func (n *Node) seatAllPaused(pend []SeatPending) bool {
 	return true
 }
 
-// seatLabel is label cleaned, or the provider's name (numbered when taken).
-func seatLabel(label, provider string, taken func(string) bool) (string, error) {
+// seatLabel is label cleaned, or base (numbered when taken).
+func seatLabel(label, base string, taken func(string) bool) (string, error) {
 	label = strings.TrimSpace(label)
 	if label != "" {
 		if utf8.RuneCountInString(label) > 32 || strings.ContainsAny(label, ",\n\r\t@") {
@@ -322,7 +329,6 @@ func seatLabel(label, provider string, taken func(string) bool) (string, error) 
 		}
 		return label, nil
 	}
-	base := ProviderName(provider)
 	for i := 1; ; i++ {
 		l := base
 		if i > 1 {
@@ -374,15 +380,15 @@ func (n *Node) AddSeat(req SeatRequest) (SeatView, error) {
 		return SeatView{}, fmt.Errorf("%w: provider must be %q, %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex, ProviderAgy)
 	}
 	req.Provider = provider
+	n.makeRoomForSeat()
 	st := n.seats
 	st.mu.Lock()
 	if len(st.seats) >= maxSeats {
 		st.mu.Unlock()
 		return SeatView{}, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
 	}
-	label, err := seatLabel(req.Label, req.Provider, func(l string) bool {
-		return slices.ContainsFunc(st.seats, func(s *Seat) bool { return strings.EqualFold(s.Label, l) || s.ID == l })
-	})
+	label, err := seatLabel(req.Label, ProviderName(req.Provider), st.takenLocked)
+
 	if err != nil {
 		st.mu.Unlock()
 		return SeatView{}, err
@@ -407,7 +413,8 @@ func (n *Node) AddSeat(req SeatRequest) (SeatView, error) {
 
 // StartSeat lets seat id run again (after StopSeat or a failed turn). A seat
 // without a session gets one: a turn with its introduction (and its pending
-// messages). open shows the session in the desktop app.
+// messages). open shows the session in the desktop app. A joined seat only gets
+// its messages again: its session takes them.
 func (n *Node) StartSeat(id string, open bool) (SeatView, error) {
 	if n.cfg.DisableSeats {
 		return SeatView{}, ErrSeatsDisabled
@@ -434,7 +441,7 @@ func (n *Node) StartSeat(id string, open bool) (SeatView, error) {
 	}
 	// The person decides: a message whose lease failed runs again.
 	n.forgetSeatLeases(id, pend)
-	if n.Stopped() {
+	if seat.Joined || n.Stopped() {
 		// A seat added or resumed during the global pause keeps its place.
 		// seatsDue starts its introduction (or pending work) after resume.
 		n.changed("seats")
@@ -548,7 +555,7 @@ func (q *archiveQueue) wakeLocked() chan struct{} {
 // archiveSeatSessions queues the archival of the Codex threads of seats that
 // leave this node (RemoveSeat, Leave): nothing resumes them any more, so they
 // would only pile up in the Codex app's sidebar. archiveLoop runs it. A Claude
-// session is left as it is; with a launcher that archives nothing, nothing is
+// session is left as it is, so is a joined one, the person's own; with a launcher that archives nothing, nothing is
 // queued.
 func (n *Node) archiveSeatSessions(seats []Seat) {
 	if _, ok := n.launcher.(ThreadArchiver); !ok {
@@ -556,7 +563,7 @@ func (n *Node) archiveSeatSessions(seats []Seat) {
 	}
 	var job archiveJob
 	for _, s := range seats {
-		if s.Provider == ProviderCodex && s.SessionID != "" {
+		if s.Provider == ProviderCodex && s.SessionID != "" && !s.Joined {
 			job.ids = append(job.ids, s.SessionID)
 			job.of = append(job.of, s.ID)
 		}
@@ -821,7 +828,7 @@ func (n *Node) resolveSeats(names []string, except string) ([]string, error) {
 // waits upstream for this very answer, so asking it would wait until the
 // timeout. "" when none fits: the caller adds a seat. Past the hop limit the
 // message waits for a person (no seat answers it automatically), so any other
-// seat of provider may keep it.
+// seat of provider may keep it. A joined seat comes first (joinedForLocked).
 func (n *Node) DiscussSeat(provider, chat string, req SendRequest) (string, error) {
 	agent, err := n.senderAgent(req)
 	if err != nil {
@@ -839,13 +846,14 @@ func (n *Node) DiscussSeat(provider, chat string, req SendRequest) (string, erro
 	st := n.seats
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if id, err := st.joinedForLocked(provider, sender, m.RootID, held); id != "" || err != nil {
+		return id, err
+	}
 	for _, s := range st.seats {
-		if s.Provider != provider || s.ID == sender {
+		if s.Joined || s.Provider != provider || s.ID == sender {
 			continue
 		}
-		if !held && m.RootID != "" && st.run[s.ID] != nil && slices.ContainsFunc(st.handling[s.ID], func(h Message) bool {
-			return cmp.Or(h.RootID, h.ID) == m.RootID
-		}) {
+		if !held && m.RootID != "" && st.run[s.ID] != nil && inChain(st.handling[s.ID], m.RootID) {
 			continue
 		}
 		return s.ID, nil
@@ -878,6 +886,9 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 		return SeatAskState{}
 	}
 	out := SeatAskState{Error: st.errs[s.ID]}
+	if s.Joined {
+		out.Error = "the open session never took the message"
+	}
 	if !s.needsHuman() {
 		out.RetryAt = s.RetryAt
 	}
@@ -1093,7 +1104,7 @@ func (n *Node) seatMessage(seat string, p SeatPending) (UnreadMessage, string, b
 		return UnreadMessage{}, "", false
 	}
 	um := UnreadMessage{ChatMessage: n.chatMessage(c, rec), ReceivedAt: p.At, ForSeat: seat}
-	um.Direction, um.Unread, um.OwnHuman, um.Delivery = "in", true, false, nil
+	um.Direction, um.Unread, um.OwnHuman, um.Delivery, um.SeatDelivery = "in", true, false, nil, nil
 	um.Paused = n.seatPaused(p, rec.Message)
 	um.AsksYou = p.Ask && !um.Paused
 	n.materialize(&um.Message, c.Area)
@@ -1245,11 +1256,13 @@ func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 	if len(done) > 0 {
 		err = st.saveLocked()
 	}
+	id, label := s.ID, s.Label
 	st.mu.Unlock()
 	if err != nil {
 		n.log.Warn("save seats", "err", err)
 	}
 	if len(done) > 0 {
+		n.noteSeatRead(id, label, done)
 		n.changed("seats")
 	}
 	return done
@@ -1258,7 +1271,8 @@ func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 // seatsDue starts a turn of every seat that has messages to answer and no
 // live session to take them (its hooks and wakes do then): not stopped, not
 // running, not waiting to retry a failed turn or for a person, and its session
-// not open in the agent's app (seatOccupied: SeatBusy, its hooks deliver).
+// not open in the agent's app (seatOccupied: SeatBusy, its hooks deliver). A
+// joined seat never has one.
 // It also saves a seats.json whose last save failed.
 func (n *Node) seatsDue(ctx context.Context, now time.Time) {
 	if n.cfg.DisableSeats {
@@ -1279,7 +1293,7 @@ func (n *Node) seatsDue(ctx context.Context, now time.Time) {
 	}
 	var due []Seat
 	for _, s := range st.seats {
-		if s.Stopped || st.deferred[s.ID] || st.run[s.ID] != nil || (len(s.Pending) == 0 && s.SessionID != "") || (s.SessionID != "" && live[s.SessionID]) ||
+		if s.Joined || s.Stopped || st.deferred[s.ID] || st.run[s.ID] != nil || (len(s.Pending) == 0 && s.SessionID != "") || (s.SessionID != "" && live[s.SessionID]) ||
 			s.needsHuman() || (s.Fails > 0 && now.Before(s.RetryAt)) {
 			continue
 		}
@@ -1428,7 +1442,7 @@ func (n *Node) seatTurn(ctx context.Context, dl DirectLauncher, id string, intro
 	st.mu.Lock()
 	s := st.getLocked(id)
 	// Nothing runs while the node's agents are stopped (SetStopped).
-	if s == nil || s.Stopped || st.run[id] != nil || n.Stopped() {
+	if s == nil || s.Joined || s.Stopped || st.run[id] != nil || n.Stopped() {
 		st.mu.Unlock()
 		return false
 	}
@@ -1478,7 +1492,7 @@ func (n *Node) seatTurn(ctx context.Context, dl DirectLauncher, id string, intro
 	}
 	st.mu.Lock()
 	s = st.getLocked(id)
-	if s == nil || s.Stopped {
+	if s == nil || s.Joined || s.Stopped {
 		st.mu.Unlock()
 		return false
 	}

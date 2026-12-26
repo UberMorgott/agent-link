@@ -219,6 +219,7 @@ func (n *Node) unreadHeld(folder, session, after string, limit int, held heldPic
 	area, filter := "", folder != ""
 	if filter {
 		a, ok := n.FolderArea(folder)
+		ok = ok || !n.NeedsFolder() && n.JoinedSeat(session) != "" // as RegisterSession
 		if !ok && n.NeedsFolder() {
 			return UnreadPage{}, ErrNeedsFolder
 		}

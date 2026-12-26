@@ -162,7 +162,7 @@ func (n *Node) dormant(now time.Time) bool {
 	}
 	st := n.seats
 	st.mu.Lock()
-	busy := len(st.run) > 0 || len(st.queued) > 0 || slices.ContainsFunc(st.seats, func(s *Seat) bool { return len(s.Pending) > 0 })
+	busy := len(st.run) > 0 || len(st.queued) > 0 || slices.ContainsFunc(st.seats, func(s *Seat) bool { return !s.Joined && len(s.Pending) > 0 })
 	st.mu.Unlock()
 	if busy {
 		return false

@@ -86,11 +86,12 @@ func ToolActivity(folder, tool string, input json.RawMessage) (string, string) {
 	return "tool", "работает: " + safeName(tool, 48)
 }
 
-// agentlinkAsk matches a shell command line that runs agentlink send or discuss.
-var agentlinkAsk = regexp.MustCompile(`(?i)agentlink(\.exe|\.cmd)?["']?\s+(send|discuss)\b`)
+// agentlinkAsk matches a shell command line that runs agentlink send, discuss,
+// join or leave.
+var agentlinkAsk = regexp.MustCompile(`(?i)agentlink(\.exe|\.cmd)?["']?\s+(send|discuss|join|leave)\b`)
 
-// ShellAsk reports whether a shell command line runs agentlink send or
-// discuss, and which of the two.
+// ShellAsk reports whether a shell command line runs agentlink send,
+// discuss, join or leave, and which.
 func ShellAsk(command string) (verb string, ok bool) {
 	m := agentlinkAsk.FindStringSubmatch(command)
 	if len(m) < 3 {

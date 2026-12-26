@@ -535,6 +535,11 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		req.Wake = WakeNextEvent
 	}
 	area, ok := n.FolderArea(req.Folder)
+	if !ok && !n.NeedsFolder() && n.JoinedSeat(req.SessionID) != "" {
+		// It joined this chat from another folder (a linked worktree, another
+		// project): here it is a session of the chat's own folder.
+		req.Folder, ok = n.folders.work, true
+	}
 	switch {
 	case n.NeedsFolder():
 		return Session{}, ErrNeedsFolder
