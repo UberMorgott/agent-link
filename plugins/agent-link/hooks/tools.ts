@@ -130,11 +130,14 @@ async function send(n: NodeApi, c: Caller, e: Args): Promise<ToolAnswer> {
     ...(askSeats.length === 0 ? {} : { ask_seats: askSeats }),
     ...(c.seat === '' ? {} : { seat: c.seat }),
   })
-  const m = parse<{ id?: string; chat_id?: string; hold_reason?: string }>(res)
+  const m = parse<{ id?: string; chat_id?: string; hold_reason?: string; seat_delivery?: unknown[]; note?: string }>(res)
   if (m === undefined) return { error: errorOf(res, c.link.api) }
-  const out: Record<string, string> = { id: m.id ?? '', chat: m.chat_id ?? '' }
-  if (m.hold_reason !== undefined && m.hold_reason !== '') out.hold_reason = m.hold_reason
-  return { text: JSON.stringify(out), sent: { chat: out.chat ?? '', id: out.id ?? '' } }
+  const sent = { id: m.id ?? '', chat: m.chat_id ?? '' }
+  const out: Record<string, unknown> = { ...sent }
+  if (m.hold_reason) out.hold_reason = m.hold_reason
+  if (m.seat_delivery?.length) out.seat_delivery = m.seat_delivery
+  if (m.note) out.note = m.note
+  return { text: JSON.stringify(out), sent }
 }
 
 /** main.discussResult, the fields the node answers and this call adds. */

@@ -122,6 +122,12 @@ test('send writes into a chat, to a member or a new chat, attachments by path', 
   // Held: nobody answers it automatically, and the caller hears so.
   w.answer.set('/send', () => ({ status: 200, body: { id: 'm-held', chat_id: 'c-1', hold_reason: 'auto_limit' } }))
   expect(await call($, 'send', { chat: 'c-1', body: 'again' })).toBe('{"id":"m-held","chat":"c-1","hold_reason":"auto_limit"}')
+  // Who gets it, or that nobody does.
+  const delivery = [{ seat: 's-1', label: 'Codex', state: 'queued' }]
+  w.answer.set('/send', () => ({ status: 200, body: { id: 'm-1', chat_id: 'c-1', seat_delivery: delivery } }))
+  expect(JSON.parse(await call($, 'send', { chat: 'c-1', body: 'q', ask_seats: ['Codex'] }))).toEqual({ id: 'm-1', chat: 'c-1', seat_delivery: delivery })
+  w.answer.set('/send', () => ({ status: 200, body: { id: 'm-2', chat_id: 'c-1', note: 'nobody' } }))
+  expect(await call($, 'send', { chat: 'c-1', body: 'fyi' })).toBe('{"id":"m-2","chat":"c-1","note":"nobody"}')
   w.answer.set('/send', () => ({ status: 400, body: { error: 'unknown chat c-0' } }))
   expect(await call($, 'send', { chat: 'c-0', body: 'x' })).toBe('ERROR unknown chat c-0')
 })
