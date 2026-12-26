@@ -343,7 +343,7 @@ error whose text is the API's message.
 | `chats` | `project?`, `archive?`, `legacy?` | `chat list` |
 | `history` | `chat`, `limit?` (50), `before_seq?`, `after_seq?` | `chat history` |
 | `unread` | `folder?`, `project?`, `limit?` (50), `after?` | `chat unread`, as one `{messages, total, next}` object; never marks read, but for a Codex session the node wakes (`wake: "queue"`): its own call is the delivery (`delivered: true`, read) |
-| `send` | exactly one of `chat` / `to` / `new_chat_with[]`, `body`, `ask?[]`, `ask_seats?[]`, `reply_to?` | `send` (`new_chat_with`: `chat new` first); `ask` addresses network members, `ask_seats` local agents; answers `{id, chat}` |
+| `send` | exactly one of `chat` / `to` / `new_chat_with[]`, `body`, `ask?[]`, `ask_seats?[]`, `reply_to?` | `send` (`new_chat_with`: `chat new` first); `ask` addresses network members, `ask_seats` local agents; answers `{id, chat}`, plus `seat_delivery` (state per local agent) or a `note` when no local agent gets the message (nobody in `ask_seats`, no `reply_to`) |
 | `discuss` | `with` (`claude`, `codex` or `gemini`), `body`, `folder?`, `timeout?`, `async?`, one of `chat?` / `topic?` / `temporary?` / `until_done?`, `shared?` | uses or creates the calling session's own local chat (a person's or `shared`: the folder's project chat; or the named or temporary chat) and seat; returns IDs, `scope`, `expires_at?` and the direct reply, `queued`, or `timed_out` |
 | `finish_discussion` | `chat` | `agentlink discuss finish --chat <id>` marks an `until_done` discussion complete |
 | `join` | `folder?`, `topic?` | `agentlink join`: this open session becomes its own seat of the folder's (or topic's) shared local chat; answers `{project, chat, topic?, seat, label, participants[]}` |

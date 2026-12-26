@@ -343,7 +343,7 @@ func (n *Node) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSONResponse(w, m)
+	writeJSONResponse(w, n.sendResult(m))
 }
 
 func (n *Node) handleWait(w http.ResponseWriter, r *http.Request) {

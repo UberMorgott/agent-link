@@ -175,7 +175,7 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		// (tools.gen.ts), where no listing reads anything.
 		return unreadForSession(ctx, cfg, in.Folder, in.After, limit(in.Limit), proj(in.Project), unreadSession(ctx, in.Session), true)
 	})
-	addToolArgs(s, "send", "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. Returns {id, chat}, plus hold_reason when the message is held (no agent answers it automatically).", func(ctx context.Context, in mcpSend, args json.RawMessage) (any, error) {
+	addToolArgs(s, "send", "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. In a local chat only the agents in ask_seats, and the author of the reply_to message, get it. Returns {id, chat}, plus seat_delivery (state per local agent), note when no agent gets it, and hold_reason when it is held (no agent answers it automatically).", func(ctx context.Context, in mcpSend, args json.RawMessage) (any, error) {
 		key, _ := mcpAskKey("send", args)
 		return mcpSendMessage(ctx, cfg, in, proj(""), key)
 	})
@@ -394,9 +394,15 @@ func mcpSendMessage(ctx context.Context, cfg config.Config, in mcpSend, project,
 	if err != nil {
 		return nil, err
 	}
-	res := map[string]string{"id": m.ID, "chat": m.ChatID}
+	res := map[string]any{"id": m.ID, "chat": m.ChatID}
 	if m.HoldReason != "" {
 		res["hold_reason"] = m.HoldReason // held: no agent answers it automatically (node.Hold*)
+	}
+	if len(m.SeatDelivery) > 0 {
+		res["seat_delivery"] = m.SeatDelivery
+	}
+	if m.Note != "" {
+		res["note"] = m.Note
 	}
 	return res, nil
 }
