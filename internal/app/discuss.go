@@ -151,8 +151,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	seat, err := c.n.DiscussSeat(req.Provider, chat.ID, send)
 	if err != nil {
 		mu.Unlock()
-		var several *node.SeveralJoinedError
-		if errors.As(err, &several) {
+		if several, ok := errors.AsType[*node.SeveralJoinedError](err); ok {
 			writeSeveralJoined(w, several.Labels)
 			return
 		}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/UberMorgott/agent-link/internal/gitwt"
 	"github.com/UberMorgott/agent-link/internal/node"
@@ -177,8 +178,60 @@ func (a *App) registerJoined(n *node.Node, sid, provider, folder string) error {
 			return err
 		}
 	}
-	_, err := n.RegisterSession(node.SessionRequest{SessionID: sid, Provider: provider, Folder: folder})
+	req := node.SessionRequest{SessionID: sid, Provider: provider, Folder: folder}
+	if o, ok := a.openAgySession(sid); ok && provider == node.ProviderAgy {
+		req = o
+	}
+	_, err := n.RegisterSession(req)
 	return err
+}
+
+// openAgySession is an open Gemini session's last registration.
+type openAgySession struct {
+	req node.SessionRequest
+	at  time.Time
+}
+
+// maxOpenAgy bounds App.openAgy; the ones heard longest ago go first.
+const maxOpenAgy = 64
+
+// registerAgy serves POST /sessions for a Gemini session: it is live only in
+// the chats it joined. Anywhere else its registration would take a folder's
+// messages, which it was never asked to read; it is only kept for a join, which
+// needs its folder. The caller holds the session's owner lock.
+func (a *App) registerAgy(w http.ResponseWriter, r *http.Request, req node.SessionRequest) {
+	if req.SessionID == "" || len(req.SessionID) > 128 || !filepath.IsAbs(req.Folder) {
+		writeCodedError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	a.mu.Lock()
+	if a.openAgy == nil {
+		a.openAgy = map[string]openAgySession{}
+	}
+	a.openAgy[req.SessionID] = openAgySession{req, time.Now()}
+	if len(a.openAgy) > maxOpenAgy {
+		oldest := req.SessionID
+		for id, o := range a.openAgy {
+			if o.at.Before(a.openAgy[oldest].at) {
+				oldest = id
+			}
+		}
+		delete(a.openAgy, oldest)
+	}
+	a.mu.Unlock()
+	if chats := joinedContexts(a.routeContexts(), req.SessionID); len(chats) > 0 {
+		registerInChats(w, r, chats)
+		return
+	}
+	writeJSON(w, node.Session{SessionID: req.SessionID, Provider: req.Provider, Folder: req.Folder})
+}
+
+// openAgySession is what Gemini session sid last registered with.
+func (a *App) openAgySession(sid string) (node.SessionRequest, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	o, ok := a.openAgy[sid]
+	return o.req, ok
 }
 
 // leaveChat serves POST /leave: the calling session leaves the shared local chats
@@ -207,19 +260,24 @@ func (a *App) leaveChat(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seat := c.n.JoinedSeat(req.SessionID)
-		label := ""
+		label, agy := "", false
 		for _, s := range c.n.Seats() {
 			if s.ID == seat {
-				label = s.Label
+				label, agy = s.Label, s.Provider == node.ProviderAgy
 			}
 		}
 		if err := c.n.RemoveSeat(seat); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
 			a.failed(w, "leave chat", err)
 			return
 		}
+		if agy { // never registered but where it joined (registerAgy)
+			if err := c.n.EndSession(req.SessionID); err != nil && !errors.Is(err, node.ErrUnknownSession) {
+				a.log.Warn("end a session that left", "session", req.SessionID, "project", c.id, "err", err)
+			}
+		}
 		// Registered here only because it joined: over, when it lives elsewhere.
 		folder := a.sessionFolder(req.SessionID)
-		if own, rerr := route(ctxs, selector{folder: folder}); rerr == nil && own.id != c.id && !(c.chat != nil && slices.Contains(c.chat.Sessions, req.SessionID)) {
+		if own, rerr := route(ctxs, selector{folder: folder}); rerr == nil && own.id != c.id && (c.chat == nil || !slices.Contains(c.chat.Sessions, req.SessionID)) {
 			if _, live := own.n.SessionLive(req.SessionID); live {
 				if err := c.n.EndSession(req.SessionID); err != nil && !errors.Is(err, node.ErrUnknownSession) {
 					a.log.Warn("end a session that left", "session", req.SessionID, "project", c.id, "err", err)
@@ -261,6 +319,9 @@ func (a *App) sessionFolder(sid string) string {
 		case joined == "":
 			joined = s.Folder
 		}
+	}
+	if o, ok := a.openAgySession(sid); ok {
+		return o.Folder
 	}
 	return joined
 }

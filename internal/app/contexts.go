@@ -134,6 +134,9 @@ func (a *App) newNodeOf(pid string, cfg config.Config, key []byte) (*node.Node, 
 	if a.Poster != nil {
 		n.SetInboxPoster(a.Poster)
 	}
+	if a.Nudger != nil {
+		n.SetTerminalNudger(a.Nudger)
+	}
 	// Every context's seat turns share one cap (Q3: parallel subagents do not
 	// start unbounded agent processes).
 	n.SetTurnGate(a.turns)

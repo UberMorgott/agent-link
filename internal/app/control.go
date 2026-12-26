@@ -237,9 +237,8 @@ func (a *App) controlAPI() http.Handler {
 	mux.HandleFunc("GET /unread", a.controlUnread)
 	mux.HandleFunc("POST /sessions", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Project   string `json:"project"`
-			Folder    string `json:"folder"`
-			SessionID string `json:"session_id"`
+			Project string `json:"project"`
+			node.SessionRequest
 		}
 		if peekJSON(w, r, &body) {
 			// Under the session's owner lock: a retirement of its chats (retireChat)
@@ -247,9 +246,17 @@ func (a *App) controlAPI() http.Handler {
 			mu := a.ownerLock(body.SessionID)
 			mu.Lock()
 			defer mu.Unlock()
+			if body.Provider == node.ProviderAgy {
+				a.registerAgy(w, r, body.SessionRequest)
+				return
+			}
+			ctxs := a.routeContexts()
+			if len(ctxs) == 0 {
+				http.Error(w, notRunning, http.StatusServiceUnavailable)
+				return
+			}
 			sel := selector{project: pick(r, body.Project), folder: body.Folder}
 			if sel.project == "" {
-				ctxs := a.routeContexts()
 				c, rerr := route(ctxs, sel)
 				if rerr != nil {
 					if chats := sessionChats(ctxs, body.SessionID); len(chats) > 0 {
@@ -586,7 +593,12 @@ func (a *App) controlUnread(w http.ResponseWriter, r *http.Request) {
 		rerr.write(w)
 		return
 	}
-	if (len(ctxs) == 1 && from == 1) || q.Get("session") == "" {
+	joined := q.Get("joined") == "1" // the chats it joined alone, each message naming its project
+	if joined {
+		ctxs = joinedContexts(ctxs, session)
+		from = len(ctxs)
+	}
+	if !joined && ((len(ctxs) == 1 && from == 1) || q.Get("session") == "") {
 		ctxs[0].n.APIHandler().ServeHTTP(w, r)
 		return
 	}

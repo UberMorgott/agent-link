@@ -46,6 +46,9 @@ type App struct {
 	// Poster wakes idle Claude Code sessions through their inbox; nil: their
 	// background waiter does.
 	Poster node.InboxPoster
+	// Nudger wakes idle Gemini sessions through their Herdr terminal; nil:
+	// they read their messages at their next event.
+	Nudger node.TerminalNudger
 	// Launcher opens a visible session in a project's folder when a message
 	// asks this member and no session is live there (the project's auto-open);
 	// nil: none is opened.
@@ -137,6 +140,9 @@ type App struct {
 	discussWaiters map[string]int
 	// chatLive is the live state of each local binding checkLive last saw.
 	chatLive map[string]liveMark
+	// openAgy is the last registration of each open Gemini session, joined or
+	// not (join.go).
+	openAgy map[string]openAgySession
 	// liveCheck: a checkLive is pending (liveChanged).
 	liveCheck atomic.Bool
 }

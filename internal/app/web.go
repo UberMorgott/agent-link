@@ -140,14 +140,18 @@ func (a *App) Handler() http.Handler {
 	control := a.controlAPI()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if len(a.routeContexts()) == 0 && r.URL.Path != "/discuss" && r.URL.Path != "/discuss/until-done" &&
-			r.URL.Path != "/discuss/finish" && r.URL.Path != "/join" && r.URL.Path != "/native" {
-			http.Error(w, "node is not running: create or join a project in the app", http.StatusServiceUnavailable)
+			r.URL.Path != "/discuss/finish" && r.URL.Path != "/join" && r.URL.Path != "/native" &&
+			(r.Method != http.MethodPost || r.URL.Path != "/sessions") { // a Gemini session is kept for its join (registerAgy)
+			http.Error(w, notRunning, http.StatusServiceUnavailable)
 			return
 		}
 		control.ServeHTTP(w, r)
 	})
 	return loopbackHost(root)
 }
+
+// notRunning answers a control call that needs a node while none runs.
+const notRunning = "node is not running: create or join a project in the app"
 
 // loopbackHost rejects non-loopback Host headers (DNS rebinding) and forbids
 // framing the UI.

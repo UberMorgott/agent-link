@@ -192,3 +192,52 @@ func TestDiscussSharedAsksJoined(t *testing.T) {
 		t.Fatalf("no folder known: %d %s", code, raw)
 	}
 }
+
+// A Gemini session is live only where it joined: not in its folder's network
+// project, whose messages it was never asked to read, and, after it left,
+// nowhere. Its registration alone tells the join its folder.
+func TestAgyLiveOnlyWhereJoined(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &seatRunner{} })
+	dir := repoDir(t)
+	reg := map[string]any{"session_id": "conv", "provider": "agy", "folder": dir, "model": "gemini-4-neon-high"}
+	hookSession(t, h, reg) // no node runs yet
+	var network ProjectView
+	if code, raw := h.api(t, http.MethodPost, "projects", map[string]any{"name": "Shared", "dir": dir}, &network); code != http.StatusOK {
+		t.Fatalf("network project: %d %s", code, raw)
+	}
+	hookSession(t, h, reg)
+	live := func(pid string) bool {
+		_, ok := h.app.projects[pid].n.SessionLive("conv")
+		return ok
+	}
+	unread := func() string {
+		t.Helper()
+		q := url.Values{"folder": {dir}, "session": {"conv"}, "joined": {"1"}}
+		code, raw := h.do(t, http.MethodGet, "/unread?"+q.Encode(), "", nil)
+		if code != http.StatusOK {
+			t.Fatalf("unread: %d %s", code, raw)
+		}
+		return raw
+	}
+	if live(network.ID) || strings.Contains(unread(), `"id"`) {
+		t.Fatal("registered before it joined")
+	}
+	me := map[string]any{"session_id": "conv", "source": "agy"}
+	in := joinAs(t, h, me)
+	if in.Label != "Gemini" || live(network.ID) || !live(in.Project) {
+		t.Fatalf("joined %+v", in)
+	}
+	if code, raw := h.api(t, http.MethodPost, "projects/"+in.Project+"/send", map[string]any{"chat_id": in.Chat, "body": "hi", "ask_seats": []string{"all"}}, nil); code != http.StatusOK {
+		t.Fatalf("send: %d %s", code, raw)
+	}
+	if raw := unread(); !strings.Contains(raw, `"project":"`+in.Project+`"`) {
+		t.Fatalf("its hook sees %s", raw)
+	}
+	if code, raw := h.do(t, http.MethodPost, "/leave", jsonOf(t, me), nil); code != http.StatusOK {
+		t.Fatalf("leave: %d %s", code, raw)
+	}
+	hookSession(t, h, reg)
+	if live(in.Project) || live(network.ID) {
+		t.Fatal("live after it left")
+	}
+}
