@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/UberMorgott/agent-link/internal/node"
+	"github.com/UberMorgott/agent-link/internal/testenv"
 	"go.uber.org/goleak"
 )
 
@@ -24,7 +25,7 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("AGENTLINK_FAKE_AGENT") {
 	case "":
-		goleak.VerifyTestMain(m)
+		goleak.VerifyTestMain(m, goleak.Cleanup(testenv.Isolate()))
 	case "echo":
 		in, _ := io.ReadAll(os.Stdin)
 		out := "echo: " + string(in)

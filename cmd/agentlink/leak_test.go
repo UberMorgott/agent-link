@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UberMorgott/agent-link/internal/testenv"
 	"go.uber.org/goleak"
 )
 
@@ -15,7 +16,7 @@ func TestMain(m *testing.M) {
 	hookHeadless = func(string) bool { return false }
 	// Nor do they read the plugin state of the person running them.
 	pluginNotice = func(string) string { return "" }
-	goleak.VerifyTestMain(m)
+	goleak.VerifyTestMain(m, goleak.Cleanup(testenv.Isolate()))
 }
 
 // clearAgentEnv keeps the tests hermetic: the agent session that runs go test

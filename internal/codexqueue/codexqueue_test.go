@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/UberMorgott/agent-link/internal/testenv"
 )
 
 // The test binary doubles as a fake codex: with FAKE_CODEX_VERSION set it
@@ -20,7 +22,7 @@ func TestMain(m *testing.M) {
 	if v := os.Getenv("FAKE_CODEX_VERSION"); v != "" && len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-test.") {
 		os.Exit(fakeCodex(v, os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	testenv.Isolate()(m.Run())
 }
 
 func fakeCodex(version string, args []string) int {
