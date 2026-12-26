@@ -89,6 +89,9 @@ type Seat struct {
 	LastTurn time.Time `json:"last_turn,omitempty"`
 	Fails    int       `json:"fails,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitempty"`
+	// Dormant: its unused thread was deleted (ForgetThread); it gets a new one
+	// with its next message, not before.
+	Dormant bool `json:"dormant,omitempty"`
 }
 
 // needsHuman reports whether s's turns failed past its automatic tries.
@@ -587,6 +590,7 @@ func (q *archiveQueue) wakeLocked() chan struct{} {
 // session is left as it is, so is a joined one, the person's own; with a launcher that archives nothing, nothing is
 // queued.
 func (n *Node) archiveSeatSessions(seats []Seat) {
+	n.threads.SetGone(time.Now(), seatThreads(seats...)...)
 	if _, ok := n.launcher.(ThreadArchiver); !ok {
 		return
 	}
@@ -669,7 +673,7 @@ func (n *Node) runArchives(ctx context.Context, ta ThreadArchiver) {
 		case err != nil:
 			n.log.Warn("archive closed seats' Codex threads", "seats", job.of, "threads", job.ids, "err", err)
 		case len(taken) > 0:
-			n.threads.Drop(taken...)
+			n.threads.SetArchived(taken...)
 			n.log.Info("archived closed seats' Codex threads", "seats", job.of, "threads", taken)
 		}
 		q.mu.Lock()
@@ -1387,7 +1391,7 @@ func (n *Node) seatsDue(ctx context.Context, now time.Time) {
 	}
 	var due []Seat
 	for _, s := range st.seats {
-		if s.Joined || s.Stopped || st.deferred[s.ID] || st.run[s.ID] != nil || (len(s.Pending) == 0 && s.SessionID != "") || (s.SessionID != "" && live[s.SessionID]) ||
+		if s.Joined || s.Stopped || st.deferred[s.ID] || st.run[s.ID] != nil || (len(s.Pending) == 0 && (s.SessionID != "" || s.Dormant)) || (s.SessionID != "" && live[s.SessionID]) ||
 			s.needsHuman() || (s.Fails > 0 && now.Before(s.RetryAt)) {
 			continue
 		}
@@ -1842,6 +1846,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 		Seat: seat.ID, NoOpen: !open, Env: n.seatEnv(seat, chat),
 		Doing:  func(kind string, subs int) { n.setSeatDoing(seat.ID, kind, subs) },
 		Ran:    func(model, effort string) { n.setSeatRan(seat.ID, model, effort) },
+		Turn:   n.threads.addTurn,
 		Answer: func(text string) { answer, reported = text, true }, Log: n.log.With("seat", seat.ID)}
 	if seat.Provider == ProviderCodex && !intro {
 		spec.SeatIntro = n.seatIntro(seat, chat, false)
@@ -2016,13 +2021,13 @@ func (n *Node) endTurnClaims(seat string, msgs []UnreadMessage) {
 
 // bindSeat keeps the session id, or archives a new one returned after the seat was removed.
 func (n *Node) bindSeat(seat Seat, id string) {
-	n.recordThreads(Seat{Provider: seat.Provider, SessionID: id, Joined: seat.Joined})
+	n.threads.setSeated(time.Time{}, seatThreads(Seat{Provider: seat.Provider, SessionID: id, Joined: seat.Joined})...)
 	st := n.seats
 	st.mu.Lock()
 	s := st.getLocked(seat.ID)
 	changed := s != nil && s.SessionID != id
 	if changed {
-		s.SessionID = id
+		s.SessionID, s.Dormant = id, false
 		if err := st.saveLocked(); err != nil {
 			n.log.Warn("save seats", "err", err)
 		}

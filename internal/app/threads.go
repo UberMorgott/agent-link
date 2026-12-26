@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,17 +24,35 @@ import (
 // runs only while every binding's context runs (a seat of one that does not
 // would look orphaned); a thread archived anyway is unarchived when its seat
 // resumes it (node.CodexTurn).
+//
+// The same run then deletes, for good, a few recorded threads nobody will
+// return to (deleteDeadThreads): their seat is gone for threadGoneFor, or it is
+// still there and was not used for threadUnusedFor, and gets a new thread with
+// its next message. Neither touches a thread a person used
+// (node/launch_codex_delete.go).
 
 const (
 	threadSweepDelay = 2 * time.Minute
 	threadSweepEvery = 6 * time.Hour
 	threadSweepIdle  = time.Hour
+
+	threadGoneFor   = 7 * 24 * time.Hour
+	threadUnusedFor = 30 * 24 * time.Hour
+	// threadDeletes bounds the threads one run looks at to delete them. They come
+	// in no order, so ones that stay do not keep the others from their turn.
+	threadDeletes = 5
 )
 
 // orphanArchiver archives the seats' threads no seat keeps
 // (node.DesktopLauncher).
 type orphanArchiver interface {
 	ArchiveOrphanSessions(ctx context.Context, keep func(id string) bool, before time.Time, claim node.ArchiveClaim) ([]string, error)
+}
+
+// threadDeleter deletes a seat's thread that agent-link alone used and nothing
+// happened in since before (node.DesktopLauncher).
+type threadDeleter interface {
+	DeleteSession(ctx context.Context, id string, before time.Time, claim node.ArchiveClaim, still func() bool) (bool, error)
 }
 
 // threadSweepLoop sweeps orphan seat threads threadSweepDelay after start and
@@ -51,6 +70,7 @@ func (a *App) threadSweepLoop(ctx context.Context) {
 		case <-t.C:
 		}
 		a.sweepSeatThreads(ctx, time.Now())
+		a.deleteDeadThreads(ctx, time.Now())
 		t.Reset(threadSweepEvery)
 	}
 }
@@ -62,7 +82,7 @@ func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 	if !ok {
 		return nil
 	}
-	orphans, err := a.threads.IDs()
+	orphans, err := a.threads.Threads()
 	if err != nil {
 		a.log.Warn("orphan seat threads: not swept, their record is unreadable", "err", err)
 		return nil
@@ -72,12 +92,18 @@ func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 		a.log.Info("orphan seat threads: not swept while a context does not run")
 		return nil
 	}
-	maps.DeleteFunc(orphans, func(id string, _ bool) bool { return keep[id] })
+	maps.DeleteFunc(orphans, func(id string, _ node.ThreadEntry) bool { return keep[id] })
+	a.threads.SetGone(time.Time{}, slices.Collect(maps.Keys(keep))...)
+	a.threads.SetGone(now, slices.Collect(maps.Keys(orphans))...)
+	maps.DeleteFunc(orphans, func(_ string, e node.ThreadEntry) bool { return e.Archived })
 	if len(orphans) == 0 {
 		return nil
 	}
-	archived, err := oa.ArchiveOrphanSessions(ctx, func(id string) bool { return !orphans[id] || a.seated(id) }, now.Add(-threadSweepIdle), a.claimArchive)
-	a.threads.Drop(archived...)
+	archived, err := oa.ArchiveOrphanSessions(ctx, func(id string) bool {
+		_, orphan := orphans[id]
+		return !orphan || a.seated(id)
+	}, now.Add(-threadSweepIdle), a.claimArchive)
+	a.threads.SetArchived(archived...)
 	switch {
 	case errors.Is(err, node.ErrNoAgent):
 	case err != nil:
@@ -87,6 +113,94 @@ func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 	}
 	return archived
 }
+
+// deleteDeadThreads deletes up to threadDeletes recorded threads that are dead
+// (deadThread) and returns them. One it cannot be sure of stays for a later run.
+func (a *App) deleteDeadThreads(ctx context.Context, now time.Time) []string {
+	del, ok := a.Launcher.(threadDeleter)
+	if !ok {
+		return nil
+	}
+	threads, err := a.threads.Threads()
+	if err != nil {
+		return nil // sweepSeatThreads said so
+	}
+	var deleted []string
+	tried := 0
+	for id := range threads {
+		before, dead := a.deadThread(id, now)
+		if !dead {
+			continue
+		}
+		if tried++; tried > threadDeletes {
+			break
+		}
+		still := func() bool {
+			_, dead := a.deadThread(id, now)
+			return dead
+		}
+		gone, err := del.DeleteSession(ctx, id, before, func(id string) (func(), bool) {
+			free, _ := a.claims.try(id)
+			if free != nil && !still() {
+				free()
+				free = nil
+			}
+			return free, free != nil
+		}, still)
+		switch {
+		case errors.Is(err, node.ErrNoAgent), errors.Is(err, node.ErrCodexOld):
+			return deleted
+		case err != nil:
+			a.log.Info("a dead seat thread is not deleted", "thread", id, "why", err)
+		case gone:
+			for _, c := range a.contexts() {
+				c.n.ForgetThread(id)
+			}
+			a.threads.Drop(id)
+			deleted = append(deleted, id)
+			a.log.Info("deleted a dead seat thread", "thread", id)
+		}
+	}
+	return deleted
+}
+
+// deadThread reports whether nobody will return to the recorded thread id, by
+// what this app knows, and since when nothing may have happened in it.
+func (a *App) deadThread(id string, now time.Time) (before time.Time, dead bool) {
+	threads, err := a.threads.Threads()
+	e, own := threads[id]
+	running := a.contexts()
+	if _, ok := a.seatSessions(); err != nil || !own || !ok {
+		return time.Time{}, false
+	}
+	seated := false
+	for _, c := range running {
+		seat, busy, last := c.n.ThreadUse(id, now)
+		if busy || seat && !last.Before(now.Add(-threadUnusedFor)) {
+			return time.Time{}, false
+		}
+		seated = seated || seat
+	}
+	if seated {
+		return now.Add(-threadUnusedFor), true
+	}
+	before = now.Add(-threadGoneFor)
+	return before, !e.Gone.IsZero() && e.Gone.Before(before)
+}
+
+// contexts are the running contexts.
+func (a *App) contexts() []*appContext {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := slices.Collect(maps.Values(a.projects))
+	if a.legacy != nil {
+		out = append(out, a.legacy)
+	}
+	return out
+}
+
+// SeatThreads is the record of the Codex threads the app opened for its seats.
+func (a *App) SeatThreads() *node.ThreadRecord { return a.threads }
 
 // seated reports whether a seat of any context has session id. While a context
 // does not run nobody can tell: then every session counts, and the sweep takes
@@ -194,7 +308,8 @@ func (a *App) claimArchive(id string) (release func(), ok bool) {
 	if free == nil {
 		return nil, false
 	}
-	if own, err := a.threads.IDs(); err != nil || !own[id] || a.seated(id) {
+	threads, err := a.threads.Threads()
+	if _, own := threads[id]; err != nil || !own || a.seated(id) {
 		free()
 		return nil, false
 	}

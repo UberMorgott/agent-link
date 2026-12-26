@@ -115,7 +115,7 @@ type App struct {
 	// waits is who waits in a discuss call, kept over restarts of a context.
 	waits *node.WaitBook
 	// threads records the Codex threads every context opened for seats: the
-	// only ones the orphan sweep archives (threads.go).
+	// only ones the sweep archives and deletes (threads.go).
 	threads *node.ThreadRecord
 	// claims keep a thread from being archived and joined at once (threads.go);
 	// joinWait replaces joinThreadWait (tests).

@@ -46,6 +46,9 @@ type DesktopLauncher struct {
 	Version string
 	// ProgramPath resolves a configured executable for each provider.
 	ProgramPath func(provider string) string
+	// Threads is the app's record of its seats' Codex threads: only its own are
+	// archived or deleted, and nil means none.
+	Threads *ThreadRecord
 }
 
 func (l DesktopLauncher) program(provider string) string {
@@ -377,7 +380,7 @@ func (l DesktopLauncher) ArchiveSessions(ctx context.Context, provider string, i
 		return nil
 	}
 	return l.codexServer(ctx, func(ctx context.Context, r io.Reader, w io.Writer) error {
-		return CodexArchive(ctx, r, w, l.Version, ids, claim)
+		return CodexArchive(ctx, r, w, l.Version, ids, l.Threads, claim)
 	})
 }
 
@@ -396,7 +399,7 @@ func (l DesktopLauncher) ArchiveOrphanSessions(ctx context.Context, keep func(id
 	var archived []string
 	err := l.codexServer(ctx, func(ctx context.Context, r io.Reader, w io.Writer) error {
 		var err error
-		archived, err = CodexArchiveOrphans(ctx, r, w, l.Version, keep, before, claim)
+		archived, err = CodexArchiveOrphans(ctx, r, w, l.Version, keep, before, l.Threads, claim)
 		return err
 	})
 	return archived, err
@@ -494,7 +497,7 @@ func CodexTurn(ctx context.Context, r io.Reader, w io.Writer, spec LaunchSpec, v
 	defer cancel() // ends the reader
 	c := newCodexConn(ctx, r, w)
 	call, notification := c.call, c.notification
-	if err := c.initialize(version); err != nil {
+	if err := c.initialize(version, false); err != nil {
 		return "", err
 	}
 	var th struct {
@@ -560,6 +563,9 @@ func CodexTurn(ctx context.Context, r io.Reader, w io.Writer, spec LaunchSpec, v
 	if err := call("turn/start", map[string]any{"threadId": tid, "input": input, "approvalPolicy": "never",
 		"sandboxPolicy": map[string]any{"type": "dangerFullAccess"}}, &tr); err != nil {
 		return tid, err
+	}
+	if spec.Turn != nil {
+		spec.Turn(tid, tr.Turn.ID)
 	}
 	// From here the turn may already be running even if its notification is
 	// lost or the connection ends. Mark the session seen so the launch ladder
@@ -740,10 +746,15 @@ func (c *codexConn) call(method string, params any, result any) error {
 	}
 }
 
-// initialize opens the connection as agent-link of version.
-func (c *codexConn) initialize(version string) error {
+// initialize opens the connection as agent-link of version; experimental asks
+// for the requests and filters Codex calls so (codexConn.own needs some).
+func (c *codexConn) initialize(version string, experimental bool) error {
 	var none struct{}
-	if err := c.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "agentlink", "title": "agent-link", "version": version}}, &none); err != nil {
+	params := map[string]any{"clientInfo": map[string]any{"name": "agentlink", "title": "agent-link", "version": version}}
+	if experimental {
+		params["capabilities"] = map[string]any{"experimentalApi": true}
+	}
+	if err := c.call("initialize", params, &none); err != nil {
 		return err
 	}
 	return c.send(map[string]any{"method": "initialized"})
@@ -759,14 +770,19 @@ const SeatIntroPrefix = "agent-link: вы — агент «"
 // nobody joins with it until release.
 type ArchiveClaim func(id string) (release func(), ok bool)
 
-// archive archives thread id under its claim; it reports false when claim does
-// not give it.
-func (c *codexConn) archive(id string, claim ArchiveClaim) (bool, error) {
+// archive archives thread id of rec under its claim; it reports false when claim
+// does not give it or a person used it (codexConn.own).
+func (c *codexConn) archive(id string, rec *ThreadRecord, claim ArchiveClaim) (bool, error) {
 	release, ok := claim(id)
 	if !ok {
 		return false, nil
 	}
 	defer release()
+	if _, err := c.ownRecorded(id, rec); errors.Is(err, errForeignTurn) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("%s: %w", id, err)
+	}
 	var none struct{}
 	if err := c.call("thread/archive", map[string]any{"threadId": id}, &none); err != nil {
 		return false, fmt.Errorf("%s: %w", id, err)
@@ -780,7 +796,7 @@ func CodexUnarchive(ctx context.Context, r io.Reader, w io.Writer, version, id s
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := newCodexConn(ctx, r, w)
-	if err := c.initialize(version); err != nil {
+	if err := c.initialize(version, false); err != nil {
 		return err
 	}
 	var none struct{}
@@ -791,18 +807,19 @@ func CodexUnarchive(ctx context.Context, r io.Reader, w io.Writer, version, id s
 	return err
 }
 
-// CodexArchive archives the threads of ids that claim gives, through a codex
-// app-server connection (r: its output, w: its input); the failures are joined.
-func CodexArchive(ctx context.Context, r io.Reader, w io.Writer, version string, ids []string, claim ArchiveClaim) error {
+// CodexArchive archives the threads of ids that claim gives and that rec has as
+// agent-link's alone, through a codex app-server connection (r: its output, w:
+// its input); the failures are joined.
+func CodexArchive(ctx context.Context, r io.Reader, w io.Writer, version string, ids []string, rec *ThreadRecord, claim ArchiveClaim) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := newCodexConn(ctx, r, w)
-	if err := c.initialize(version); err != nil {
+	if err := c.initialize(version, true); err != nil {
 		return err
 	}
 	var errs []error
 	for _, id := range ids {
-		if _, err := c.archive(id, claim); err != nil {
+		if _, err := c.archive(id, rec, claim); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -818,13 +835,13 @@ const orphanListPages = 50
 // every thread not this app's own: ThreadRecord) and
 // that were last updated before before (a seat's turn may have opened one
 // whose id it has not stored yet). A person's own thread never starts with
-// the prefix. Each is archived under its claim. It returns the archived
-// threads; the failures are joined.
-func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version string, keep func(id string) bool, before time.Time, claim ArchiveClaim) ([]string, error) {
+// the prefix. Each is archived under its claim, unless a person used it
+// (codexConn.own). It returns the archived threads; the failures are joined.
+func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version string, keep func(id string) bool, before time.Time, rec *ThreadRecord, claim ArchiveClaim) ([]string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := newCodexConn(ctx, r, w)
-	if err := c.initialize(version); err != nil {
+	if err := c.initialize(version, true); err != nil {
 		return nil, err
 	}
 	// searchTerm narrows the list by title (the first message when the thread
@@ -865,7 +882,7 @@ func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version 
 		if keep(id) { // a seat took it while the list was read
 			continue
 		}
-		ok, err := c.archive(id, claim)
+		ok, err := c.archive(id, rec, claim)
 		if err != nil {
 			errs = append(errs, err)
 		}

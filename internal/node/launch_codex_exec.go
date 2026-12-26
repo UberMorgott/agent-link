@@ -40,21 +40,28 @@ func runCodexSeat(ctx context.Context, bin string, spec LaunchSpec, started func
 		id, err = readCodexSeat(r, spec, started)
 		return err
 	})
-	if err == nil && spec.Ran != nil {
+	if id != "" && (spec.Ran != nil || spec.Turn != nil) {
 		home := agentHome("CODEX_HOME", ".codex")
 		for _, entry := range spec.Env {
 			if value, ok := strings.CutPrefix(entry, "CODEX_HOME="); ok {
 				home = value
 			}
 		}
-		reportCodexSeatModel(codexRollout(home, id), spec.Ran)
+		reportCodexSeatTurn(codexRollout(home, id), func(turn, model, effort string) {
+			if spec.Turn != nil {
+				spec.Turn(id, turn)
+			}
+			if err == nil && spec.Ran != nil {
+				spec.Ran(model, effort)
+			}
+		})
 	}
 	return id, err
 }
 
-// Exec's progress stream has no model settings; the first turn writes them
-// to the session rollout before the CLI exits.
-func reportCodexSeatModel(path string, ran func(string, string)) {
+// Exec's progress stream names neither the turn nor its model settings; the
+// first turn writes them to the session rollout before the CLI exits.
+func reportCodexSeatTurn(path string, ran func(turn, model, effort string)) {
 	if path == "" {
 		return
 	}
@@ -69,12 +76,13 @@ func reportCodexSeatModel(path string, ran func(string, string)) {
 		var entry struct {
 			Type    string `json:"type"`
 			Payload struct {
+				Turn   string `json:"turn_id"`
 				Model  string `json:"model"`
 				Effort string `json:"effort"`
 			} `json:"payload"`
 		}
 		if json.Unmarshal(sc.Bytes(), &entry) == nil && entry.Type == "turn_context" && entry.Payload.Model != "" {
-			ran(entry.Payload.Model, entry.Payload.Effort)
+			ran(entry.Payload.Turn, entry.Payload.Model, entry.Payload.Effort)
 			return
 		}
 	}

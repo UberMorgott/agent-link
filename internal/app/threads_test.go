@@ -124,9 +124,13 @@ func TestSweepSeatThreadsOwnOrphansOnly(t *testing.T) {
 	if _, before := runner.sweeps(); !before.Equal(now.Add(-threadSweepIdle)) {
 		t.Fatalf("before %v", before)
 	}
-	// The archived thread left the record.
-	if ids, err := a.threads.IDs(); err != nil || len(ids) != 0 {
-		t.Fatalf("record after the sweep %v, %v", ids, err)
+	// The archived thread stays on record, for its deletion, and is not archived
+	// again when a person brings it back.
+	if ids, err := a.threads.Threads(); err != nil || len(ids) != 1 || !ids["codex-1"].Archived || ids["codex-1"].Gone.IsZero() {
+		t.Fatalf("record after the sweep %+v, %v", ids, err)
+	}
+	if got := a.sweepSeatThreads(t.Context(), now); len(got) != 0 {
+		t.Fatalf("archived %v again", got)
 	}
 }
 
@@ -231,6 +235,22 @@ func TestSessionOfAnyContextIsKept(t *testing.T) {
 		eventuallyApp(t, "the seat's own thread", func() bool { return slices.Contains(h.app.projects[pid].n.SeatSessions(), "codex-1") })
 		return pid, seat
 	}
+	three, seatThree := add()
+	four, seatFour := add()
+	remove(three, seatThree)
+	h.app.mu.Lock()
+	c := h.app.projects[three]
+	delete(h.app.projects, three)
+	h.app.mu.Unlock()
+	remove(four, seatFour)
+	h.app.mu.Lock()
+	h.app.projects[three] = c
+	h.app.mu.Unlock()
+	if ids, err := h.app.threads.Threads(); err != nil || len(ids) != 1 {
+		t.Fatalf("the sweep would never take it: %v, %v", ids, err)
+	}
+	five, seatFive := add()
+	remove(five, seatFive, "codex-1") // the last one
 	one, seatOne := add()
 	bindings := len(h.app.s.Bindings)
 	h.wantCode(t, "/join", map[string]any{"session_id": "codex-1", "source": "codex", "folder": repoDir(t)}, http.StatusConflict, "join_managed")
@@ -242,24 +262,10 @@ func TestSessionOfAnyContextIsKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remove(one, seatOne)
-	remove(two, joined.ID)
-	three, seatThree := add()
-	four, seatFour := add()
-	remove(three, seatThree)
-	h.app.mu.Lock()
-	c := h.app.projects[one]
-	delete(h.app.projects, one)
-	h.app.mu.Unlock()
-	remove(four, seatFour)
-	h.app.mu.Lock()
-	h.app.projects[one] = c
-	h.app.mu.Unlock()
-	if ids, err := h.app.threads.IDs(); err != nil || !ids["codex-1"] {
-		t.Fatalf("the sweep would never take it: %v, %v", ids, err)
-	}
-	five, seatFive := add()
-	remove(five, seatFive, "codex-1") // the last one
+	remove(one, seatOne, "codex-1")
+	remove(two, joined.ID, "codex-1")
+	six, seatSix := add()
+	remove(six, seatSix, "codex-1") // a person joined with it: theirs for good
 }
 
 // A person's session that joins with a closed seat's thread while Codex starts
@@ -428,5 +434,243 @@ func TestJoinWhileProjectDoesNotRun(t *testing.T) {
 	joinAs(t, h, mine("mine-2"))
 	if err := os.WriteFile(path, stored, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// deleteRunner is a sweepRunner that deletes threads: every one it is asked for
+// under its claim, or fail. during runs between the two questions.
+type deleteRunner struct {
+	sweepRunner
+	fail    error
+	during  func()
+	asked   []string
+	deleted []string
+	limit   time.Time // of the last one
+}
+
+func (r *deleteRunner) DeleteSession(_ context.Context, id string, before time.Time, claim node.ArchiveClaim, still func() bool) (bool, error) {
+	r.asked, r.limit = append(r.asked, id), before
+	release, ok := claim(id)
+	if !ok {
+		return false, nil
+	}
+	defer release()
+	if r.during != nil {
+		r.during()
+	}
+	if !still() || r.fail != nil {
+		return false, r.fail
+	}
+	r.deleted = append(r.deleted, id)
+	return true, nil
+}
+
+const day = 24 * time.Hour
+
+func deleteHarness(t *testing.T) (*harness, *deleteRunner) {
+	t.Helper()
+	runner := &deleteRunner{}
+	return projectsHarness(t, "alice", "", func(a *App) { a.Launcher = runner }), runner
+}
+
+// A thread is deleted once its seat is gone for threadGoneFor, counted from the
+// removal, and leaves the record; one that Codex keeps stays on it.
+func TestDeleteThreadOfGoneSeat(t *testing.T) {
+	h, runner := deleteHarness(t)
+	pid, seat := addCodexSeat(t, h)
+	if err := h.app.projects[pid].n.RemoveSeat(seat); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, early := range []time.Duration{-day, 0, threadGoneFor - time.Hour} {
+		if got := h.app.deleteDeadThreads(t.Context(), now.Add(early)); len(got)+len(runner.asked) != 0 {
+			t.Fatalf("after %v: deleted %v, asked for %v", early, got, runner.asked)
+		}
+	}
+	later := now.Add(threadGoneFor + time.Hour)
+	runner.fail = errors.New("already has an active writer")
+	if got := h.app.deleteDeadThreads(t.Context(), later); len(got) != 0 {
+		t.Fatalf("deleted %v", got)
+	}
+	if ids, err := h.app.threads.Threads(); err != nil || len(ids) != 1 || !slices.Equal(runner.asked, []string{"codex-1"}) {
+		t.Fatalf("recorded %v (%v), asked for %v", ids, err, runner.asked)
+	}
+	runner.fail = nil
+	if got := h.app.deleteDeadThreads(t.Context(), later); !slices.Equal(got, []string{"codex-1"}) || !runner.limit.Equal(later.Add(-threadGoneFor)) {
+		t.Fatalf("deleted %v, idle since %v", got, runner.limit)
+	}
+	if ids, err := h.app.threads.Threads(); err != nil || len(ids) != 0 {
+		t.Fatalf("recorded %v (%v)", ids, err)
+	}
+}
+
+// The record of 0.6.88 dates nothing: its threads without a seat count from the
+// first sweep that sees them so, one whose seat lives from no time at all.
+func TestDeleteAfterUpgrade(t *testing.T) {
+	h, _ := deleteHarness(t)
+	addCodexSeat(t, h)
+	h.app.Stop()
+	path := filepath.Join(h.app.dataRoot(), "seat_threads.json")
+	if err := os.WriteFile(path, []byte(`["codex-1","orphan"]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &deleteRunner{}
+	a, err := New(h.path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Discovery, a.Launcher = false, runner
+	t.Cleanup(a.Stop)
+	if err := a.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Now().Add(20 * day) // the app may start long after the upgrade
+	for _, at := range []time.Time{seen, seen.Add(threadGoneFor - time.Hour)} {
+		a.sweepSeatThreads(t.Context(), at)
+		if got := a.deleteDeadThreads(t.Context(), at); len(got)+len(runner.asked) != 0 {
+			t.Fatalf("at %v: deleted %v, asked for %v", at, got, runner.asked)
+		}
+	}
+	if ids, err := a.threads.Threads(); err != nil || len(ids) != 2 || !ids["codex-1"].Gone.IsZero() {
+		t.Fatalf("recorded %+v (%v)", ids, err)
+	}
+	if got := a.deleteDeadThreads(t.Context(), seen.Add(threadGoneFor+time.Hour)); !slices.Equal(got, []string{"orphan"}) {
+		t.Fatalf("deleted %v", got)
+	}
+}
+
+// A seat's thread goes once the seat was not used for threadUnusedFor and nothing
+// waits for it; the seat stays, without a thread.
+func TestDeleteThreadOfUnusedSeat(t *testing.T) {
+	h, runner := deleteHarness(t)
+	pid, seat := addCodexSeat(t, h)
+	n := h.app.projects[pid].n
+	eventuallyApp(t, "the end of the seat's turn", func() bool { return n.Seats()[0].Status == node.SeatOffline })
+	now := time.Now()
+	if got := h.app.deleteDeadThreads(t.Context(), now.Add(threadUnusedFor-time.Hour)); len(got)+len(runner.asked) != 0 {
+		t.Fatalf("deleted %v too early", got)
+	}
+	later := now.Add(threadUnusedFor + time.Hour)
+	// A message that comes while Codex looks at the thread keeps it.
+	if _, err := n.StopSeat(seat); err != nil {
+		t.Fatal(err)
+	}
+	runner.during = func() {
+		chat, err := n.NewProjectChat(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.SendRequest(node.SendRequest{ChatID: chat.ID, AuthorKind: node.AuthorHuman, AskSeats: []string{seat}, Body: "ещё"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := h.app.deleteDeadThreads(t.Context(), later); len(got) != 0 || len(runner.asked) != 1 {
+		t.Fatalf("deleted %v, asked for %v", got, runner.asked)
+	}
+	// It waits for the stopped seat: the thread is not even asked for.
+	if got := h.app.deleteDeadThreads(t.Context(), later); len(got) != 0 || len(runner.asked) != 1 {
+		t.Fatalf("deleted %v, asked for %v", got, runner.asked)
+	}
+	runner.during = nil
+	if _, err := n.StartSeat(seat, false); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyApp(t, "the answer", func() bool { s := n.Seats()[0]; return len(s.Pending) == 0 && s.Status == node.SeatOffline })
+	later = later.Add(time.Hour)
+	if got := h.app.deleteDeadThreads(t.Context(), later); !slices.Equal(got, []string{"codex-1"}) || !runner.limit.Equal(later.Add(-threadUnusedFor)) {
+		t.Fatalf("deleted %v, idle since %v", got, runner.limit)
+	}
+	if s := n.Seats(); len(s) != 1 || s[0].SessionID != "" || !s[0].Dormant {
+		t.Fatalf("seats %+v", s)
+	}
+}
+
+// Nothing is deleted while a context does not run or the record is unreadable,
+// nor a thread that a session joins with now, joined with before, or that is not
+// on record; an old Codex ends the run, and one run looks at a few threads only.
+func TestDeleteGuards(t *testing.T) {
+	h, runner := deleteHarness(t)
+	pid, seat := addCodexSeat(t, h)
+	if err := h.app.projects[pid].n.RemoveSeat(seat); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(threadGoneFor + time.Hour)
+	none := func(what string, asked int) {
+		t.Helper()
+		if got := h.app.deleteDeadThreads(t.Context(), later); len(got) != 0 || len(runner.asked) != asked {
+			t.Fatalf("%s: deleted %v, asked for %v", what, got, runner.asked)
+		}
+		runner.asked = nil
+	}
+	h.app.mu.Lock()
+	c := h.app.projects[pid]
+	delete(h.app.projects, pid)
+	h.app.mu.Unlock()
+	none("a context does not run", 0)
+	h.app.mu.Lock()
+	h.app.projects[pid] = c
+	h.app.mu.Unlock()
+
+	release, err := h.app.takeThread(t.Context(), "codex-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	none("a session joins with it", 1)
+	release()
+
+	good := h.app.threads
+	h.app.threads = node.OpenThreadRecord(t.TempDir(), h.app.log)
+	none("an unreadable record", 0)
+	h.app.threads = good
+
+	runner.fail = node.ErrCodexOld
+	good.SetGone(time.Time{}, "codex-1")
+	path := filepath.Join(t.TempDir(), "many.json")
+	if err := os.WriteFile(path, []byte(`["1","2","3","4","5","6","7"]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	many := node.OpenThreadRecord(path, h.app.log)
+	many.SetGone(time.Now(), "1", "2", "3", "4", "5", "6", "7")
+	h.app.threads = many
+	none("an old Codex", 1)
+	runner.fail = nil
+	if got := h.app.deleteDeadThreads(t.Context(), later); len(got) != threadDeletes {
+		t.Fatalf("one run deleted %v", got)
+	}
+	h.app.threads = good
+
+	good.SetGone(time.Now(), "codex-1")
+	me := map[string]any{"session_id": "codex-1", "source": "codex", "folder": repoDir(t)}
+	runner.asked = nil
+	joinAs(t, h, me)
+	none("a joined session's", 0)
+	if code, raw := h.do(t, http.MethodPost, "/leave", jsonOf(t, me), nil); code != http.StatusOK {
+		t.Fatalf("leave: %d %s", code, raw)
+	}
+	later = later.Add(100 * day)
+	none("its person left", 0)
+}
+
+// A thread two seats had counts from the removal of the last of them.
+func TestDeleteCountsFromLastSeat(t *testing.T) {
+	h, runner := deleteHarness(t)
+	one, seatOne := addCodexSeat(t, h)
+	two, seatTwo := addCodexSeat(t, h) // the runner's thread is codex-1 in every project
+	if err := h.app.projects[one].n.RemoveSeat(seatOne); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	h.app.sweepSeatThreads(t.Context(), now)
+	if ids, _ := h.app.threads.Threads(); !ids["codex-1"].Gone.IsZero() {
+		t.Fatalf("a seated thread is gone since %v", ids["codex-1"].Gone)
+	}
+	if got := h.app.deleteDeadThreads(t.Context(), now.Add(threadGoneFor+time.Hour)); len(got)+len(runner.asked) != 0 {
+		t.Fatalf("deleted %v of a seat", got)
+	}
+	if err := h.app.projects[two].n.RemoveSeat(seatTwo); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := h.app.threads.Threads(); ids["codex-1"].Gone.Before(now) {
+		t.Fatalf("gone since %v", ids["codex-1"].Gone)
 	}
 }

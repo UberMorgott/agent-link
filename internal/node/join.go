@@ -84,7 +84,7 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 	if err != nil {
 		return SeatView{}, err
 	}
-	n.threads.Drop(sid) // a former seat's thread a person took over is theirs now
+	n.threads.Disown(sid) // a former seat's thread a person took over is theirs now
 	n.log.Info("session joined", "seat", s.ID, "provider", provider, "label", label)
 	n.changed("seats")
 	return n.seatView(s.ID)

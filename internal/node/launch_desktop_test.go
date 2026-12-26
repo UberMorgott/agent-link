@@ -208,17 +208,17 @@ func TestReadCodexSeat(t *testing.T) {
 	}
 }
 
-func TestReportCodexSeatModel(t *testing.T) {
+func TestReportCodexSeatTurn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollout.jsonl")
 	err := os.WriteFile(path, []byte(`{"type":"session_meta","payload":{"model_provider":"openai"}}
-{"type":"turn_context","payload":{"model":"gpt-5.4","effort":"low"}}
+{"type":"turn_context","payload":{"turn_id":"t-1","model":"gpt-5.4","effort":"low"}}
 `), 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got string
-	reportCodexSeatModel(path, func(model, effort string) { got = model + "/" + effort })
-	if got != "gpt-5.4/low" {
+	reportCodexSeatTurn(path, func(turn, model, effort string) { got = turn + "/" + model + "/" + effort })
+	if got != "t-1/gpt-5.4/low" {
 		t.Fatalf("reported %q", got)
 	}
 }
@@ -371,51 +371,6 @@ func TestCodexTurn(t *testing.T) {
 	<-done
 }
 
-// threadServer answers thread/list (two pages of threads) and thread/archive
-// (refused for "bad-arch") like codex app-server; the requests go to seen.
-func threadServer(t *testing.T, r io.Reader, w io.Writer, threads [][]map[string]any, seen *[]string) {
-	t.Helper()
-	sc := bufio.NewScanner(r)
-	enc := json.NewEncoder(w)
-	for sc.Scan() {
-		var m map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-			t.Errorf("bad json %q", sc.Text())
-			return
-		}
-		method, _ := m["method"].(string)
-		params, _ := m["params"].(map[string]any)
-		id := m["id"]
-		switch method {
-		case "initialize":
-			*seen = append(*seen, method)
-			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
-		case "thread/list":
-			cursor, _ := params["cursor"].(string)
-			*seen = append(*seen, method+":"+cursor)
-			if params["searchTerm"] != "agent-link: вы — агент" {
-				t.Errorf("thread/list %v", params)
-			}
-			if kinds, _ := params["sourceKinds"].([]any); !slices.Equal(kinds, []any{"cli", "vscode", "exec"}) {
-				t.Errorf("thread/list sourceKinds = %v", kinds)
-			}
-			page, next := threads[0], any("p2")
-			if cursor == "p2" {
-				page, next = threads[1], nil
-			}
-			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{"data": page, "nextCursor": next}})
-		case "thread/archive":
-			tid, _ := params["threadId"].(string)
-			*seen = append(*seen, method+":"+tid)
-			if tid == "bad-arch" {
-				_ = enc.Encode(map[string]any{"id": id, "error": map[string]any{"code": -32600, "message": "no rollout"}})
-				continue
-			}
-			_ = enc.Encode(map[string]any{"id": id, "result": map[string]any{}})
-		}
-	}
-}
-
 // anyClaim gives every thread but "taken".
 func anyClaim(id string) (func(), bool) { return func() {}, id != "taken" }
 
@@ -450,50 +405,43 @@ func TestCodexArchiveOrphans(t *testing.T) {
 	th := func(id, preview string, at int64) map[string]any {
 		return map[string]any{"id": id, "preview": preview, "updatedAt": at}
 	}
-	threads := [][]map[string]any{
-		{th("orphan-1", intro, old), th("live-1", intro, old), th("fresh-1", intro, fresh),
-			th("mine-1", "please fix agent-link: вы — агент «x»", old)},
-		{th("orphan-2", intro, old), th("bad-arch", intro, old), th("orphan-1", intro, old),
-			th("wake-1", "agent-link: новые сообщения (1).", old)},
+	threads := []map[string]any{
+		th("orphan-1", intro, old), th("live-1", intro, old), th("fresh-1", intro, fresh),
+		th("mine-1", "please fix agent-link: вы — агент «x»", old),
+		th("orphan-2", intro, old), th("bad-arch", intro, old), th("orphan-1", intro, old),
+		th("wake-1", "agent-link: новые сообщения (1).", old),
 	}
-	sr, cw := io.Pipe()
-	cr, sw := io.Pipe()
-	var seen []string
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		threadServer(t, sr, sw, threads, &seen)
-		_ = sw.Close()
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	archived, err := CodexArchiveOrphans(ctx, cr, cw, "1.0", func(id string) bool { return id == "live-1" }, now.Add(-time.Hour), anyClaim)
-	cancel()
-	_ = cw.Close()
-	<-done
+	home := &codexHome{listed: threads, pageSize: 4, refuse: map[string]string{"bad-arch": "no rollout"}}
+	rec := openRecord(t, filepath.Join(t.TempDir(), "r.json"))
+	for _, id := range []string{"orphan-1", "live-1", "fresh-1", "orphan-2", "bad-arch", "th-1", "taken", "th-2", "used"} {
+		home.add(id, "", ourTurn(id+"-t1", old))
+		rec.addTurn(id, id+"-t1")
+	}
+	home.add("used", "", personTurn("p", old))
+	var archived []string
+	err := home.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) (err error) {
+		archived, err = CodexArchiveOrphans(ctx, r, w, "1.0", func(id string) bool { return id == "live-1" }, now.Add(-time.Hour), rec, anyClaim)
+		return err
+	})
 	if err == nil || !strings.Contains(err.Error(), "bad-arch") || !slices.Equal(archived, []string{"orphan-1", "orphan-2"}) {
 		t.Fatalf("archived %v err %v", archived, err)
 	}
-	want := []string{"initialize", "thread/list:", "thread/list:p2", "thread/archive:orphan-1", "thread/archive:orphan-2", "thread/archive:bad-arch"}
-	if !slices.Equal(seen, want) {
-		t.Fatalf("requests %v", seen)
+	if want := []string{"thread/archive:orphan-1", "thread/archive:orphan-2", "thread/archive:bad-arch"}; !slices.Equal(home.changes, want) {
+		t.Fatalf("requests %v", home.changes)
 	}
 
-	// CodexArchive archives the threads it is given; failures are joined.
-	sr, cw = io.Pipe()
-	cr, sw = io.Pipe()
-	seen = nil
-	done = make(chan struct{})
-	go func() {
-		defer close(done)
-		threadServer(t, sr, sw, nil, &seen)
-		_ = sw.Close()
-	}()
-	err = CodexArchive(context.Background(), cr, cw, "1.0", []string{"th-1", "bad-arch", "taken", "th-2"}, anyClaim)
-	_ = cw.Close()
-	<-done
+	// CodexArchive archives the threads it is given, but for a person's, which
+	// leaves the record; failures are joined.
+	home.changes = nil
+	err = home.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
+		return CodexArchive(ctx, r, w, "1.0", []string{"th-1", "bad-arch", "taken", "used", "th-2"}, rec, anyClaim)
+	})
 	if err == nil || !strings.Contains(err.Error(), "bad-arch") ||
-		!slices.Equal(seen, []string{"initialize", "thread/archive:th-1", "thread/archive:bad-arch", "thread/archive:th-2"}) {
-		t.Fatalf("archive: %v %v", err, seen)
+		!slices.Equal(home.changes, []string{"thread/archive:th-1", "thread/archive:bad-arch", "thread/archive:th-2"}) {
+		t.Fatalf("archive: %v %v", err, home.changes)
+	}
+	if got := recorded(t, rec); slices.Contains(got, "used") || !slices.Contains(got, "th-1") {
+		t.Fatalf("recorded %v", got)
 	}
 }
 
@@ -921,21 +869,17 @@ func TestAgentOccupied(t *testing.T) {
 // A thread that got a seat while the sweep ran is kept: each is looked at again
 // right before its archival.
 func TestCodexArchiveOrphansChecksAgain(t *testing.T) {
-	sr, cw := io.Pipe()
-	cr, sw := io.Pipe()
-	var seen []string
-	done := make(chan struct{})
-	page := []map[string]any{{"id": "taken", "preview": SeatIntroPrefix + "Codex»", "updatedAt": int64(1)}}
-	go func() {
-		defer close(done)
-		threadServer(t, sr, sw, [][]map[string]any{page, nil}, &seen)
-		_ = sw.Close()
-	}()
+	home := &codexHome{listed: []map[string]any{{"id": "orphan", "preview": SeatIntroPrefix + "Codex»", "updatedAt": int64(1)}}}
+	home.add("orphan", "", ourTurn("t1", 1))
+	rec := openRecord(t, filepath.Join(t.TempDir(), "r.json"))
+	rec.addTurn("orphan", "t1")
 	asked := 0
-	archived, err := CodexArchiveOrphans(t.Context(), cr, cw, "1.0", func(string) bool { asked++; return asked > 1 }, time.Now(), anyClaim)
-	_ = cw.Close()
-	<-done
-	if err != nil || len(archived) != 0 || slices.Contains(seen, "thread/archive:taken") {
-		t.Fatalf("archived %v (%v), requests %v", archived, err, seen)
+	var archived []string
+	err := home.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) (err error) {
+		archived, err = CodexArchiveOrphans(ctx, r, w, "1.0", func(string) bool { asked++; return asked > 1 }, time.Now(), rec, anyClaim)
+		return err
+	})
+	if err != nil || len(archived) != 0 || len(home.changes) != 0 {
+		t.Fatalf("archived %v (%v), requests %v", archived, err, home.changes)
 	}
 }

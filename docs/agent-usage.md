@@ -162,6 +162,26 @@ For callers whose lifetime AgentLink cannot observe, start a private discussion 
 the whole task ends, call `agentlink discuss finish --chat <id>` or MCP `finish_discussion {chat}`.
 AgentLink waits for accepted work and unread replies to clear, then archives the Codex thread.
 
+#### Codex threads of seats
+
+The app archives the Codex thread of a removed seat, and later deletes it, so that they do not
+pile up. **Deletion is permanent**; the chat's history in agent-link stays. Every 6 hours a few
+threads are deleted, each with its subagents' threads, when
+
+- its seat is gone for 7 days, or the seat is still there but was not used for 30 days and nothing
+  is pending, queued, held or running for it (the seat stays, and its next message starts a new
+  thread that does not remember the old one); and
+- nothing happened in the thread itself in that time.
+
+Only threads that this data folder opened for its seats count (`data\seat_threads.json`; for those
+from 0.6.88 or earlier the 7 days start when the new version first sees them without a seat, and
+threads archived by then are off the record and stay). A thread in which a person did anything (a
+turn, a message into a running turn, a shell command, a review, also in a subagent's thread), or
+that a session joined with, is that person's: it is never archived or deleted from then on, also
+when the seat still uses it. When this cannot be told, or the thread is open elsewhere, forked, or
+brought back from the archive, it stays and a line in the log says why. It needs a Codex with
+`thread/delete` (0.180 has it); an older one deletes nothing.
+
 By default an own chat closes when its owner ends: about 90 s after its session ends (SessionEnd, or its
 TTL lapses) or, for a subagent's chat, after the subagent stops, its seats are removed (a running
 agent turn is cancelled) and the chat leaves (data to `.left`); an unread reply keeps it, hidden

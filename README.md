@@ -509,7 +509,8 @@ For a task that may span days, start it with `--until-done` (MCP `until_done: tr
 save the returned `chat`. Send each follow-up with `--chat <id>`, including after a restart.
 When the caller has finished the whole task, run `agentlink discuss finish --chat <id>`
 (MCP `finish_discussion {chat}`). AgentLink waits for outstanding work and unread replies
-before retiring the discussion and archiving its Codex thread. This mode also works with
+before retiring the discussion and archiving its Codex thread (deleted later:
+[Codex threads](docs/agent-usage.md#codex-threads-of-seats)). This mode also works with
 clients that supply no session ID.
 `--folder <path>` selects another folder; `--body <text>` and `--prompt-file <path>` are
 alternatives. By default it waits up to 10 minutes

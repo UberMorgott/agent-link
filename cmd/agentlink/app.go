@@ -96,7 +96,7 @@ func runApp(args []string) error {
 	a.Waker = codexqueue.New()
 	a.Poster = node.PipePoster{}
 	a.Nudger = node.HerdrNudger{}
-	a.Launcher = node.DesktopLauncher{Terminal: node.TerminalLauncher{ProgramPath: a.ProgramPath}, Version: selfupdate.Version, ProgramPath: a.ProgramPath}
+	a.Launcher = node.DesktopLauncher{Terminal: node.TerminalLauncher{ProgramPath: a.ProgramPath}, Version: selfupdate.Version, ProgramPath: a.ProgramPath, Threads: a.SeatThreads()}
 	if *apiAddr != "" {
 		if err := a.SetAPIAddr(*apiAddr); err != nil {
 			return err
