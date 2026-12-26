@@ -227,7 +227,7 @@ func TestHerdrNudgerDraftWait(t *testing.T) {
 		"no config":     {"", draftHelp, hcSendMax},
 		"other keys":    {"notes = false\n[x]\ndraft_wait = 0", draftHelp, hcSendMax},
 		"long":          {"draft_wait = 60", draftHelp, hcSendMax},
-		"short":         {"draft_wait = 2.5", draftHelp, 2500 * time.Millisecond},
+		"short":         {"draft_wait = 2.5", draftHelp, 1500 * time.Millisecond},
 		"off":           {"draft_wait = 0", draftHelp, 0},
 		"negative":      {"draft_wait = -1", draftHelp, 0},
 		"not a number":  {"draft_wait = \"60\"", draftHelp, 0},
@@ -259,6 +259,45 @@ func TestHerdrNudgerDraftWait(t *testing.T) {
 				t.Fatalf("refused %q, send bounded by %v", got, limit)
 			}
 		})
+	}
+}
+
+// Herdr counts its hold from the last key, which may come right after the screen
+// was read: a send ends before that hold does, however long the checks between
+// them took, and is not begun when too little of it is left.
+func TestHerdrNudgerHoldFromRead(t *testing.T) {
+	for wait, sends := range map[string]bool{"2.5": true, "1.2": false, "0.5": false} {
+		herdrConfig(t, "draft_wait = "+wait)
+		hold, err := time.ParseDuration(wait + "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read time.Time
+		sent := false
+		h := HerdrNudger{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+			switch args[0] {
+			case "--help":
+				return []byte(draftHelp), nil
+			case "get":
+				return []byte(agyIdleJS), nil
+			case "read":
+				read = time.Now()
+				time.Sleep(300 * time.Millisecond)
+				return []byte(emptyAgy), nil
+			}
+			sent = true
+			if end, _ := ctx.Deadline(); end.After(read.Add(hold - hcCancelMargin)) {
+				t.Errorf("draft_wait %s: the send ends %v after the read", wait, end.Sub(read))
+			}
+			return nil, nil
+		}}
+		want := hcShort
+		if sends {
+			want = ""
+		}
+		if got := h.Nudge(t.Context(), "t2k", 42, nudgeText); got != want || sent != sends {
+			t.Errorf("draft_wait %s: refused %q, sent %v", wait, got, sent)
+		}
 	}
 }
 

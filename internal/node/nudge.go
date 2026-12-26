@@ -236,6 +236,10 @@ type HerdrNudger struct {
 const (
 	hcCallMax = 5 * time.Second
 	hcSendMax = 8 * time.Second
+	// hcSendMin is the least time a send gets; hcCancelMargin is left between
+	// its end and the end of Herdr's hold, for hc to be stopped.
+	hcSendMin      = 500 * time.Millisecond
+	hcCancelMargin = time.Second
 )
 
 // Refusals of HerdrNudger.
@@ -245,6 +249,7 @@ const (
 	hcBusy    = "терминал сеанса занят — разбудим, когда освободится"
 	hcDraft   = "в терминале сеанса есть недописанный текст — разбудим, когда строка ввода опустеет"
 	hcNoHold  = "сеанс нельзя разбудить: Herdr не придержит ввод, пока человек пишет (draft_wait выключен или неизвестен) — получит при следующем обращении"
+	hcShort   = "сеанс нельзя разбудить: Herdr придерживает ввод слишком недолго (увеличьте draft_wait) — получит при следующем обращении"
 	hcFailed  = "терминал сеанса не ответил — попробуем ещё раз"
 )
 
@@ -286,6 +291,8 @@ func (h HerdrNudger) Nudge(ctx context.Context, terminal string, pid int, text s
 	if refused := state(); refused != "" {
 		return refused
 	}
+	// A draft the screen does not show yet has its last key after this moment.
+	held := time.Now().Add(hold - hcCancelMargin)
 	out, err := call(hcCallMax, "read", terminal, "--lines", "0")
 	if err != nil {
 		return hcFailed
@@ -299,7 +306,13 @@ func (h HerdrNudger) Nudge(ctx context.Context, terminal string, pid int, text s
 	// What is left: hc send names no program, so one that takes agy's place after
 	// this check gets the line. A draft begun meanwhile is safe: hc holds the text
 	// for hold after its last key, and the call gives up before that.
-	if _, err = call(min(hcSendMax, hold), "send", terminal, text); err != nil {
+	if time.Until(held) < hcSendMin {
+		return hcShort
+	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithDeadline(ctx, held)
+	defer cancel()
+	if _, err = call(hcSendMax, "send", terminal, text); err != nil {
 		return hcBusy
 	}
 	return ""
