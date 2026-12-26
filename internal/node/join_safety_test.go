@@ -225,3 +225,46 @@ func TestSeatLeaseBeforeRemoval(t *testing.T) {
 		t.Fatalf("after the restart: %+v, pending %v", l, pendingIDs(seatByLabel(t, b, "Claude Code")))
 	}
 }
+
+// A reply that only informs a seat has no receipt: its acked lease says it was
+// taken when the node died before the queue was saved, now and once the lease
+// is dropped.
+func TestInformedSeatNotToldTwice(t *testing.T) {
+	data, dir, p := t.TempDir(), t.TempDir(), newTestProject(t)
+	a := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	joinLive(t, a, ProviderClaude, "s-1", dir)
+	codex := joinLive(t, a, ProviderCodex, "t-1", dir)
+	chat, _ := a.NewProjectChat(nil)
+	q, err := a.SendRequest(SendRequest{ChatID: chat.ID, Body: "q", SessionID: "s-1", AuthorKind: AuthorAgent, AskSeats: []string{codex.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.SendRequest(SendRequest{ChatID: chat.ID, Body: "a", ReplyTo: q.ID, SessionID: "t-1", AuthorKind: AuthorAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude, now := seatByLabel(t, a, "Claude Code"), time.Now()
+	if got := pendingIDs(claude); len(got) != 1 || got[0] != r.ID || len(r.AskSeats) != 0 {
+		t.Fatalf("pending %v, the reply is %s asking %v", got, r.ID, r.AskSeats)
+	}
+	if ok, err := a.leases.take(r.ID, claude.ID, "s-1", ViaInbox, "", now.Add(time.Hour), now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	path := filepath.Join(data, "seats.json")
+	queued, err := os.ReadFile(path) //nolint:gosec // G304: the test's own folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.seatAck("s-1", "", []string{r.ID})
+	a.stop()
+	if err := os.WriteFile(path, queued, 0o600); err != nil { // as after a crash in between
+		t.Fatal(err)
+	}
+	b := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	if err := b.leases.prune(now.Add(leaseKeep+time.Hour), func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if left := pendingIDs(seatByLabel(t, b, "Claude Code")); len(left) != 0 {
+		t.Fatalf("delivered twice: %v", left)
+	}
+}

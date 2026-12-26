@@ -447,8 +447,9 @@ func (n *Node) noteSeatLeft(id, seat, label string) bool {
 	return ok
 }
 
-// dropReadPending takes out of the seats' queues what a receipt says was read:
-// the node died between the receipt and the removal (seatAck).
+// dropReadPending takes out of the seats' queues what a receipt, or the acked
+// lease of a message that only informed the seat (it has no receipt), says was
+// read: the node died between that and the removal (seatAck).
 func (n *Node) dropReadPending() {
 	st := n.seats
 	st.mu.Lock()
@@ -458,7 +459,8 @@ func (n *Node) dropReadPending() {
 		read := map[string]bool{}
 		for _, p := range s.Pending {
 			r, _ := n.chats.message(p.ID)
-			if _, ok := r.SeatRead[s.ID]; ok {
+			l, _ := n.leases.get(leaseKey(s.ID, p.ID))
+			if _, ok := r.SeatRead[s.ID]; ok || l.State == LeaseAcked {
 				read[p.ID] = true
 			}
 		}
