@@ -179,7 +179,7 @@ func (a *App) deleteThread(ctx context.Context, del threadDeleter, id string, de
 func (a *App) deadThread(id string, now time.Time) bool {
 	threads, err := a.threads.Threads()
 	e := threads[id]
-	if err != nil || e.Keep || e.Archived.IsZero() || now.Sub(e.Archived) < threadArchivedFor {
+	if err != nil || e.Keep || e.Archived.IsZero() || now.Sub(e.Counted) < threadArchivedFor {
 		return false
 	}
 	rests, open := a.threadRests(id, now)

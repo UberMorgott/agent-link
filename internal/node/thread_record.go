@@ -36,9 +36,12 @@ type ThreadRecord struct {
 type ThreadEntry struct {
 	// Turns are the turns agent-link started in the thread.
 	Turns []string `json:"turns,omitempty"`
-	// Archived is since when it counts as archived by agent-link, which nobody
-	// took back; zero: agent-link did not archive it, or it is in use again.
+	// Archived is when agent-link archived it, which nobody took back; zero:
+	// agent-link did not archive it, or it is in use again. A use after it is a
+	// person's, so it never moves. Counted is since when the days to its deletion
+	// count (Tick).
 	Archived time.Time `json:"archived,omitzero"`
+	Counted  time.Time `json:"counted,omitzero"`
 	// Keep: it can never be told that agent-link alone used it, so it is never
 	// deleted.
 	Keep bool `json:"keep,omitempty"`
@@ -54,6 +57,8 @@ type threadFile struct {
 	// Lost are the seats files moved aside as corrupt, by their time, whose
 	// threads were left alone (lostSeats).
 	Lost map[string]time.Time `json:"lost,omitempty"`
+	// Seats are the seats files seen: one that is no more is lost too.
+	Seats map[string]bool `json:"seats,omitempty"`
 }
 
 // UnmarshalJSON also reads the list of ids that versions up to 0.6.88 wrote.
@@ -119,7 +124,7 @@ func (r *ThreadRecord) Disown(ids ...string) error {
 // SetArchived notes that agent-link archived thread id at now.
 func (r *ThreadRecord) SetArchived(now time.Time, id string) {
 	_ = r.update([]string{id}, func(e ThreadEntry, known bool) (ThreadEntry, bool) {
-		e.Archived = wallTime(now)
+		e.Archived, e.Counted = wallTime(now), wallTime(now)
 		return e, known
 	})
 }
@@ -135,7 +140,7 @@ func (r *ThreadRecord) setKeep(id string) {
 // setSeated records threads ids, which seats have or go on with.
 func (r *ThreadRecord) setSeated(ids ...string) {
 	_ = r.update(ids, func(e ThreadEntry, _ bool) (ThreadEntry, bool) {
-		e.Archived = time.Time{}
+		e.Archived, e.Counted = time.Time{}, time.Time{}
 		return e, true
 	})
 }
@@ -208,7 +213,8 @@ const maxSweepGap = 3 * 24 * time.Hour
 
 // Tick notes that threads to delete are looked for at now. It reports false, and
 // nothing may be deleted, when the clock cannot be trusted since the last time:
-// every archived thread then counts as archived now.
+// the days of every archived thread then count from now. One archived by a clock
+// ahead of now is kept: a use since cannot be told from one before.
 func (r *ThreadRecord) Tick(now time.Time) bool {
 	now = wallTime(now)
 	r.mu.Lock()
@@ -218,11 +224,11 @@ func (r *ThreadRecord) Tick(now time.Time) bool {
 	}
 	jump := r.f.Swept.After(now) || now.Sub(r.f.Swept) > maxSweepGap
 	for _, e := range r.f.Threads {
-		jump = jump || e.Archived.After(now)
+		jump = jump || e.Archived.After(now) || e.Counted.After(now)
 	}
 	for id, e := range r.f.Threads {
 		if jump && !e.Archived.IsZero() {
-			e.Archived = now
+			e.Counted, e.Keep = now, e.Keep || e.Archived.After(now)
 			r.f.Threads[id] = e
 		}
 	}
@@ -245,14 +251,46 @@ func (r *ThreadRecord) lostSeats(path string, at time.Time) {
 		r.f.Lost = map[string]time.Time{}
 	}
 	r.f.Lost[path], r.dirty = at, true
-	r.log.Warn("a seats file was corrupt: the Codex threads on record are never archived or deleted", "file", path, "threads", len(r.f.Threads))
+	r.log.Warn("a seats file was corrupt or vanished: the Codex threads on record are never archived or deleted", "file", path, "threads", len(r.f.Threads))
 	_ = r.saveLocked()
 }
 
-// checkLost calls lostSeats when a corrupt seats file was moved aside in data
-// folder dir, by this start or an earlier one.
+// setSeats notes that the seats file path exists, or that its loss is dealt with.
+func (r *ThreadRecord) setSeats(path string, exists bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil || r.f.Seats[path] == exists {
+		return
+	}
+	if r.f.Seats == nil {
+		r.f.Seats = map[string]bool{}
+	}
+	if r.f.Seats[path], r.dirty = true, true; !exists {
+		delete(r.f.Seats, path)
+	}
+	_ = r.saveLocked()
+}
+
+func (r *ThreadRecord) sawSeats(path string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.f.Seats[path]
+}
+
+// checkLost calls lostSeats when the seats file of data folder dir vanished, or a
+// corrupt one was moved aside there, by this start or an earlier one.
 func (r *ThreadRecord) checkLost(dir string) {
-	path := filepath.Join(dir, "seats.json.bad")
+	path := filepath.Join(dir, "seats.json")
+	if _, err := os.Stat(path); err == nil {
+		r.setSeats(path, true)
+	} else if errors.Is(err, fs.ErrNotExist) && r.sawSeats(path) {
+		r.lostSeats(path, time.Time{})
+		r.setSeats(path, false) // last: cut off before it, the next start does this again
+	}
+	path += ".bad"
 	st, err := os.Stat(path)
 	switch {
 	case err == nil:

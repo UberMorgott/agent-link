@@ -2046,6 +2046,7 @@ func (n *Node) endTurnClaims(seat string, msgs []UnreadMessage) {
 
 // bindSeat keeps the session id, or archives a new one returned after the seat was removed.
 func (n *Node) bindSeat(seat Seat, id string) {
+	n.threads.setSeats(n.seats.path, true)
 	n.threads.setSeated(seatThreads(Seat{Provider: seat.Provider, SessionID: id, Joined: seat.Joined})...)
 	st := n.seats
 	st.mu.Lock()

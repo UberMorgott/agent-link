@@ -66,7 +66,10 @@ type codexTurn struct {
 		Type    string          `json:"type"`
 		Source  json.RawMessage `json:"source"`  // commandExecution
 		Content json.RawMessage `json:"content"` // userMessage
-		Prompt  json.RawMessage `json:"prompt"`  // collabAgentToolCall
+		// collabAgentToolCall
+		Prompt    json.RawMessage `json:"prompt"`
+		Status    string          `json:"status"`
+		Receivers []string        `json:"receiverThreadIds"`
 	} `json:"items"`
 }
 
@@ -178,7 +181,7 @@ func (c *codexConn) own(tree []codexThread, recorded []string) error {
 		ours[t] = true
 	}
 	turns := make([][]codexTurn, len(tree))
-	asked := map[string]int{} // how often agents of the tree sent a text
+	asked := map[agentText]int{} // how often agents of the tree sent it
 	for i, t := range tree {
 		var err error
 		if turns[i], err = codexPages[codexTurn](c, "thread/turns/list", map[string]any{"threadId": t.ID, "itemsView": "full", "limit": 20}); err != nil {
@@ -190,8 +193,10 @@ func (c *codexConn) own(tree []codexThread, recorded []string) error {
 			}
 			for _, it := range turn.Items {
 				var prompt string
-				if it.Type == "collabAgentToolCall" && json.Unmarshal(it.Prompt, &prompt) == nil {
-					asked[prompt]++
+				if it.Type == "collabAgentToolCall" && it.Status == "completed" && json.Unmarshal(it.Prompt, &prompt) == nil {
+					for _, to := range it.Receivers {
+						asked[agentText{to, prompt}]++
+					}
 				}
 			}
 		}
@@ -202,7 +207,7 @@ func (c *codexConn) own(tree []codexThread, recorded []string) error {
 	}
 	for i := range tree {
 		for _, turn := range turns[i] {
-			err := turn.own(i == 0, ours, asked)
+			err := turn.own(tree[i].ID, i == 0, ours, asked)
 			if err != nil && !errors.Is(err, errUnsure) {
 				return err
 			}
@@ -212,8 +217,11 @@ func (c *codexConn) own(tree []codexThread, recorded []string) error {
 	return unsure
 }
 
-// own checks one turn, of the recorded thread (top) or of one below it.
-func (t codexTurn) own(top bool, ours map[string]bool, asked map[string]int) error {
+// agentText is a text one agent of a tree sent to the thread of another.
+type agentText struct{ to, text string }
+
+// own checks one turn of thread id, the recorded one (top) or one below it.
+func (t codexTurn) own(id string, top bool, ours map[string]bool, asked map[agentText]int) error {
 	foreign := fmt.Errorf("%w: turn %s", errForeignTurn, t.ID)
 	unsure := func(why string) error { return fmt.Errorf("%w: turn %s %s", errUnsure, t.ID, why) }
 	var texts []string
@@ -265,7 +273,8 @@ func (t codexTurn) own(top bool, ours map[string]bool, asked map[string]int) err
 		return nil
 	}
 	for _, s := range texts {
-		if asked[s]--; asked[s] < 0 {
+		got := agentText{id, s}
+		if asked[got]--; asked[got] < 0 {
 			return unsure("has a message no agent is known to have sent")
 		}
 	}
@@ -327,8 +336,9 @@ func CodexDelete(ctx context.Context, r io.Reader, w io.Writer, version, id stri
 	}
 	// A person may have used any of it while its turns were read: that changes what
 	// the tree shows. Codex has no request that deletes only an unchanged tree, so
-	// what happens between this answer and thread/delete, one round trip, is not
-	// seen; Codex refuses the deletion then only if the thread is still open.
+	// what happens during this second look (some local requests) is not seen. For
+	// that a person has to take the thread out of the archive, run a turn and close
+	// it in that time: while it is open Codex refuses the deletion.
 	if now, err := c.tree(id); err != nil || !reflect.DeepEqual(now, tree) {
 		return false, cmp.Or(err, errors.New("it changed while it was checked"))
 	}
