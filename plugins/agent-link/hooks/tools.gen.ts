@@ -240,7 +240,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     "name": "send",
-    "description": "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. Returns {id, chat}, plus hold_reason when the message is held (no agent answers it automatically).",
+    "description": "Send a message: into a chat (chat), the open chat with a member (to), or a new chat (new_chat_with), optionally with file attachments. In a local chat only the agents in ask_seats, and the author of the reply_to message, get it. Returns {id, chat}, plus seat_delivery (state per local agent), note when no agent gets it, and hold_reason when it is held (no agent answers it automatically).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

@@ -340,6 +340,48 @@ func (n *Node) seatDelivery(r chatRecord) []SeatDelivery {
 	return out
 }
 
+// SendResult is the answer to POST /send: the message, how it reaches the
+// local agents it goes to, and a Note when it goes to none of them.
+type SendResult struct {
+	Message
+	SeatDelivery []SeatDelivery `json:"seat_delivery,omitempty"`
+	Note         string         `json:"note,omitempty"`
+}
+
+// noteNobody: only asked seats and the author of the message replied to get a
+// message, so one that names nobody stays in the history.
+const noteNobody = "ни один агент это сообщение не получит, оно осталось только в истории чата; чтобы его получили, укажите ask_seats (имена или \"all\") или reply_to"
+
+// sendResult describes m, just sent by this node.
+func (n *Node) sendResult(m Message) SendResult {
+	res := SendResult{Message: m}
+	if m.ChatID == "" || n.cfg.DisableSeats {
+		return res
+	}
+	r, ok := n.chats.message(m.ID)
+	if !ok {
+		return res
+	}
+	res.SeatDelivery = n.seatDelivery(r)
+	author := n.repliedSeat(m.ReplyTo) // informed by a reply (deliverToSeats)
+	if author != "" && !slices.Contains(m.AskSeats, author) {
+		if d, ok := n.seatPendingState(author, m); ok {
+			res.SeatDelivery = append(res.SeatDelivery, d)
+		}
+	}
+	if len(m.AskSeats) > 0 || m.ReplyTo != "" {
+		return res
+	}
+	c, err := n.Chat(m.ChatID)
+	if err != nil || slices.ContainsFunc(c.Participants, func(p string) bool { return p != n.cfg.Node }) {
+		return res
+	}
+	if slices.ContainsFunc(n.seatList(), func(s Seat) bool { return m.Agent == nil || s.ID != m.Agent.Seat }) {
+		res.Note = noteNobody
+	}
+	return res
+}
+
 // seatPendingState is why m still waits for seat; ok is false when it is not
 // pending for it.
 func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool) {

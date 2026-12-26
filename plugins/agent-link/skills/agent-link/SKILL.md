@@ -70,7 +70,8 @@ to start it.
   project's shared chat of that name) as its own seat, beside other open Claude Code, Codex and Gemini
   sessions and the person. Returns `{chat, seat, label, participants}`. Ask with
   `send {chat, ask_seats: [labels or "all"]}`; answer with `send {chat, reply_to}`: a reply asks
-  nobody by itself. `leave {chat?}` takes the session out. AgentLink never runs a joined session itself:
+  nobody by itself. A message with neither reaches no agent (`note` in the result); `seat_delivery`
+  shows who gets it. `leave {chat?}` takes the session out. AgentLink never runs a joined session itself:
   while it is out of contact (`status: closed`) its messages wait. `discuss {shared: true}` asks a
   joined session of that agent first; several of them -> ask one by label with `send`.
 - `finish_discussion {chat: <id>}`: the caller that opened the private discussion signals completion

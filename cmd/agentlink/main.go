@@ -985,18 +985,24 @@ func send(ctx context.Context, cfg config.Config, a sendArgs, stdout, stderr io.
 		// stdout stays the id alone; nobody answers it automatically.
 		_, _ = fmt.Fprintln(stderr, "held: "+node.HoldText(m.HoldReason))
 	}
+	for _, d := range m.SeatDelivery {
+		_, _ = fmt.Fprintln(stderr, strings.TrimSuffix(d.Label+": "+d.State+": "+d.Reason, ": "))
+	}
+	if m.Note != "" {
+		_, _ = fmt.Fprintln(stderr, "note: "+m.Note)
+	}
 	_, err = fmt.Fprintln(stdout, m.ID)
 	return err
 }
 
 // sendMessage posts one message (to a.chat, else a.to) for send and the MCP
 // send tool; the session defaults to the agent's own and learns the chat.
-func sendMessage(ctx context.Context, cfg config.Config, a sendArgs, ask []string) (node.Message, error) {
+func sendMessage(ctx context.Context, cfg config.Config, a sendArgs, ask []string) (node.SendResult, error) {
 	var agent, agentType string
 	if a.session == "" {
 		var err error
 		if a.session, err = callerSession(ctx); err != nil {
-			return node.Message{}, err
+			return node.SendResult{}, err
 		}
 		agent, agentType = callOrigin(ctx, a.askKey, a.body, a.bodyFile) // the session's own subagent, if one sends
 	}
@@ -1008,16 +1014,16 @@ func sendMessage(ctx context.Context, cfg config.Config, a sendArgs, ask []strin
 	for _, f := range a.files {
 		p, err := filepath.Abs(f) // the node resolves no relative paths of its own
 		if err != nil {
-			return node.Message{}, err
+			return node.SendResult{}, err
 		}
 		r.Files = append(r.Files, p)
 	}
 	// A job's agent names its request: in a chat that continues its chain, and
 	// its own reply to it never counts as answered by someone else.
 	r.Parent = os.Getenv(envJobID)
-	var m node.Message
+	var m node.SendResult
 	if err := apiJSON(ctx, http.MethodPost, apiURL(cfg, "/send", withProject(nil, a.project)), r, &m); err != nil {
-		return node.Message{}, err
+		return node.SendResult{}, err
 	}
 	if m.ChatID != "" && r.SessionID != "" {
 		if dir, err := hookStateDir(); err == nil {
