@@ -63,6 +63,10 @@ type chatPlace struct {
 	n          *node.Node
 	chat, seat string
 	dir        string // the folder it joined from, "" when it took part already
+	// record saves a caller that just joined among the chat's sessions, which
+	// keep the chat (localChatEvictTierLocked): before the call succeeds, once
+	// nothing refuses it. nil when it took part already.
+	record func() error
 }
 
 // view is the place as the API answers it, with everyone in the chat.
@@ -105,6 +109,10 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.joinShared(w, r, req, func(p chatPlace) bool {
+		if err := p.record(); err != nil {
+			a.failed(w, "add session to local chat", err)
+			return false
+		}
 		writeJSON(w, p.view())
 		return true
 	})
@@ -224,18 +232,32 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 		a.log.Warn("register a joined session", "session", req.SessionID, "project", pid, "err", err)
 	}
 	a.changed(pid)
-	joined = then(chatPlace{pid: pid, topic: req.Topic, n: c.n, chat: chat.ID, seat: seat.ID, dir: dir})
-	if joined {
+	recorded := false
+	record := func() error {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		i := a.bindingIndex(pid)
+		if i < 0 || a.s.Bindings[i].Chat == nil || slices.Contains(a.s.Bindings[i].Chat.Sessions, req.SessionID) {
+			return nil
+		}
+		err := a.touchLocalChatLocked(i, req.SessionID)
+		recorded = err == nil
+		return err
+	}
+	joined = then(chatPlace{pid: pid, topic: req.Topic, n: c.n, chat: chat.ID, seat: seat.ID, dir: dir, record: record})
+	if joined || member {
+		return
+	}
+	if recorded { // refused after all: the message could not be sent
 		a.mu.Lock()
 		if i := a.bindingIndex(pid); i >= 0 {
-			if err := a.touchLocalChatLocked(i, req.SessionID); err != nil {
-				a.log.Warn("add session to local chat", "project", pid, "err", err)
+			lc := *a.s.Bindings[i].Chat
+			lc.Sessions = slices.DeleteFunc(slices.Clone(lc.Sessions), func(s string) bool { return s == req.SessionID })
+			if err := a.saveLocalChatLocked(i, lc); err != nil {
+				a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)
 			}
 		}
 		a.mu.Unlock()
-	}
-	if joined || member {
-		return
 	}
 	if err := c.n.UndoSeat(seat.ID); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
 		a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)

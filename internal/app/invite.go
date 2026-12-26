@@ -291,6 +291,13 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 		}
 		ask = append(ask, added...)
 	}
+	if p.record != nil {
+		if err := p.record(); err != nil {
+			undo()
+			a.failed(w, "add session to local chat", err)
+			return nil
+		}
+	}
 	m, err := p.n.SendRequest(node.SendRequest{ChatID: p.chat, Body: req.Body, Folder: p.dir, SessionID: req.SessionID, Seat: req.Seat,
 		AuthorKind: node.AuthorAgent, AskSeats: ask})
 	if m.ID == "" {

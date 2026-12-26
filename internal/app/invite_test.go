@@ -441,3 +441,53 @@ func TestInviteRetryIsOfOnePlace(t *testing.T) {
 		t.Fatalf("first %+v, again %+v", first, again)
 	}
 }
+
+// chatSessions is the sessions on record of the local chat of binding pid.
+func chatSessions(h *harness, pid string) []string {
+	h.app.mu.Lock()
+	defer h.app.mu.Unlock()
+	return h.app.s.Bindings[h.app.bindingIndex(pid)].Chat.Sessions
+}
+
+// A join, or an invite, that cannot be saved is refused and leaves nothing; so
+// does an invite whose message cannot be sent.
+func TestUnsavedJoinIsRefused(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	dir := repoDir(t)
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir, "topic": "plan"})
+	n := h.app.projects[in.Project].n
+	path := h.path
+	setPath := func(path string) {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		h.app.path = path
+	}
+	me := map[string]any{"session_id": "s-2", "source": "claude", "folder": dir, "topic": "plan", "with": []string{"codex"}, "body": "q"}
+	refused := func(path string) {
+		t.Helper()
+		if code, raw := h.do(t, http.MethodPost, path, jsonOf(t, me), nil); code < 400 {
+			t.Fatalf("%s: %d %s", path, code, raw)
+		}
+		if _, live := n.SessionLive("s-2"); live || len(n.Seats()) != 1 || !slices.Equal(chatSessions(h, in.Project), []string{"s-1"}) {
+			t.Fatalf("%s left live %v, seats %+v, sessions %q", path, live, n.Seats(), chatSessions(h, in.Project))
+		}
+	}
+	setPath(filepath.Join(path, "in-a-file"))
+	refused("/join")
+	refused("/invite")
+	setPath(path)
+	h.app.joinShared(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/invite", nil),
+		joinRequest{SessionID: "s-2", Source: "claude", Folder: dir, Topic: "plan"}, func(p chatPlace) bool {
+			if err := p.record(); err != nil {
+				t.Error(err)
+			}
+			return false // the message could not be sent
+		})
+	if got := chatSessions(h, in.Project); !slices.Equal(got, []string{"s-1"}) || n.JoinedSeat("s-2") != "" {
+		t.Fatalf("sessions %q", got)
+	}
+	joinAs(t, h, me)
+	if got := chatSessions(h, in.Project); !slices.Equal(got, []string{"s-1", "s-2"}) {
+		t.Fatalf("sessions %q", got)
+	}
+}
