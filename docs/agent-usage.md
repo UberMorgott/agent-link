@@ -162,7 +162,7 @@ For callers whose lifetime AgentLink cannot observe, start a private discussion 
 the whole task ends, call `agentlink discuss finish --chat <id>` or MCP `finish_discussion {chat}`.
 AgentLink waits for accepted work and unread replies to clear, then archives the Codex thread.
 
-#### Codex threads of seats
+### Codex threads of seats
 
 So that they do not pile up, the app takes away the Codex threads it opened for its seats in two
 steps, every 6 hours:
