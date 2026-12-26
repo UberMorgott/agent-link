@@ -2,7 +2,6 @@ package app
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -45,6 +44,8 @@ type joinResult struct {
 	Seat         string            `json:"seat"`
 	Label        string            `json:"label"`
 	Participants []joinParticipant `json:"participants"`
+	// Language tells the agent how to write there (node.LanguageRule).
+	Language string `json:"language"`
 }
 
 type joinParticipant struct {
@@ -71,7 +72,7 @@ type chatPlace struct {
 
 // view is the place as the API answers it, with everyone in the chat.
 func (p chatPlace) view() joinResult {
-	out := joinResult{Project: p.pid, Chat: p.chat, Topic: p.topic, Seat: p.seat}
+	out := joinResult{Project: p.pid, Chat: p.chat, Topic: p.topic, Seat: p.seat, Language: node.LanguageRule}
 	for _, s := range p.n.Seats() {
 		if s.ID == p.seat {
 			out.Label = s.Label
@@ -90,11 +91,11 @@ var errTopicNeeded = errors.New("a session outside project folders joins a topic
 func joinCaller(w http.ResponseWriter, session, seat, agent string) bool {
 	switch {
 	case seat != "":
-		writeCodedError(w, http.StatusConflict, "join_managed")
+		writeAgentError(w, http.StatusConflict, "join_managed")
 	case session == "":
-		writeCodedError(w, http.StatusBadRequest, "join_no_session")
+		writeAgentError(w, http.StatusBadRequest, "join_no_session")
 	case agent != "":
-		writeCodedError(w, http.StatusConflict, "join_subagent")
+		writeAgentError(w, http.StatusConflict, "join_subagent")
 	default:
 		return true
 	}
@@ -105,12 +106,12 @@ func joinCaller(w http.ResponseWriter, session, seat, agent string) bool {
 // Joining again changes nothing.
 func (a *App) join(w http.ResponseWriter, r *http.Request) {
 	var req joinRequest
-	if !decode(w, r, &req) || !joinCaller(w, req.SessionID, req.Seat, req.AgentID) {
+	if !decodeAgent(w, r, &req) || !joinCaller(w, req.SessionID, req.Seat, req.AgentID) {
 		return
 	}
 	a.joinShared(w, r, req, func(p chatPlace) bool {
 		if err := p.record(); err != nil {
-			a.failed(w, "add session to local chat", err)
+			a.agentFailed(w, "add session to local chat", err)
 			return false
 		}
 		writeJSON(w, p.view())
@@ -127,18 +128,16 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	provider, known := node.ParseProvider(req.Source)
 	req.Topic = strings.TrimSpace(req.Topic)
 	if !known || !settings.ValidAlias(req.Topic) {
-		writeCodedError(w, http.StatusBadRequest, "bad_request")
+		writeAgentError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
 	managed, unknown := a.managedSession(req.SessionID)
 	switch {
 	case managed:
-		writeCodedError(w, http.StatusConflict, "join_managed")
+		writeAgentError(w, http.StatusConflict, "join_managed")
 		return
 	case unknown != "":
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(apiError{Error: msg("error.join_unknown", map[string]string{"project": unknown}), Code: "join_unknown"})
+		writeAgentError(w, http.StatusConflict, "join_unknown", "{project}", unknown)
 		return
 	}
 	// Before the owner lock, which other sessions share: this may take a while.
@@ -146,10 +145,10 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	switch {
 	case errors.Is(err, errThreadArchived):
 		a.log.Warn("bring a joining session's thread back from the archive", "session", req.SessionID, "err", err)
-		writeCodedError(w, http.StatusConflict, "join_archived")
+		writeAgentError(w, http.StatusConflict, "join_archived")
 		return
 	case err != nil:
-		writeCodedError(w, http.StatusConflict, "join_archiving")
+		writeAgentError(w, http.StatusConflict, "join_archiving")
 		return
 	}
 	defer release()
@@ -160,12 +159,12 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	defer mu.Unlock()
 	folder := a.joinFolder(req)
 	if folder == "" {
-		writeCodedError(w, http.StatusBadRequest, "session_folder")
+		writeAgentError(w, http.StatusBadRequest, "session_folder")
 		return
 	}
 	dir := filepath.Clean(folder)
 	if st, err := os.Stat(dir); err != nil || !filepath.IsAbs(dir) || !st.IsDir() {
-		writeCodedError(w, http.StatusBadRequest, "dir")
+		writeAgentError(w, http.StatusBadRequest, "dir")
 		return
 	}
 	tree := gitwt.Of(r.Context(), dir)
@@ -197,18 +196,18 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	a.mu.Unlock()
 	switch {
 	case errors.Is(err, errTopicNeeded):
-		writeCodedError(w, http.StatusBadRequest, "join_topic")
+		writeAgentError(w, http.StatusBadRequest, "join_topic")
 		return
 	case err != nil:
-		a.failed(w, "join project", err)
+		a.agentFailed(w, "join project", err)
 		return
 	case c == nil:
-		writeCodedError(w, http.StatusServiceUnavailable, "not_running")
+		writeAgentError(w, http.StatusServiceUnavailable, "not_running")
 		return
 	}
 	chat, err := c.n.NewProjectChat(nil)
 	if err != nil {
-		a.failed(w, "join chat", err)
+		a.agentFailed(w, "join chat", err)
 		return
 	}
 	dl := a.discussLock(pid)
@@ -219,13 +218,13 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	seat, err := c.n.JoinSeat(provider, req.SessionID)
 	switch {
 	case errors.Is(err, node.ErrSessionManaged):
-		writeCodedError(w, http.StatusConflict, "join_managed")
+		writeAgentError(w, http.StatusConflict, "join_managed")
 		return
 	case errors.Is(err, node.ErrSeatLimit):
-		writeCodedError(w, http.StatusConflict, "join_full")
+		writeAgentError(w, http.StatusConflict, "join_full")
 		return
 	case err != nil:
-		a.failed(w, "join chat", err)
+		a.agentFailed(w, "join chat", err)
 		return
 	}
 	if err := a.registerJoined(c.n, req.SessionID, provider, dir); err != nil {
@@ -349,7 +348,7 @@ const maxOpenAgy = 64
 // needs its folder. The caller holds the session's owner lock.
 func (a *App) registerAgy(w http.ResponseWriter, r *http.Request, req node.SessionRequest) {
 	if req.SessionID == "" || len(req.SessionID) > 128 || !filepath.IsAbs(req.Folder) {
-		writeCodedError(w, http.StatusBadRequest, "bad_request")
+		writeAgentError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
 	a.mu.Lock()
@@ -391,7 +390,7 @@ func (a *App) leaveChat(w http.ResponseWriter, r *http.Request) {
 		AgentID   string `json:"agent_id"`
 		Chat      string `json:"chat"`
 	}
-	if !decode(w, r, &req) || !joinCaller(w, req.SessionID, req.Seat, req.AgentID) {
+	if !decodeAgent(w, r, &req) || !joinCaller(w, req.SessionID, req.Seat, req.AgentID) {
 		return
 	}
 	mu := a.ownerLock(req.SessionID)
@@ -415,7 +414,7 @@ func (a *App) leaveChat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := c.n.RemoveSeat(seat); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
-			a.failed(w, "leave chat", err)
+			a.agentFailed(w, "leave chat", err)
 			return
 		}
 		if agy { // never registered but where it joined (registerAgy)
@@ -436,7 +435,7 @@ func (a *App) leaveChat(w http.ResponseWriter, r *http.Request) {
 		out = append(out, left{Project: c.id, Label: label})
 	}
 	if len(out) == 0 {
-		writeCodedError(w, http.StatusNotFound, "not_joined")
+		writeAgentError(w, http.StatusNotFound, "not_joined")
 		return
 	}
 	writeJSON(w, map[string]any{"left": out})

@@ -510,7 +510,7 @@ func TestLaunchDirect(t *testing.T) {
 	a.directWG.Wait()
 	runs := l.allRuns()
 	if len(runs) != 1 || len(l.all()) != 0 || runs[0].Folder != dir || runs[0].ResumeID != "" ||
-		!strings.HasPrefix(runs[0].Prompt, "agent-link: новые сообщения (1).") || !strings.Contains(runs[0].Prompt, "please look") ||
+		!strings.HasPrefix(runs[0].Prompt, "agent-link: new messages (1).") || !strings.Contains(runs[0].Prompt, "please look") ||
 		!strings.Contains(runs[0].Prompt, "id "+m.ID) {
 		t.Fatalf("runs %+v launches %+v", runs, l.all())
 	}

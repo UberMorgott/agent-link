@@ -97,7 +97,7 @@ func Render(req RenderRequest) (RenderResult, error) {
 		return RenderResult{}, fmt.Errorf("%w: too many notes", ErrBadRequest)
 	}
 	if req.Mode == RenderNudge {
-		text := fmt.Sprintf("agent-link: выше в этом разговоре уже есть новые сообщения agent-link (%d): они пришли под конец прошлого хода, их ещё никто не читал. Прочитайте их и, где просят ответа, ответьте. %s",
+		text := fmt.Sprintf("agent-link: new agent-link messages (%d) are already above in this conversation: they came at the end of the last turn, nobody has read them. Read them, answer where asked. %s",
 			max(req.Total, len(req.Messages)), WakeMarker(req.Token))
 		return RenderResult{Text: WithNotes(req.Notes, text), Shown: []RenderedMessage{}}, nil
 	}
@@ -128,23 +128,24 @@ func Render(req RenderRequest) (RenderResult, error) {
 	default:
 		var t strings.Builder
 		if req.Mode == RenderStop {
-			t.WriteString("Пока вы работали, пришли сообщения agent-link. Прочитайте их и, где просят ответа, ответьте; затем завершайте.\n")
+			t.WriteString("agent-link messages came while you worked. Read them, answer where asked, then finish.\n")
 		} else {
-			fmt.Fprintf(&t, "agent-link: непрочитанные сообщения для этой папки (%d). Вся переписка остаётся в истории чата.\n", total)
+			fmt.Fprintf(&t, "agent-link: unread messages for this folder (%d). The chat history keeps them all.\n", total)
 		}
 		for _, m := range shown {
 			t.WriteString("\n")
-			t.WriteString(formatUnread(m, false, req.MCP))
+			t.WriteString(formatUnread(m, req.MCP))
 		}
+		t.WriteString(replyLines(shown, false, req.MCP))
 		switch {
 		case res.Rest > 0 && req.MCP:
-			fmt.Fprintf(&t, "\nЕщё %d непрочитанных придут на следующем шаге.\n", res.Rest)
+			fmt.Fprintf(&t, "\n%d more unread come at the next step.\n", res.Rest)
 		case res.Rest > 0:
-			fmt.Fprintf(&t, "\nЕщё %d непрочитанных придут со следующим событием. Прочитать сейчас: %s --after %s ; прочитанные подтвердить: %s chat ack --ids <id,...> --session %s\n",
+			fmt.Fprintf(&t, "\n%d more unread come at the next event. Read now: %s --after %s ; then mark read: %s chat ack --ids <id,...> --session %s\n",
 				res.Rest, UnreadCommand(req.Folder, shown), shown[len(shown)-1].Cursor, cliCommand(cliExecutable()), req.SessionID)
 		}
 		if !req.CLI && !req.MCP { // the CLI line says it then
-			t.WriteString(PowerShellNote(cliExecutable()))
+			t.WriteString(PowerShellNote(cliExecutable(), t.String()))
 		}
 		text = strings.TrimRight(t.String(), "\n")
 	}
@@ -187,7 +188,7 @@ func EndedAgentNote(typ, id string) string {
 	if typ != "" {
 		name = typ + "/" + id
 	}
-	return "[ответ для завершившегося субагента " + name + "]"
+	return "[reply for ended subagent " + name + "]"
 }
 
 // EndedAgentReply is m, a reply for subagent m.ForAgent that ended, as the
@@ -200,10 +201,10 @@ func EndedAgentReply(m UnreadMessage) UnreadMessage {
 }
 
 // EndedAgentPointer is the line of reply m for an ended subagent
-// (EndedAgentReply): who, chat id, reply id, where to read it.
-func EndedAgentPointer(m UnreadMessage) string {
-	return fmt.Sprintf("%s От %s в чате %s, id %s — к сведению, отвечать не нужно; текст при необходимости: %s chat history --chat %s\n",
-		EndedAgentNote(m.ForAgentType, m.ForAgent), AuthorName(m.Message), m.ChatID, m.ID, cliCommand(cliExecutable()), m.ChatID)
+// (EndedAgentReply): who, chat id, reply id, where to read it (mcp: the tool).
+func EndedAgentPointer(m UnreadMessage, mcp bool) string {
+	return fmt.Sprintf("%s From %s, chat %s, id %s: information only, do not reply; text if needed: %s\n",
+		EndedAgentNote(m.ForAgentType, m.ForAgent), AuthorName(m.Message), m.ChatID, m.ID, historyCall(m.ChatID, mcp))
 }
 
 // WithNotes is text led by notes, the lines for the model that wait for its
@@ -218,12 +219,13 @@ func WithNotes(notes []string, text string) string {
 // WorkerNote tells a session that message id of chat, which it was told
 // about, is the node's worker's now.
 func WorkerNote(id, chat string) string {
-	return fmt.Sprintf("agent-link: сообщение %s в чате %s уже взял агент-обработчик этого узла — не отвечайте на него.", id, chat)
+	return fmt.Sprintf("agent-link: this node's worker already took message %s in chat %s: do not reply to it.", id, chat)
 }
 
-// CLIHint is the one line naming the agentlink CLI's absolute path exe.
+// CLIHint is what a session is told once, at its start: the agentlink CLI's
+// absolute path exe. Not LanguageRule: most sessions never write to an agent.
 func CLIHint(exe string) string {
-	return `agent-link CLI (если agentlink нет в PATH): "` + exe + `", в PowerShell: & "` + exe + `" <команда>`
+	return `agent-link CLI (if agentlink is not in PATH): "` + exe + "\" <command>; PowerShell: start it with &"
 }
 
 // BatchNotice is the line the person sees: «agent-link: 2 сообщения от

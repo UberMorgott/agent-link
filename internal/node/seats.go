@@ -140,11 +140,14 @@ type seatStore struct {
 	// its session is open in the agent's app (seatOccupied); quiet: its turn
 	// is its setup alone, which posts nothing; deferred: added with Defer and not
 	// started yet, so seatsDue leaves it to StartSeat.
-	run      map[string]context.CancelFunc
-	queued   map[string]bool // a turn in run waits for a TurnGate slot
-	errs     map[string]string
-	busy     map[string]bool
-	quiet    map[string]bool
+	run    map[string]context.CancelFunc
+	queued map[string]bool // a turn in run waits for a TurnGate slot
+	errs   map[string]string
+	busy   map[string]bool
+	quiet  map[string]bool
+	// reword: seats whose last posted answer to an agent was not English: their
+	// next turn is told so (memory only: a restart forgets it).
+	reword   map[string]bool
 	deferred map[string]bool
 	// marks: per seat and message (seatKey), a hook's claim, the node's wake
 	// of the seat's session with it (claimLocked) or the node's turn of it
@@ -178,7 +181,7 @@ func seatKey(seat, id string) string { return seat + "/" + id }
 
 func openSeats(dir string) (*seatStore, error) {
 	st := &seatStore{path: filepath.Join(dir, "seats.json"), run: map[string]context.CancelFunc{}, queued: map[string]bool{}, errs: map[string]string{},
-		busy: map[string]bool{}, quiet: map[string]bool{}, deferred: map[string]bool{}, marks: map[string]hold{}, pauseLogged: map[string]bool{},
+		busy: map[string]bool{}, quiet: map[string]bool{}, reword: map[string]bool{}, deferred: map[string]bool{}, marks: map[string]hold{}, pauseLogged: map[string]bool{},
 		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, left: map[string]string{}, evicted: map[string]*Seat{}, ran: map[string]AgentRef{}}
 	if _, err := readRecord(st.path, &st.seats, &st.bad); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -556,6 +559,7 @@ func (st *seatStore) forgetLocked(s *Seat) {
 	}
 	st.left[s.ID] = s.Label
 	delete(st.errs, s.ID)
+	delete(st.reword, s.ID)
 	delete(st.busy, s.ID)
 	delete(st.deferred, s.ID)
 	delete(st.ran, s.ID)
@@ -999,7 +1003,7 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 	if s.Joined {
 		out.Error = "the open session never took the message"
 	}
-	if !s.needsHuman() {
+	if !s.needsHuman() && !s.Stopped && !failed { // a stopped seat or a failed lease is not tried again
 		out.RetryAt = s.RetryAt
 	}
 	// A turn that gave no reply (ErrNoReply) is told at once: its retry may
@@ -1937,6 +1941,12 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 		}
 		prompt.WriteString(wakePrompt(msgs, ready-len(msgs), folder, randomHex(8), true))
 	}
+	n.seats.mu.Lock()
+	reword := n.seats.reword[seat.ID]
+	n.seats.mu.Unlock()
+	if reword && !intro { // the introduction has the rule
+		prompt.WriteString("\n\nYour last answer to an agent was not English. " + LanguageRule)
+	}
 	// The turn's final answer (reported: its launcher reads one) is the reply
 	// to the messages that ask the seat (answerSeatAsks).
 	var answer string
@@ -1966,6 +1976,11 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	}
 	if err != nil {
 		n.log.Warn("a seat's turn failed", "seat", seat.ID, "err", err)
+	}
+	if err == nil {
+		n.seats.mu.Lock()
+		delete(n.seats.reword, seat.ID)
+		n.seats.mu.Unlock()
 	}
 	answered := msgs
 	var missing []string
@@ -2030,6 +2045,11 @@ func (n *Node) answerSeatAsks(seat string, msgs []UnreadMessage, answer string) 
 		}
 		if err != nil {
 			n.log.Warn("post a seat's answer", "seat", seat, "id", m.ID, "reply", sent.ID, "err", err)
+		}
+		if n.LanguageNote(sent) != "" {
+			n.seats.mu.Lock()
+			n.seats.reword[seat] = true
+			n.seats.mu.Unlock()
 		}
 		n.log.Info("posted a seat's final answer as its reply", "seat", seat, "id", m.ID, "reply", sent.ID)
 	}
@@ -2182,22 +2202,22 @@ func (n *Node) seatIntro(seat Seat, chat string, setup bool) string {
 		}
 	}
 	st.mu.Unlock()
-	with := "пока никого"
+	with := "none yet"
 	if len(others) > 0 {
 		with = strings.Join(others, ", ")
 	}
 	name := n.ProjectMeta().Name
-	intro := fmt.Sprintf(SeatIntroPrefix+"%s» (%s) в разговоре проекта «%s» на машине %s, чат %s. "+
-		"Другие локальные агенты этого разговора: %s. Сообщения вам приходят сами. "+
-		"Спросить другого агента: agentlink send --chat %s --ask-seat <имя> --body-file <файл с текстом> "+
-		"(список агентов: agentlink seats) "+ReplyTextNote+". "+
-		"Ответ на сообщение, которое просит ответа от вас, — ваше итоговое сообщение хода: agent-link сам отправит его ответом, agentlink send для этого не нужен; "+
-		"только когда у сообщения указана команда ответа (agentlink send --chat %s --reply-to <id> --body-file <файл>), ответьте ею. "+
-		"Никогда не пишите в чат по своей инициативе (ни приветствий, ни представлений): только ответ на сообщение, "+
-		"которое просит ответа от вас, или вопрос, без которого эту работу не сделать. Ответ на ваш вопрос придёт сам.",
+	intro := fmt.Sprintf(SeatIntroPrefix+"%s» (%s) in the conversation of project «%s» on machine %s, chat %s. "+
+		"Other local agents here: %s. Messages come to you by themselves. "+
+		"A message asks you: your final message of the turn is the reply, agent-link posts it; do not call send (MCP or CLI) for it. "+
+		"A message that asks nothing: reply only if needed, by the delivery's optional reply line. "+
+		"Ask another agent: agentlink MCP tool send {chat: %q, ask_seats: [\"<label>\"], body}; "+
+		"no MCP: agentlink send --chat %s --ask-seat <label> --body-file <file> "+ReplyTextNote+"; labels: agentlink seats. "+
+		"Never write to the chat on your own (no greeting, no introduction): only a reply to a message that asks you, "+
+		"or a question this work cannot be done without; its answer comes by itself. "+LanguageRule,
 		seat.Label, ProviderName(seat.Provider), name, n.cfg.Node, chat, with, chat, chat)
 	if setup {
-		intro += " Сейчас ничего не отправляйте и ничего не делайте, просто завершите ход: сообщения agent-link для вас придут в следующем ходе."
+		intro += " Now send nothing and do nothing, just end the turn: agent-link messages for you come in the next turn."
 	}
 	return intro
 }

@@ -260,7 +260,7 @@ func TestFetchFollowedAfterAContextFailed(t *testing.T) {
 	// that names it, not an empty answer that says nothing waits.
 	s = newFetchStore(100)
 	page, err := s.call("")
-	if fetchFailed(page, err) || len(page.Messages) != 2 || page.Next != "" || !strings.Contains(page.Note, "не удалось") {
+	if fetchFailed(page, err) || len(page.Messages) != 2 || page.Next != "" || !strings.Contains(page.Note, "could not be delivered") {
 		t.Fatalf("the partly delivered fetch: %+v %v", page, err)
 	}
 	page, err = s.call(page.Next)

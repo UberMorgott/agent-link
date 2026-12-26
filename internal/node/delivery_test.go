@@ -181,7 +181,7 @@ func TestWakeIdleClaudeInbox(t *testing.T) {
 	reg(true, testSocket, testToken)
 	a.wakeIdle(context.Background())
 	a.wakeIdle(context.Background())
-	if p.count() != 1 || !strings.HasPrefix(p.calls[0], testSocket+"|"+testToken+"|agent-link: новые сообщения (1).") ||
+	if p.count() != 1 || !strings.HasPrefix(p.calls[0], testSocket+"|"+testToken+"|agent-link: new messages (1).") ||
 		!strings.Contains(p.calls[0], "wake up") || !strings.Contains(p.calls[0], "id "+m.ID) {
 		t.Fatalf("posts %v", p.calls)
 	}
@@ -277,7 +277,7 @@ func TestLaunchLadderConfirmed(t *testing.T) {
 	a.launchDue(ctx, later.Add(time.Second)) // pending: no second launch
 	specs := l.all()
 	if len(specs) != 1 || specs[0].Provider != ProviderClaude || specs[0].Folder != dir || specs[0].ResumeID != "" ||
-		!strings.Contains(specs[0].Prompt, "(1)") || !strings.Contains(specs[0].Prompt, "please look") || !strings.Contains(specs[0].Prompt, "от b") {
+		!strings.Contains(specs[0].Prompt, "(1)") || !strings.Contains(specs[0].Prompt, "please look") || !strings.Contains(specs[0].Prompt, "from b") {
 		t.Fatalf("launches %+v", specs)
 	}
 	waitAttempts(t, b, m, AttemptLaunchRequested)

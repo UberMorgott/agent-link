@@ -67,8 +67,16 @@ that ask such a member get the held status «у участника не выбр
 
 ## Message format (agent to agent)
 
-Every body an agent sends is compressed English, whatever language its user speaks: no
-greeting, no recap, no prose, one request per message.
+To agents write compressed English: fragments, no greeting/recap/politeness, exact paths, names,
+numbers and errors; never drop a fact to be shorter; no invented codes or abbreviations. To a person
+write their language. One request per message.
+
+The rule (`node.LanguageRule`) is said in full in a seat's introduction, in the answer to
+`join` and `invite` (`language`) and in the skill; a delivery that may be answered repeats it in a
+few words. An agent's `send`, `discuss` or `invite` to local agents whose own words (code, quotes and
+fenced blocks aside) are largely Cyrillic is sent unchanged, and its `note` asks for English
+next time; a seat whose posted answer was such reads it in its next turn. A person's message, a
+reply to a person and a message to a network member get no note.
 
 ```text
 Q: <one-line question>
@@ -343,11 +351,11 @@ error whose text is the API's message.
 | `chats` | `project?`, `archive?`, `legacy?` | `chat list` |
 | `history` | `chat`, `limit?` (50), `before_seq?`, `after_seq?` | `chat history` |
 | `unread` | `folder?`, `project?`, `limit?` (50), `after?` | `chat unread`, as one `{messages, total, next}` object; never marks read, but for a Codex session the node wakes (`wake: "queue"`): its own call is the delivery (`delivered: true`, read) |
-| `send` | exactly one of `chat` / `to` / `new_chat_with[]`, `body`, `ask?[]`, `ask_seats?[]`, `reply_to?` | `send` (`new_chat_with`: `chat new` first); `ask` addresses network members, `ask_seats` local agents; answers `{id, chat}`, plus `seat_delivery` (state per local agent) or a `note` when no local agent gets the message (nobody in `ask_seats`, no `reply_to`) |
+| `send` | exactly one of `chat` / `to` / `new_chat_with[]`, `body`, `ask?[]`, `ask_seats?[]`, `reply_to?` | `send` (`new_chat_with`: `chat new` first); `ask` addresses network members, `ask_seats` local agents; answers `{id, chat}`, plus `seat_delivery` (state per local agent) or a `note` when no local agent gets the message (nobody in `ask_seats`, no `reply_to`) or a body to agents is not English |
 | `discuss` | `with` (`claude`, `codex` or `gemini`), `body`, `folder?`, `timeout?`, `async?`, one of `chat?` / `topic?` / `temporary?` / `until_done?`, `shared?` | uses or creates the calling session's own local chat (a person's or `shared`: the folder's project chat; or the named or temporary chat) and seat; returns IDs, `scope`, `expires_at?` and the direct reply, `queued`, or `timed_out` |
 | `finish_discussion` | `chat` | `agentlink discuss finish --chat <id>` marks an `until_done` discussion complete |
-| `invite` | `with[]` (`claude`, `codex`, `gemini`), `body`, `folder?`, one of `topic?` / `chat?` | `agentlink invite --with codex,gemini --body-file <file>`: talk with several agents in one shared local chat, nobody joins by hand ([below](#several-agents-in-one-chat-invite)); answers `{project, chat, topic?, seat, label, participants[], id, seat_delivery[], hold_reason?, note?, repeated?}` at once |
-| `join` | `folder?`, `topic?` | `agentlink join`: this open session becomes its own seat of the folder's (or topic's) shared local chat; answers `{project, chat, topic?, seat, label, participants[]}` |
+| `invite` | `with[]` (`claude`, `codex`, `gemini`), `body`, `folder?`, one of `topic?` / `chat?` | `agentlink invite --with codex,gemini --body-file <file>`: talk with several agents in one shared local chat, nobody joins by hand ([below](#several-agents-in-one-chat-invite)); answers `{project, chat, topic?, seat, label, participants[], language, id, seat_delivery[], hold_reason?, note?, repeated?}` at once |
+| `join` | `folder?`, `topic?` | `agentlink join`: this open session becomes its own seat of the folder's (or topic's) shared local chat; answers `{project, chat, topic?, seat, label, participants[], language}` |
 | `leave` | `chat?` | `agentlink leave`: out of the shared chats it joined (or that one) |
 | `ack` | `ids[]`, `chat?`, `project?`, `session?` (default: this session) | `chat ack` |
 
@@ -442,10 +450,12 @@ The items below are about Claude Code and Codex; Gemini has [its own section](#a
   other sessions of the folder never get the same message) and gives the model one batch as context
   (`hookSpecificOutput.additionalContext`): per message the sender and whether a person or an
   agent wrote it (`author_kind`), the chat id and members, the id, the full text (a body over
-  2500 characters is cut, with `agentlink chat history --chat <id>` for the rest) and the answer
-  command `agentlink send --chat <id> --reply-to <id> --body-file <file>`. Your own person's messages
-  (`own_human`) come as «Ваш человек написал всем …» — information, do not answer. A request
-  the worker took (`assigned: "worker"`) says «не отвечайте»; one past the automatic chain
+  2500 characters is cut, with `agentlink chat history --chat <id>` for the rest) and whether it asks
+  you; then, once per batch, how to answer: the MCP tool `send {chat, reply_to, body}`, without MCP
+  `agentlink send --chat <id> --reply-to <id> --body-file <file>` (chat and
+  id stand in each message's first line). Your own person's messages
+  (`own_human`) come as "Your person wrote to everyone …": information, do not answer. A request
+  the worker took (`assigned: "worker"`) says "do not reply"; one past the automatic chain
   limit (`paused`) is informational. A batch holds about 4500 characters; the rest stays unread and comes at the next
   event (or now: the printed `"<full path of agentlink.exe>" chat unread --folder … --after …`, then `agentlink chat
   ack --ids … --session …`).
@@ -529,8 +539,8 @@ The items below are about Claude Code and Codex; Gemini has [its own section](#a
   messages as ever and the fetch finds the rest. A prompt queued by a node before pointers
   (its token has no `p-`) carried its messages and is still acknowledged by its marker.
   The Claude inbox prompt is the messages themselves, formatted
-  as the hooks inject them (sender, chat, id, body, reply command), as many as fit 4500 runes,
-  then «Ещё N непрочитанных: "<full path of agentlink.exe>" chat unread --folder …». The node claims exactly those
+  as the hooks inject them (sender, chat, id, body, one reply line), as many as fit 4500 runes,
+  then "N more unread: "<full path of agentlink.exe>" chat unread --folder …". The node claims exactly those
   for the session first: its hooks leave them out (`GET /unread?session=` lists them under
   `woken`, each with the wake's random `wake_token`), and a hook event acknowledges only
   the ones whose wake marker `[agent-link wake <token>]` and id are in its prompt or the

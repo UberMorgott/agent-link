@@ -154,7 +154,7 @@ func TestSeatAddPersistRemove(t *testing.T) {
 	if len(runs) != 2 || runs[0].Seat == "" || !runs[0].NoOpen || runs[0].ResumeID != "" || runs[0].Folder != dir ||
 		!strings.Contains(runs[0].Prompt, "agent-link: вы — агент «") || !slices.Contains(runs[0].Env, "AGENTLINK_SEAT="+runs[0].Seat) ||
 		// An introduction without messages says they come in the next turn.
-		!strings.Contains(runs[0].Prompt, "сообщения agent-link для вас придут в следующем ходе") {
+		!strings.Contains(runs[0].Prompt, "agent-link messages for you come in the next turn") {
 		t.Fatalf("intro turns %+v", runs)
 	}
 	// Labels stay unique: the next Claude is "Claude 2"; a taken label is refused.
@@ -282,7 +282,7 @@ func TestSeatAskedRunsTurn(t *testing.T) {
 	runs := l.all()
 	last := runs[len(runs)-1]
 	if last.Provider != ProviderCodex || last.ResumeID != codex.SessionID || !strings.Contains(last.Prompt, "hi codex") ||
-		!strings.Contains(last.Prompt, "Просит ответа от вас") || strings.Contains(last.Prompt, "вы — агент") ||
+		!strings.Contains(last.Prompt, "Asks you: reply") || strings.Contains(last.Prompt, "вы — агент") ||
 		!slices.Contains(last.Env, "AGENTLINK_CHAT_ID="+chat.ID) {
 		t.Fatalf("turn %+v", last)
 	}
@@ -323,7 +323,7 @@ func TestSeatLiveSessionRouting(t *testing.T) {
 	if len(p.Messages) != 1 || p.Messages[0].ID != m.ID || !p.Messages[0].AsksYou || p.Messages[0].ForSeat != codex.ID {
 		t.Fatalf("codex sees %+v", p.Messages)
 	}
-	if !strings.Contains(FormatUnread(p.Messages[0]), "Просит ответа от вас") {
+	if !strings.Contains(FormatUnread(p.Messages[0]), "Asks you: reply") {
 		t.Fatalf("format %q", FormatUnread(p.Messages[0]))
 	}
 	if g, _ := a.Claim(ClaimRequest{IDs: []string{m.ID}, SessionID: claude.SessionID}); len(g) != 0 {
@@ -825,7 +825,7 @@ func TestSeatSetupTurnPostsNothing(t *testing.T) {
 		return ""
 	}
 	l.set(nil, func(spec LaunchSpec) {
-		if strings.Contains(spec.Prompt, "question") {
+		if !strings.Contains(spec.Prompt, "send nothing") {
 			askPrompt = spec.Prompt
 			spec.Ran("gpt-6.1-sol", "medium") // the agent reports what it runs with
 			answer, askErr = a.SendRequest(SendRequest{ChatID: chatOf(spec), Body: "answer", Seat: spec.Seat})
@@ -853,7 +853,7 @@ func TestSeatSetupTurnPostsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "setup turn", func() bool { s := seatByLabel(t, a, "Claude"); return s.SessionID != "" && s.Status != SeatRunning })
-	if !errors.Is(setupErr, ErrSeatSetup) || !strings.Contains(setupPrompt, "ничего не отправляйте") {
+	if !errors.Is(setupErr, ErrSeatSetup) || !strings.Contains(setupPrompt, "send nothing") {
 		t.Fatalf("setup turn sent: %v; prompt %q", setupErr, setupPrompt)
 	}
 	if len(hookGranted) != 0 {
@@ -873,7 +873,7 @@ func TestSeatSetupTurnPostsNothing(t *testing.T) {
 	if strings.Contains(setupPrompt, "--body \"") || !strings.Contains(setupPrompt, "--body-file") {
 		t.Fatalf("setup prompt tells to reply by --body: %q", setupPrompt)
 	}
-	if strings.Contains(askPrompt, "--body \"") || !strings.Contains(askPrompt, "agent-link сам отправит его в чат ответом") {
+	if strings.Contains(askPrompt, "--body \"") || !strings.Contains(askPrompt, "your final message of this turn; agent-link posts it") {
 		t.Fatalf("ask prompt: %q", askPrompt)
 	}
 }
@@ -1259,8 +1259,13 @@ func TestStartSeatClearsFailedLease(t *testing.T) {
 	if s := seatByLabel(t, a, "Codex"); s.Status != SeatNeedsHuman {
 		t.Fatalf("status %q, want %q", s.Status, SeatNeedsHuman)
 	}
-	if st := a.SeatAsk(codex.ID, m.ID, now.Add(time.Hour)); !st.Stuck {
-		t.Fatalf("ask state %+v, want stuck", st)
+	// Its failed turn's retry is for other messages, not for this one.
+	a.seats.mu.Lock()
+	s := a.seats.getLocked(codex.ID)
+	s.Fails, s.RetryAt = 1, now.Add(time.Minute)
+	a.seats.mu.Unlock()
+	if st := a.SeatAsk(codex.ID, m.ID, now.Add(time.Hour)); !st.Stuck || !st.RetryAt.IsZero() {
+		t.Fatalf("ask state %+v, want stuck without a retry", st)
 	}
 	if _, err := a.StartSeat(codex.ID, false); err != nil {
 		t.Fatal(err)
@@ -1270,6 +1275,17 @@ func TestStartSeatClearsFailedLease(t *testing.T) {
 	}
 	if st := a.SeatAsk(codex.ID, m.ID, now.Add(time.Hour)); st != (SeatAskState{}) {
 		t.Fatalf("ask state after Start %+v", st)
+	}
+	// A stopped seat waits for Start: no retry is promised.
+	a.seats.mu.Lock()
+	s = a.seats.getLocked(codex.ID)
+	s.Stopped, s.Fails, s.RetryAt = true, 1, now.Add(2*time.Hour)
+	a.seats.mu.Unlock()
+	if st := a.SeatAsk(codex.ID, m.ID, now.Add(time.Hour)); !st.Stuck || !st.RetryAt.IsZero() {
+		t.Fatalf("ask state of a stopped seat %+v, want stuck without a retry", st)
+	}
+	if _, err := a.StartSeat(codex.ID, false); err != nil {
+		t.Fatal(err)
 	}
 	a.seatsDue(context.Background(), time.Now())
 	eventually(t, "the turn after Start", func() bool { return len(seatByLabel(t, a, "Codex").Pending) == 0 })

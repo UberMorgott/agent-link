@@ -499,8 +499,8 @@ func TestHookDeliversUnreadOnceAndAcks(t *testing.T) {
 	c.f.add(chatMsg("c1", "KPECTIK", "agent", "and the tests", true))
 	v := parseOut(t, c.run(hookClaude, evSessionStart))
 	ctx := v.HookSpecificOutput.AdditionalContext
-	for _, want := range []string{"please review PR 12", "and the tests", "KPECTIK (человек)", "KPECTIK (агент)", "чате c1",
-		`" send --chat c1 --reply-to m1`, "Просит ответа от вас"} {
+	for _, want := range []string{"please review PR 12", "and the tests", "KPECTIK (person)", "KPECTIK (agent)", "chat c1", "id m1", "id m2",
+		`send {chat: "c1", reply_to: "<id>", body}`, `" send --chat c1 --reply-to <id> --body-file`, "Asks you"} {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("context lacks %q:\n%s", want, ctx)
 		}
@@ -524,7 +524,7 @@ func TestHookDeliversUnreadOnceAndAcks(t *testing.T) {
 	// A new one arrives: UserPromptSubmit gets it, and so does Codex's shape.
 	c.f.add(chatMsg("c1", "bob", "", "one more", false))
 	v = parseOut(t, c.run(hookClaude, evPrompt))
-	if !strings.Contains(v.HookSpecificOutput.AdditionalContext, "one more") || !strings.Contains(v.HookSpecificOutput.AdditionalContext, "К сведению") ||
+	if !strings.Contains(v.HookSpecificOutput.AdditionalContext, "one more") || !strings.Contains(v.HookSpecificOutput.AdditionalContext, "Information only") ||
 		v.SystemMessage != "agent-link: 1 сообщение от bob — к сведению" {
 		t.Fatalf("prompt: %+v", v)
 	}
@@ -761,8 +761,8 @@ func TestHookChainLimitIsInformational(t *testing.T) {
 	}
 	out := parseOut(t, c.run(hookCodex, evPrompt))
 	if strings.Contains(out.HookSpecificOutput.AdditionalContext, "Пауза") ||
-		strings.Contains(out.HookSpecificOutput.AdditionalContext, "Просит ответа") ||
-		!strings.Contains(out.HookSpecificOutput.AdditionalContext, "К сведению, ответ не требуется") ||
+		strings.Contains(out.HookSpecificOutput.AdditionalContext, "Asks you") ||
+		!strings.Contains(out.HookSpecificOutput.AdditionalContext, "information only, no reply needed") ||
 		len(c.f.ackedIDs()) != 1 {
 		t.Fatalf("chain limit output: %+v, acked %v", out, c.f.ackedIDs())
 	}
@@ -775,7 +775,7 @@ func TestHookOwnHumanIsInformation(t *testing.T) {
 	c.f.add(m)
 	v := parseOut(t, c.run(hookCodex, evSessionStart))
 	ctx := v.HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, "Ваш человек написал всем") || !strings.Contains(ctx, "ship on Friday") || strings.Contains(ctx, "agentlink send") {
+	if !strings.Contains(ctx, "Your person wrote to everyone") || !strings.Contains(ctx, "ship on Friday") || strings.Contains(ctx, "agentlink send") {
 		t.Fatalf("context:\n%s", ctx)
 	}
 	if v.SystemMessage != "" || len(c.state(hookCodex).Active) != 0 || !slices.Equal(c.f.ackedIDs(), []string{"m1"}) {
@@ -789,7 +789,7 @@ func TestHookWorkerAssigned(t *testing.T) {
 	m.Assigned = "worker"
 	c.f.add(m)
 	v := parseOut(t, c.run(hookClaude, evSessionStart))
-	if !strings.Contains(v.HookSpecificOutput.AdditionalContext, "не отвечайте") || v.SystemMessage != "agent-link: 1 сообщение от KPECTIK — отвечает агент-обработчик" {
+	if !strings.Contains(v.HookSpecificOutput.AdditionalContext, "do not reply") || v.SystemMessage != "agent-link: 1 сообщение от KPECTIK — отвечает агент-обработчик" {
 		t.Fatalf("worker message: %+v", v)
 	}
 	// The worker takes one between listing and ack: the session hears so next.
@@ -800,7 +800,7 @@ func TestHookWorkerAssigned(t *testing.T) {
 		t.Fatal("a chat the worker took is active")
 	}
 	v = parseOut(t, c.run(hookClaude, evPostTool, `,"tool_name":"Read"`))
-	if !strings.Contains(v.HookSpecificOutput.AdditionalContext, "m2") || !strings.Contains(v.HookSpecificOutput.AdditionalContext, "агент-обработчик") {
+	if !strings.Contains(v.HookSpecificOutput.AdditionalContext, "m2") || !strings.Contains(v.HookSpecificOutput.AdditionalContext, "worker already took") {
 		t.Fatalf("race note: %+v", v)
 	}
 }
@@ -868,7 +868,7 @@ func TestHookPagesLargeBatches(t *testing.T) {
 		c.f.add(chatMsg("c1", "KPECTIK", "agent", strings.Repeat("ы", 1000), true)) // two fit FormatBudget beside the CLI's full path, of any length
 	}
 	ctx := parseOut(t, c.run(hookClaude, evSessionStart)).HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, "обрезано") || !strings.Contains(ctx, `" chat history --chat c1`) {
+	if !strings.Contains(ctx, "… cut, ") || !strings.Contains(ctx, `" chat history --chat c1`) {
 		t.Fatalf("long body not capped:\n%.300s", ctx)
 	}
 	if !strings.Contains(ctx, "\" chat unread --folder") || !strings.Contains(ctx, "--after 00002-m2") || utf8Len(ctx) > 10000 {
@@ -1033,7 +1033,7 @@ func TestHookWaitWakesIdleSession(t *testing.T) {
 	if code := hookWait(hookClaude, strings.NewReader(c.input(evStop)), &errw, env, o); code != 2 {
 		t.Fatalf("code %d", code)
 	}
-	if !strings.Contains(errw.String(), "wake up") || !strings.Contains(errw.String(), `" send --chat c1`) {
+	if !strings.Contains(errw.String(), "wake up") || !strings.Contains(errw.String(), `send {chat: "c1", reply_to: "m1", body}`) {
 		t.Fatalf("stderr %q", errw.String())
 	}
 	// Written is not delivered: no ack until the session shows it got the wake.
@@ -1193,7 +1193,7 @@ func TestHookGuardedMessageWakesIdleAsInformation(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	if code, done := wakeWith(hookClaude, c.sid, c.folder, hookStatePath(c.env.dir, hookClaude, c.sid), &stderr, c.env, time.Hour); code != 2 || !done ||
-		!strings.Contains(stderr.String(), "К сведению, ответ не требуется") || strings.Contains(stderr.String(), "Просит ответа") || len(c.f.ackedIDs()) != 0 {
+		!strings.Contains(stderr.String(), "information only, no reply needed") || strings.Contains(stderr.String(), "Asks you") || len(c.f.ackedIDs()) != 0 {
 		t.Fatalf("guarded message did not wake as information: code %d done %v stderr %q acked %v", code, done, stderr.String(), c.f.ackedIDs())
 	}
 	if out := c.run(hookClaude, evStop); strings.Contains(out, `"decision"`) {
@@ -1485,7 +1485,7 @@ func TestHookSessionStartNamesCLIPath(t *testing.T) {
 	c := newHookCase(t)
 	c.env.exe = `C:\Apps\agentlink.exe`
 	ctx := parseOut(t, c.run(hookClaude, evSessionStart)).HookSpecificOutput.AdditionalContext
-	if ctx != cliHint(c.env.exe) || !strings.Contains(ctx, `& "C:\Apps\agentlink.exe"`) {
+	if ctx != cliHint(c.env.exe) || !strings.Contains(ctx, `"C:\Apps\agentlink.exe" <command>`) {
 		t.Fatalf("context %q", ctx)
 	}
 	if out := c.run(hookClaude, evPostTool, `,"tool_name":"Read"`); out != "" {

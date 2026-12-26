@@ -16,7 +16,7 @@ func TestFormatUnreadAttachments(t *testing.T) {
 		{ID: strings.Repeat("b", 64), Name: "gone.txt", Failed: true},
 	}
 	out := node.FormatUnread(m)
-	for _, want := range []string{"look\n", `- C:\proj\.agentlink\attachments\aaaaaaaa-a.png (image/png, 2 КБ)`, "- gone.txt — не получено"} {
+	for _, want := range []string{"look\n", `- C:\proj\.agentlink\attachments\aaaaaaaa-a.png (image/png, 2 KB)`, "- gone.txt: not received"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}

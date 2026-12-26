@@ -929,8 +929,8 @@ func (n *Node) orphans(area string, msgs []UnreadMessage, now time.Time) []Unrea
 	return out
 }
 
-// launchPrompt is the first prompt of an opened session: «agent-link:
-// непрочитанные сообщения (2) в чате «…» от KPECTIK — прочитай их и действуй».
+// launchPrompt is the first prompt of an opened session: "agent-link: unread
+// messages (2) in chat «…» from KPECTIK: read them and act".
 func launchPrompt(n *Node, msgs []UnreadMessage) string {
 	var from []string
 	title := ""
@@ -949,9 +949,9 @@ func launchPrompt(n *Node, msgs []UnreadMessage) string {
 	}
 	where := ""
 	if title != "" {
-		where = fmt.Sprintf(" в чате «%s»", title)
+		where = fmt.Sprintf(" in chat «%s»", title)
 	}
-	return launchSafe(fmt.Sprintf("agent-link: непрочитанные сообщения (%d)%s от %s — прочитай их и действуй",
+	return launchSafe(fmt.Sprintf("agent-link: unread messages (%d)%s from %s: read them and act",
 		len(msgs), where, strings.Join(from, ", ")))
 }
 

@@ -19,32 +19,42 @@ func classicBatchMsgs() []node.UnreadMessage {
 	return []node.UnreadMessage{reply, plain}
 }
 
-// v0672Batch is the text formatBatch of v0.6.72 made of the messages forMe
-// kept (it worded them itself, before node.Render did): the head, each
-// message as node.FormatUnread words it, and how many are left.
-func v0672Batch(kept []node.UnreadMessage, total int, folder, sid string, stop bool) string {
+// replyLine is how to answer message id of chat c-1, said once per delivery.
+func replyLine(id string) string {
+	return fmt.Sprintf("\nReply: agentlink MCP tool send {chat: \"c-1\", reply_to: %q, body}; no MCP: \"%s\" send --chat c-1 --reply-to %s --body-file <file>\n"+
+		"To agents: compressed English.\n", id, selfExe(), id)
+}
+
+// batchText is the text of a delivery of the messages forMe kept: the head, each
+// message as node.FormatUnread words it, how to answer, and how many are left.
+func batchText(kept []node.UnreadMessage, total int, folder, sid string, stop bool) string {
 	var t strings.Builder
 	if stop {
-		t.WriteString("Пока вы работали, пришли сообщения agent-link. Прочитайте их и, где просят ответа, ответьте; затем завершайте.\n")
+		t.WriteString("agent-link messages came while you worked. Read them, answer where asked, then finish.\n")
 	} else {
-		fmt.Fprintf(&t, "agent-link: непрочитанные сообщения для этой папки (%d). Вся переписка остаётся в истории чата.\n", total)
+		fmt.Fprintf(&t, "agent-link: unread messages for this folder (%d). The chat history keeps them all.\n", total)
 	}
 	for _, m := range kept {
 		t.WriteString("\n")
 		t.WriteString(node.FormatUnread(m))
 	}
+	for _, m := range kept { // the one the run may answer
+		if !m.EndedAgent {
+			t.WriteString(replyLine(m.ID))
+		}
+	}
 	if rest := total - len(kept); rest > 0 {
-		fmt.Fprintf(&t, "\nЕщё %d непрочитанных придут со следующим событием. Прочитать сейчас: \"%s\" chat unread --folder %q --after %s ; прочитанные подтвердить: \"%s\" chat ack --ids <id,...> --session %s\n",
+		fmt.Fprintf(&t, "\n%d more unread come at the next event. Read now: \"%s\" chat unread --folder %q --after %s ; then mark read: \"%s\" chat ack --ids <id,...> --session %s\n",
 			rest, selfExe(), folder, kept[len(kept)-1].Cursor, selfExe(), sid)
 	}
-	t.WriteString(node.PowerShellNote(selfExe())) // v0.6.85: the CLI by its full path, and how PowerShell runs it
+	t.WriteString("\n(PowerShell: start these commands with &)\n") // v0.6.85: the CLI by its full path, and how PowerShell runs it
 	return strings.TrimRight(t.String(), "\n")
 }
 
 // The shell hooks' delivery (collect: forMe, then formatBatch) of a session
 // without the in-process module, Codex's too: forMe picks the run's messages
-// and marks an ended subagent's reply, and formatBatch words exactly those,
-// as v0.6.72 did. It must not pick and mark a second time (node.Render does
+// and marks an ended subagent's reply, and formatBatch words exactly those.
+// It must not pick and mark a second time (node.Render does
 // that for the module, which sends the page as the node listed it): a live
 // subagent's own reply read as an ended one's, an ended one's was headed twice.
 func TestClassicBatchOfSubagentReplies(t *testing.T) {
@@ -65,8 +75,8 @@ func TestClassicBatchOfSubagentReplies(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			page := c.h.forMe(node.UnreadPage{Messages: classicBatchMsgs(), Total: total})
 			b := formatBatch(page, folder, sid, c.stop, false)
-			if want := v0672Batch(page.Messages, c.total, folder, sid, c.stop); b.text != want {
-				t.Errorf("the text differs from v0.6.72's:\n got %q\nwant %q", b.text, want)
+			if want := batchText(page.Messages, c.total, folder, sid, c.stop); b.text != want {
+				t.Errorf("the text differs:\n got %q\nwant %q", b.text, want)
 			}
 			if n := strings.Count(b.text, note); n != c.notes {
 				t.Errorf("%q is in the text %d times, want %d:\n%s", note, n, c.notes, b.text)
@@ -80,13 +90,13 @@ func TestClassicBatchOfSubagentReplies(t *testing.T) {
 			}
 		})
 	}
-	// The literal text of one case, as v0.6.72 printed it (the message's own
+	// The literal text of one case (the message's own
 	// lines left to node.FormatUnread, whose date is the machine's zone).
 	page := (&hookSession{st: &hookState{}, agent: "a1"}).forMe(node.UnreadPage{Messages: classicBatchMsgs(), Total: total})
-	want := "agent-link: непрочитанные сообщения для этой папки (4). Вся переписка остаётся в истории чата.\n\n" +
-		node.FormatUnread(classicBatchMsgs()[0]) +
-		"\nЕщё 3 непрочитанных придут со следующим событием. Прочитать сейчас: \"" + selfExe() + "\" chat unread --folder \"C:\\\\work\" --after 0001 ; прочитанные подтвердить: \"" + selfExe() + "\" chat ack --ids <id,...> --session s\n" +
-		strings.TrimRight(node.PowerShellNote(selfExe()), "\n")
+	want := "agent-link: unread messages for this folder (4). The chat history keeps them all.\n\n" +
+		node.FormatUnread(classicBatchMsgs()[0]) + replyLine("m-1") +
+		"\n3 more unread come at the next event. Read now: \"" + selfExe() + "\" chat unread --folder \"C:\\\\work\" --after 0001 ; then mark read: \"" + selfExe() + "\" chat ack --ids <id,...> --session s\n" +
+		"\n(PowerShell: start these commands with &)"
 	if got := formatBatch(page, folder, sid, false, false).text; got != want {
 		t.Errorf("a live subagent's own reply:\n got %q\nwant %q", got, want)
 	}

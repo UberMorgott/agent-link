@@ -46,10 +46,10 @@ func TestRenderBatchAndWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"agent-link: непрочитанные сообщения для этой папки (6).",
+		"agent-link: unread messages for this folder (6).",
 		FormatUnread(ask), FormatUnread(fyi), FormatUnread(held), FormatUnread(mine),
-		"Просит ответа от вас.", "К сведению, ответ не обязателен.", "К сведению, ответ не требуется.",
-		"Ещё 2 непрочитанных", `--after c-m-4`, "--session s-1",
+		"Asks you: reply.", "Information only, reply optional.", "Auto-chain hop limit reached: information only, no reply needed.",
+		"2 more unread", `--after c-m-4`, "--session s-1",
 	} {
 		if !strings.Contains(res.Text, want) {
 			t.Errorf("batch lacks %q:\n%s", want, res.Text)
@@ -82,7 +82,7 @@ func TestRenderBatchAndWake(t *testing.T) {
 	}
 
 	stop, err := Render(RenderRequest{Messages: msgs[:1], Mode: RenderStop})
-	if err != nil || !strings.HasPrefix(stop.Text, "Пока вы работали, пришли сообщения agent-link.") {
+	if err != nil || !strings.HasPrefix(stop.Text, "agent-link messages came while you worked.") {
 		t.Fatalf("stop text %q %v", stop.Text, err)
 	}
 	// What a turn's end left unread in the conversation is pointed at, not
@@ -129,7 +129,7 @@ func TestRenderForAgentsNotesAndCLI(t *testing.T) {
 	msgs := []UnreadMessage{plain, sub}
 
 	own, _ := Render(RenderRequest{Messages: msgs, Agent: "agent-1"})
-	if !slices.Equal(own.Shown, []RenderedMessage{{ID: "m-2"}}) || strings.Contains(own.Text, "завершившегося") {
+	if !slices.Equal(own.Shown, []RenderedMessage{{ID: "m-2"}}) || strings.Contains(own.Text, "ended subagent") {
 		t.Fatalf("the subagent's run: %+v\n%s", own.Shown, own.Text)
 	}
 	live, _ := Render(RenderRequest{Messages: msgs, LiveAgents: []string{"agent-1"}})
@@ -140,14 +140,19 @@ func TestRenderForAgentsNotesAndCLI(t *testing.T) {
 	// An ended subagent's reply: a one-line pointer, no text, no reply asked,
 	// and its chat not one the session answers in (Chats).
 	if len(ended.Shown) != 2 || strings.Contains(ended.Text, "for the subagent") ||
-		!strings.Contains(ended.Text, EndedAgentNote("Explore", "agent-1")+" От b в чате chat-1, id m-2 — к сведению, отвечать не нужно; текст при необходимости: \"C:\\apps\\agentlink.exe\" chat history --chat chat-1") ||
+		!strings.Contains(ended.Text, EndedAgentNote("Explore", "agent-1")+" From b, chat chat-1, id m-2: information only, do not reply; text if needed: \"C:\\apps\\agentlink.exe\" chat history --chat chat-1") ||
 		ended.Chats["chat-1"] != "m-1" {
 		t.Fatalf("an ended subagent's reply (chats %v):\n%s", ended.Chats, ended.Text)
 	}
 
+	// For a session that answers by MCP the pointer names the tool.
+	if mcp, _ := Render(RenderRequest{Messages: msgs, MCP: true}); !strings.Contains(mcp.Text, `text if needed: agentlink MCP tool history {chat: "chat-1"}`) || strings.Contains(mcp.Text, "agentlink.exe") {
+		t.Fatalf("an ended subagent's reply by MCP:\n%s", mcp.Text)
+	}
+
 	note := WorkerNote("m-9", "chat-9")
 	res, _ := Render(RenderRequest{Messages: msgs[:1], Notes: []string{note}, CLI: true})
-	if !strings.HasPrefix(res.Text, note+"\n\nagent-link: непрочитанные") || !strings.HasSuffix(res.Text, "\n\n"+CLIHint(`C:\apps\agentlink.exe`)) {
+	if !strings.HasPrefix(res.Text, note+"\n\nagent-link: unread") || !strings.HasSuffix(res.Text, "\n\n"+CLIHint(`C:\apps\agentlink.exe`)) {
 		t.Fatalf("notes and the CLI line:\n%s", res.Text)
 	}
 	none, _ := Render(RenderRequest{Notes: []string{note}, CLI: true})

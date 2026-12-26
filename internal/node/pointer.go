@@ -103,13 +103,13 @@ const reasonLost = "pointer_lost"
 // a prompt would be text the agent's shell expands.
 func PointerPrompt(session, token, exe string) string {
 	cmd := cliCommand(exe) + " chat unread --session " + session
-	return fmt.Sprintf("agent-link: для этой сессии есть новые сообщения; их текста здесь нет. %s\n"+
-		"Получите их сейчас: вызовите инструмент unread MCP-сервера agentlink с одним аргументом session: \"%s\". "+
-		"Если вызов отклонён из-за этого аргумента (инструмент его не принимает), вызовите unread ещё раз без аргументов. "+
-		"Если такого инструмента нет или в его ответе есть сообщения, но нет delivered: true, выполните команду (в PowerShell начните её с &): %s\n"+
-		"Вызов выдаёт сообщения, которые ждут эту сессию сейчас, и сразу отмечает их прочитанными: прочитайте их и, где просят ответа, ответьте. "+
-		"Если в ответе есть note, выдана только часть: повторяйте тот же вызов с теми же аргументами (без after), пока note не исчезнет. "+
-		"Если он ничего не вернул и сообщений agent-link нет в контексте этого хода, делать нечего: ответьте одной короткой строкой и завершите ход.",
+	return fmt.Sprintf("agent-link: new messages wait for this session; their text is not here. %s\n"+
+		"Fetch them now: call tool unread of MCP server agentlink with one argument, session: \"%s\". "+
+		"If the call is refused for that argument, call unread again without arguments. "+
+		"If there is no such tool, or its answer has messages but no delivered: true, run (PowerShell: & first): %s\n"+
+		"The call returns what waits for this session now and marks it read: read it, answer where asked. "+
+		"A note in the answer = only a part came: repeat the same call, same arguments (no after), until no note. "+
+		"Nothing returned and no agent-link messages in the context of this turn = nothing to do: reply one short line, end the turn.",
 		WakeMarker(token), session, cmd)
 }
 
@@ -273,9 +273,9 @@ func (n *Node) Deliver(session string, ids []string) ([]string, error) {
 // their number when it is known. FetchPartNote is the one of a fetch a part
 // of which could not be delivered (a context's Deliver failed).
 const (
-	FetchPartNote  = "Это не все сообщения: часть не удалось выдать (ошибка узла), они не отмечены прочитанными. Повторите этот же вызов: он выдаст их или сообщит об ошибке."
-	fetchMore      = "Это не все сообщения: остальные ждут эту сессию и не отмечены прочитанными. Повторите этот же вызов, чтобы получить следующие."
-	fetchMoreCount = "Это не все сообщения: ещё %d ждут эту сессию и не отмечены прочитанными. Повторите этот же вызов, чтобы получить следующие."
+	FetchPartNote  = "Not all messages: some could not be delivered (node error), they are not marked read. Repeat this same call: it delivers them or reports the error."
+	fetchMore      = "Not all messages: the rest wait for this session, not marked read. Repeat this same call for the next ones."
+	fetchMoreCount = "Not all messages: %d more wait for this session, not marked read. Repeat this same call for the next ones."
 )
 
 // pointerShown records that session's rollout showed the prompt of the

@@ -101,7 +101,7 @@ func (a *App) inviteOnce(req inviteRequest, with []string, place string) *invite
 // invite serves POST /invite.
 func (a *App) invite(w http.ResponseWriter, r *http.Request) {
 	var req inviteRequest
-	if !decode(w, r, &req) {
+	if !decodeAgent(w, r, &req) {
 		return
 	}
 	req.Topic, req.Chat = strings.TrimSpace(req.Topic), strings.TrimSpace(req.Chat)
@@ -109,7 +109,7 @@ func (a *App) invite(w http.ResponseWriter, r *http.Request) {
 	for _, name := range req.With {
 		provider, known := node.ParseProvider(strings.ToLower(strings.TrimSpace(name)))
 		if !known {
-			writeCodedError(w, http.StatusBadRequest, "invite_with")
+			writeAgentError(w, http.StatusBadRequest, "invite_with")
 			return
 		}
 		if !slices.Contains(with, provider) {
@@ -118,19 +118,19 @@ func (a *App) invite(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case req.AgentID != "":
-		writeCodedError(w, http.StatusConflict, "join_subagent")
+		writeAgentError(w, http.StatusConflict, "join_subagent")
 		return
 	case req.SessionID == "" && req.Seat == "":
-		writeCodedError(w, http.StatusBadRequest, "join_no_session")
+		writeAgentError(w, http.StatusBadRequest, "join_no_session")
 		return
 	case len(with) == 0:
-		writeCodedError(w, http.StatusBadRequest, "invite_with")
+		writeAgentError(w, http.StatusBadRequest, "invite_with")
 		return
 	case strings.TrimSpace(req.Body) == "":
-		writeCodedError(w, http.StatusBadRequest, "empty_body")
+		writeAgentError(w, http.StatusBadRequest, "empty_body")
 		return
 	case req.Topic != "" && req.Chat != "":
-		writeCodedError(w, http.StatusBadRequest, "invite_chat")
+		writeAgentError(w, http.StatusBadRequest, "invite_chat")
 		return
 	}
 	if req.Seat == "" {
@@ -220,7 +220,7 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 		a.mu.Lock()
 		if c := a.projects[p.pid]; c == nil || c.n != p.n {
 			a.mu.Unlock()
-			writeCodedError(w, http.StatusNotFound, "not_joined")
+			writeAgentError(w, http.StatusNotFound, "not_joined")
 			return
 		}
 		a.discussWaitingLocked(p.pid, 1)
@@ -235,15 +235,15 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 	}
 	switch {
 	case p.n == nil:
-		writeCodedError(w, http.StatusNotFound, "not_joined")
+		writeAgentError(w, http.StatusNotFound, "not_joined")
 		return
 	case req.Seat != "" && (req.Topic != "" || req.Chat != "" && !p.n.OwnsChat(req.Chat)):
-		writeCodedError(w, http.StatusBadRequest, "invite_chat")
+		writeAgentError(w, http.StatusBadRequest, "invite_chat")
 		return
 	}
 	chat, err := p.n.NewProjectChat(nil)
 	if err != nil {
-		a.failed(w, "invite chat", err)
+		a.agentFailed(w, "invite chat", err)
 		return
 	}
 	p.chat = chat.ID
@@ -256,9 +256,9 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 	a.mu.Unlock()
 	switch {
 	case errors.Is(err, errUnknownLocalChat):
-		writeCodedError(w, http.StatusNotFound, "not_found")
+		writeAgentError(w, http.StatusNotFound, "not_found")
 	case err != nil:
-		a.failed(w, "invite chat", err)
+		a.agentFailed(w, "invite chat", err)
 	default:
 		if req.Seat == "" { // it calls, so it is live, though its registration may have expired
 			if err := a.registerJoined(p.n, req.SessionID, provider, a.joinFolder(req.joinRequest)); err != nil {
@@ -295,9 +295,9 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 		var err error
 		if added, err = p.n.AddSeats(missing, append(slices.Clone(ask), p.seat)); err != nil {
 			if errors.Is(err, node.ErrSeatLimit) {
-				writeCodedError(w, http.StatusConflict, "join_full")
+				writeAgentError(w, http.StatusConflict, "join_full")
 			} else {
-				a.failed(w, "invite agent", err)
+				a.agentFailed(w, "invite agent", err)
 			}
 			return nil
 		}
@@ -306,7 +306,7 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 	if p.record != nil {
 		if err := p.record(); err != nil {
 			undo()
-			a.failed(w, "add session to local chat", err)
+			a.agentFailed(w, "add session to local chat", err)
 			return nil
 		}
 	}
@@ -314,7 +314,7 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 		AuthorKind: node.AuthorAgent, AskSeats: ask})
 	if m.ID == "" {
 		undo()
-		a.failed(w, "invite message", err)
+		a.agentFailed(w, "invite message", err)
 		return nil
 	}
 	if err != nil { // sent; the seats' queue is saved again later
@@ -328,7 +328,7 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 	a.changed(p.pid)
 	sent := p.n.SendResult(m)
 	out := &inviteResult{joinResult: p.view(), ID: m.ID, SeatDelivery: sent.SeatDelivery, HoldReason: m.HoldReason,
-		Note: cmp.Or(holdNote(m.HoldReason), sent.Note)}
+		Note: joinNotes(holdNote(m.HoldReason), sent.Note)}
 	for i, s := range out.Participants {
 		out.Participants[i].New = slices.Contains(added, s.Seat)
 	}
