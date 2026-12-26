@@ -55,7 +55,15 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 	st.mu.Lock()
 	if s := st.bySessionLocked(sid); s != nil {
 		id, joined := s.ID, s.Joined
+		var err error
+		if joined {
+			s.JoinedAt = time.Now().UTC()
+			err = st.saveLocked()
+		}
 		st.mu.Unlock()
+		if err != nil {
+			return SeatView{}, err
+		}
 		if !joined {
 			return SeatView{}, fmt.Errorf("%w: %w (%s)", ErrBadRequest, ErrSessionManaged, s.Label)
 		}

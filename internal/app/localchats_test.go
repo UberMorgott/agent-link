@@ -897,7 +897,7 @@ func TestGCExpiresStaleUnreadAndUnblocksMissingFolderProject(t *testing.T) {
 	}
 
 	// Past StaleUnreadTTL, dead unread bindings (and the unblocked folder_missing project) are collected.
-	h.app.gcLocalChats(time.Now().Add(StaleUnreadTTL + time.Hour))
+	gcAt(h, time.Now().Add(StaleUnreadTTL+time.Hour))
 	for name, pid := range map[string]string{
 		"retired": retired.Project, "expired": expired.Project, "goneChat": goneChat.Project, "goneProject": goneProject,
 		"liveChat": liveChat.Project, "untilDone": untilDone.Project, "named": named.Project,

@@ -371,7 +371,7 @@ func (a *App) addProjectLocked(ctx context.Context, b settings.ProjectBinding, n
 	// Data of an earlier binding of this project (kept at start, see
 	// reportOrphanProjectsLocked) goes to .left: a new incarnation never
 	// inherits old queues, chats or node id.
-	if err := a.moveToLeft(b.ID, ""); err != nil {
+	if err := a.moveToLeft(b.ID, leftUnknown); err != nil {
 		return err
 	}
 	// Any failure from here leaves no data directory without a binding.
@@ -1057,6 +1057,12 @@ func (a *App) projectSend(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusNotFound, "unknown_chat")
 		return
 	}
+	unpin, ok := a.pinContext(pid, n)
+	if !ok {
+		writeCodedError(w, http.StatusNotFound, "unknown_chat")
+		return
+	}
+	defer unpin()
 	m, err := n.SendRequest(node.SendRequest{ChatID: req.ChatID, Body: req.Body, ReplyTo: req.ReplyTo, Ask: req.Ask,
 		AuthorKind: node.AuthorHuman, Attachments: req.Attachments, AskSeats: req.AskSeats})
 	if err != nil {

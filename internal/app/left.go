@@ -17,17 +17,18 @@ import (
 
 // The data of left projects (.left, moveToLeft) is deleted for good leftKeptFor
 // after it was put there, when it is provably of this computer alone: its binding
-// was local (leftScopeFile), or, left by a build that did not note that, no trace
-// of another node is in it (node.StoredAlone). Everything else stays for good.
+// was local (leftScopeFile), or, left without that note, what is in it proves it
+// (node.StoredLocal). Everything else stays for good.
 // Nothing reads .left: the seats' threads have a record of their own
 // (node.ThreadRecord).
-
 const (
 	leftKeptFor = 7 * 24 * time.Hour
 	// leftDeletes bounds the folders one run deletes.
 	leftDeletes = 500
 	// leftScopeFile, in left data, holds its binding's scope (settings.ProjectScope*).
 	leftScopeFile = "left_scope"
+	// leftUnknown there: nobody can tell, so the data stays for good.
+	leftUnknown = "unknown"
 )
 
 // leftName is the name moveToLeft gives: <pid>-<unix>[-n].
@@ -63,7 +64,7 @@ func (a *App) sweepLeft(ctx context.Context, now func() time.Time) (s leftSweep)
 		return s
 	}
 	defer func() { _ = root.Close() }()
-	entries, err := os.ReadDir(dir)
+	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		a.log.Warn("left project data not swept", "err", err)
 		return s
@@ -86,7 +87,7 @@ func (a *App) sweepLeft(ctx context.Context, now func() time.Time) (s leftSweep)
 			s.young++
 			continue
 		}
-		local, err := leftLocal(filepath.Join(dir, e.Name()))
+		local, err := leftLocal(root, e.Name())
 		switch {
 		case err != nil:
 			s.unsure++
@@ -104,27 +105,68 @@ func (a *App) sweepLeft(ctx context.Context, now func() time.Time) (s leftSweep)
 	return s
 }
 
-// leftLocal reports whether left data folder dir is of this computer alone; an
-// error: nobody can tell.
-func leftLocal(dir string) (bool, error) {
-	scope, err := os.ReadFile(filepath.Join(dir, leftScopeFile)) // #nosec G304 -- a folder of the app's own data
+// markLeft notes scope in project data folder name of root, for leftLocal; made
+// reports that it wrote the note. One that is there already is never written to:
+// one that says otherwise is replaced by leftUnknown, which keeps the data.
+func markLeft(root *os.Root, name, scope string) (made bool, err error) {
+	file := filepath.Join(name, leftScopeFile)
+	f, err := root.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		if old, err := readLeftScope(root, name); err == nil && old == scope {
+			return false, nil
+		}
+		if err := root.Remove(file); err != nil {
+			return false, err
+		}
+		scope = leftUnknown
+		f, err = root.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = f.WriteString(scope)
+	return true, errors.Join(err, f.Close())
+}
+
+// readLeftScope is the scope noted in folder name of root; a link is no note.
+func readLeftScope(root *os.Root, name string) (string, error) {
+	file := filepath.Join(name, leftScopeFile)
+	st, err := root.Lstat(file)
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", errors.New("the scope of left data is no file")
+	}
+	scope, err := root.ReadFile(file)
+	return string(scope), err
+}
+
+// leftLocal reports whether left data folder name of root is of this computer
+// alone; an error: nobody can tell.
+func leftLocal(root *os.Root, name string) (bool, error) {
+	scope, err := readLeftScope(root, name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return node.StoredAlone(dir)
+		return node.StoredLocal(filepath.Join(root.Name(), name))
 	case err != nil:
 		return false, err
-	case string(scope) == settings.ProjectScopeLocal:
+	case scope == settings.ProjectScopeLocal:
 		return true, nil
-	case string(scope) == settings.ProjectScopeNetwork:
+	case scope == settings.ProjectScopeNetwork:
 		return false, nil
 	}
 	return false, errors.New("unknown scope of left data")
 }
 
-// deleteLeft deletes folder name of root, no link in it followed. Its scope goes
-// last, so that a later run goes on with a deletion cut off.
+// deleteLeft deletes local folder name of root, no link in it followed. The note
+// of its scope goes last, so that a later run goes on with a deletion cut off.
 func deleteLeft(root *os.Root, name string) error {
-	if err := root.WriteFile(filepath.Join(name, leftScopeFile), []byte(settings.ProjectScopeLocal), 0o600); err != nil {
+	if _, err := readLeftScope(root, name); errors.Is(err, fs.ErrNotExist) {
+		if _, err := markLeft(root, name, settings.ProjectScopeLocal); err != nil {
+			return err
+		}
+	} else if err != nil {
 		return err
 	}
 	entries, err := fs.ReadDir(root.FS(), name)

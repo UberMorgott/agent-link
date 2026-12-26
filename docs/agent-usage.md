@@ -207,8 +207,9 @@ something of it (autonomy, hop limit, agent pause, alias, launch mode, name); `d
 on demand. Network projects never go by themselves. `expires_at` is the earliest time a chat goes.
 
 7 days after data was moved to `.left` it is **deleted for good** when it is provably of this computer
-alone: its project was local or, for data left by an older version, nobody else is in its member table
-and messages. Everything else in `.left` stays. The days start again after a jump of the clock, as for
+alone: its project was local or, for data left by an older version, a local agent's seat is in it (network
+projects have none since 0.6.50) and nobody else in its member table and messages. Everything else in
+`.left` stays. The days start again after a jump of the clock, as for
 the threads above.
 
 The

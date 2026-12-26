@@ -15,21 +15,31 @@ var errOthers = errors.New("another node is in the data")
 
 // aloneFiles is what the data folder of a project that never had another member
 // holds (store, chatStore, seatStore, ...). Anything else, a corrupt file moved
-// aside too (readRecord), leaves StoredAlone unsure.
+// aside too (readRecord), leaves StoredLocal unsure.
 var aloneFiles = []string{"attachments", attKeyFile, "autonomy.json", "chat_views.json", "chats", "inbox", "jobs", "last_sessions.json",
 	"leases.json", "members.json", "node_id", "outbox", "pinned_sessions.json", projectMetaFile, "seats.json", "sent", "sessions", "sessions.json"}
 
-// StoredAlone reports whether data folder dir, of a node that does not run, is
-// provably of that node alone: its member table names nobody else, a member that
-// was removed included, and no stored message is from or for another node. An
+// StoredLocal reports whether data folder dir, of a node that does not run, is
+// provably of a local project: a seat is in it although the version that had it
+// last keeps none in a network project (seatsLocalOnly), its member table names
+// nobody else, a member that was removed included, and no stored message is from
+// or for another node. A network project nobody joined yet has no such proof. An
 // error: nobody can tell.
-func StoredAlone(dir string) (bool, error) {
+func StoredLocal(dir string) (bool, error) {
+	for _, name := range []string{"node_id", "members.json", "seats.json"} {
+		if st, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			return false, err
+		} else if !st.Mode().IsRegular() {
+			return false, fmt.Errorf("unexpected %s", name)
+		}
+	}
 	id, err := os.ReadFile(filepath.Join(dir, "node_id")) // #nosec G304 -- a folder of the app's own data
 	if err != nil {
 		return false, err
 	}
 	var members []Member
-	if err := readJSON(filepath.Join(dir, "members.json"), &members); err != nil {
+	var seats []Seat
+	if err := errors.Join(readJSON(filepath.Join(dir, "members.json"), &members), readJSON(filepath.Join(dir, "seats.json"), &seats)); err != nil {
 		return false, err
 	}
 	switch {
@@ -37,6 +47,8 @@ func StoredAlone(dir string) (bool, error) {
 		return false, nil
 	case len(members) == 0 || members[0].Name == "" || members[0].ID == "" || members[0].ID != strings.TrimSpace(string(id)):
 		return false, errors.New("the member table does not name its node")
+	case !seatsLocalOnly(members[0].App) || !slices.ContainsFunc(seats, func(s Seat) bool { return s.ID != "" }):
+		return false, errors.New("nothing in it says that it was local")
 	}
 	self := members[0].Name
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -51,7 +63,17 @@ func StoredAlone(dir string) (bool, error) {
 	return err == nil, err
 }
 
-// storedOwn checks entry d at path in data folder dir of node self (StoredAlone).
+// seatsLocalOnly reports whether version v of the app opens a network project
+// only without its seats (dropSeats) and adds none (AddSeat): since 0.6.50.
+func seatsLocalOnly(v string) bool {
+	var major, minor, patch int
+	if _, err := fmt.Sscanf(v, "%d.%d.%d", &major, &minor, &patch); err != nil || fmt.Sprintf("%d.%d.%d", major, minor, patch) != v {
+		return false
+	}
+	return slices.Compare([]int{major, minor, patch}, []int{0, 6, 50}) >= 0
+}
+
+// storedOwn checks entry d at path in data folder dir of node self (StoredLocal).
 func storedOwn(dir, path string, d fs.DirEntry, self string) error {
 	rel, err := filepath.Rel(dir, path)
 	if err != nil {

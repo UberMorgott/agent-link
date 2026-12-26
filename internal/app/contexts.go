@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -378,29 +380,53 @@ func (a *App) reportOrphanProjectsLocked() {
 }
 
 // moveToLeft moves a project's data directory to .left/<pid>-<unix>, with its
-// binding's scope ("": not known) for sweepLeft.
+// binding's scope (or leftUnknown) for sweepLeft. No link is followed: linked data
+// stays where it is, and so does all when .left is a link.
 func (a *App) moveToLeft(pid, scope string) error {
-	dir := a.projectDir(pid)
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+	root, err := os.OpenRoot(a.projectsRoot())
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	left := a.leftRoot()
-	if err := os.MkdirAll(left, 0o700); err != nil {
+	if err != nil {
 		return err
 	}
-	if scope != "" {
-		if err := os.WriteFile(filepath.Join(dir, leftScopeFile), []byte(scope), 0o600); err != nil {
-			a.log.Warn("note the scope of left project data", "project", pid, "err", err)
-		}
+	defer func() { _ = root.Close() }()
+	st, err := root.Lstat(pid)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !st.IsDir():
+		return fmt.Errorf("the data of project %s is a link", pid)
 	}
-	dst := filepath.Join(left, pid+"-"+strconv.FormatInt(time.Now().Unix(), 10))
+	if err := root.Mkdir(".left", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if st, err = root.Lstat(".left"); err != nil || !st.IsDir() {
+		return cmp.Or(err, errors.New(".left is no folder"))
+	}
+	marked, err := markLeft(root, pid, scope)
+	if err != nil {
+		return err // without its note nobody could tell what it was
+	}
+	name := pid + "-" + strconv.FormatInt(time.Now().Unix(), 10)
+	dst := filepath.Join(".left", name)
 	for i := 1; ; i++ {
-		if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
 			break
+		} else if err != nil {
+			return err
 		}
-		dst = filepath.Join(left, fmt.Sprintf("%s-%d-%d", pid, time.Now().Unix(), i))
+		dst = filepath.Join(".left", fmt.Sprintf("%s-%d", name, i))
 	}
-	return os.Rename(dir, dst)
+	if err := root.Rename(pid, dst); err != nil {
+		if marked {
+			err = errors.Join(err, root.Remove(filepath.Join(pid, leftScopeFile)))
+		}
+		return err
+	}
+	return nil
 }
 
 // LeaveProject leaves project pid (D8): the worker's intake closes unless it
