@@ -73,12 +73,15 @@ describe('agent rows', () => {
 
   it('color the dot green at work, yellow idle, grey with no session, and the button by the worst', () => {
     expect(['thinking', 'edit', 'command', 'read', 'waiting', 'subagents', 'queued', 'idle', 'paused', 'needs_human', 'off', 'stopped'].map(agentDot))
-      .toEqual(['running', 'running', 'running', 'running', 'running', 'running', 'running', 'idle', 'idle', 'idle', 'off', 'off'])
+      .toEqual(['running', 'running', 'running', 'running', 'running', 'running', 'running', 'idle', 'idle', 'needs_human', 'off', 'off'])
     expect(['running', 'queued', 'stale', 'waiting', 'presence', 'idle'].map(activityDot))
       .toEqual(['running', 'running', 'idle', 'idle', 'idle', 'idle'])
     expect(worstState(['running', 'running'])).toBe('working')
     expect(worstState(['running', 'idle'])).toBe('idle')
     expect(worstState(['running', 'idle', 'off'])).toBe('off')
+    // One that needs a person comes before all of them.
+    expect(worstState(['running', 'needs_human', 'off'])).toBe('needs_human')
+    expect(groupAgents([{ provider: 'codex', state: 'command' }, { provider: 'codex', state: 'needs_human' }], 'x', true)[0]!.agent.state).toBe('needs_human')
     expect(worstState([])).toBe('none')
   })
 
@@ -142,8 +145,8 @@ describe('agent dot colours', () => {
   const styles = readFileSync('src/assets/styles.css', 'utf8') // vitest runs in internal/app/web
   // Yellow for idle (its own token), amber only for a pause: the two never look alike.
   it('paints idle yellow and paused amber, in the rows and on the button', () => {
-    expect(styles).toContain('.agent-row.idle .agent-dot { background: var(--app-dot-one); }')
-    expect(styles).toContain('.agent-row.paused .agent-dot { background: var(--app-off); }')
+    expect(styles).toContain('.idle > .agent-dot { background: var(--app-dot-one); }')
+    expect(styles).toContain('.paused > .agent-dot { background: var(--app-off); }')
     expect(styles).toContain('.chat-tool-dot.idle { background: var(--app-dot-one); }')
     expect(styles).toContain('.chat-tool-dot.paused { background: var(--app-off); }')
   })

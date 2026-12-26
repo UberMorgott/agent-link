@@ -39,18 +39,21 @@ export function agentAuthorName(name: string, self: string): string {
 export function providerName(p: string | undefined): string { return p === 'codex' ? 'Codex' : p === 'claude' ? 'Claude' : p === 'agy' ? 'Gemini' : p || '' }
 // modelText is what wrote m («gpt-5.5 · high»), "" when its agent did not report it.
 export function modelText(m: ChatMessage | undefined): string { return [m?.agent?.model, m?.agent?.effort].filter(Boolean).join(' · ') }
+// seatName is the local agent (seat) that wrote m, "" for anyone else.
+export function seatName(m: ChatMessage): string { return m.agent?.label || providerName(m.agent?.provider) }
 export function authorLabel(m: ChatMessage, self: string): string {
-  if (m.agent && (m.agent.label || m.agent.provider)) return m.from + ' · ' + (m.agent.label || providerName(m.agent.provider))
+  if (seatName(m)) return m.from + ' · ' + seatName(m)
   return isAgent(m) ? agentAuthorName(m.from, self) : authorName(m.from, self)
 }
 
 // authorTitle heads a message: the author's nickname or name (yours too), with
 // its local agent's label for a seat («Morgott · Codex»); an icon beside it
-// tells a person from an agent.
-export function authorTitle(m: ChatMessage, display = ''): string {
+// tells a person from an agent. In a local chat every agent is this member's,
+// so there its label stands alone («Codex»).
+export function authorTitle(m: ChatMessage, display = '', local = false): string {
   const who = display || m.from
-  if (m.agent && (m.agent.label || m.agent.provider)) return who + ' · ' + (m.agent.label || providerName(m.agent.provider))
-  return who
+  const seat = seatName(m)
+  return !seat ? who : local ? seat : who + ' · ' + seat
 }
 
 // CHAT_COLORS are the member colors (styles.css --who-<name>, the Go
@@ -67,6 +70,22 @@ export function whoName(name: string, own = ''): string {
   return (CHAT_COLORS as readonly string[]).includes(own) ? own : CHAT_COLORS[whoIndex(name)]!
 }
 export function whoColor(name: string, own = ''): string { return 'var(--who-' + whoName(name, own) + ')' }
+
+// seatColors gives each agent (seat id) of a local chat its own color: the one
+// its id derives, else the next free one; the owner's own is taken. An agent
+// added later changes no earlier one. Past the palette, colors repeat.
+export function seatColors(ids: string[], owner: string): Map<string, string> {
+  const taken = new Set([owner])
+  const out = new Map<string, string>()
+  for (const id of ids) {
+    if (out.has(id)) continue
+    const at = whoIndex(id)
+    const name = [...CHAT_COLORS.slice(at), ...CHAT_COLORS.slice(0, at)].find((c) => !taken.has(c)) || CHAT_COLORS[at]!
+    taken.add(name)
+    out.set(id, 'var(--who-' + name + ')')
+  }
+  return out
+}
 
 // --- the project's dot: how many computers have an agent session open ---
 

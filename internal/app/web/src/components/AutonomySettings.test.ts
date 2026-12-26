@@ -44,6 +44,14 @@ describe('agent autonomy settings', () => {
     await settle()
     expect($('[data-autonomy="LOCAL_SITE"] select.autonomy-mode')).not.toBeNull()
     expect($('[data-autonomy="LOCAL_TEMP"]')).toBeNull()
+    // The modes are explained once; a project is a closed row with its mode.
+    expect(document.querySelectorAll('#autonomy_modes')).toHaveLength(1)
+    const head = $<HTMLButtonElement>('[data-autonomy="LOCAL_SITE"] .autonomy-head')!
+    expect(head.querySelector('.autonomy-now')!.textContent).toBe('autonomy.mode.full')
+    expect(head.getAttribute('aria-expanded')).toBe('false')
+    head.click()
+    await settle()
+    expect(head.getAttribute('aria-expanded')).toBe('true')
     expect(card()).toBeNull() // a network project's controls live in its menu
     expect($('#autonomy_local_hint')!.textContent).toContain('autonomy.local.hint')
     // The local chats have no composer: their agents' pause is here, and a
@@ -66,7 +74,9 @@ describe('agent autonomy settings', () => {
     expect($('[data-autonomy="legacy"]')).toBeNull()
     expect($('[data-autonomy="' + JOINING + '"]')).toBeNull() // still connecting: no autonomy yet
     const text = card().textContent!
-    for (const key of ['autonomy.mode.off.hint', 'autonomy.mode.asked.hint', 'autonomy.mode.full.hint', 'autonomy.depth.hint']) expect(text).toContain(key)
+    const modes = card().closest('#autonomy')!.querySelector('#autonomy_modes')!.textContent!
+    for (const key of ['autonomy.mode.off.hint', 'autonomy.mode.asked.hint', 'autonomy.mode.full.hint', 'autonomy.depth.hint']) expect(modes).toContain(key)
+    expect(card().querySelector('.autonomy-head')!.getAttribute('aria-expanded')).toBe('true')
     // No turn or run-time limits, no budget pause.
     for (const key of ['autonomy.turns', 'autonomy.run.', 'autonomy.used', 'autonomy.paused']) expect(text).not.toContain(key)
     expect(card().querySelector('.autonomy-turns, .autonomy-run, .autonomy-used, .autonomy-paused, .autonomy-resume')).toBeNull()

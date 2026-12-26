@@ -29,6 +29,9 @@
   --app-status-waiting: var(--ui-info, var(--app-accent));
   --app-status-paused: #b45309;
   --app-status-error: var(--ui-error);
+  /* What a person must act on (an undelivered message, an agent waiting for
+     them): the error color, strong enough to read as small text on a bubble. */
+  --app-alert: color-mix(in srgb, var(--app-status-error) 65%, black);
   --app-notice: var(--app-muted);
   --app-link: var(--app-accent);
   --app-unread: var(--app-accent);
@@ -56,7 +59,7 @@
   --text-side: 0.9rem;
   --text-author: 0.82rem;
   --text-body: 0.95rem;
-  --text-meta: 0.72rem;
+  --text-meta: 0.8125rem;
   /* Field and outline-button edges one step stronger than Nuxt UI's default,
      so an input reads as one on the page (the user's neutral scale). */
   --ui-border-accented: var(--ui-color-neutral-300);
@@ -67,6 +70,7 @@
   --app-side: var(--ui-color-neutral-950);
   --app-status-online: var(--ui-color-success-400);
   --app-status-paused: #f59e0b;
+  --app-alert: color-mix(in srgb, var(--app-status-error) 65%, white);
   --app-accent-soft: color-mix(in srgb, var(--app-accent) 20%, transparent);
   --who-blue: #7fb2ee;
   --who-violet: #b39af0;
@@ -225,7 +229,10 @@
   /* The composer: one row, its border in the accent (dimmer until focused). */
   .composer-box { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--app-accent) 40%, var(--app-line)); background: var(--app-bg); }
   .composer-box:focus-within { box-shadow: inset 0 0 0 2px var(--app-accent); }
-  .composer-hint { color: var(--app-muted); white-space: nowrap; }
+  /* The keys hint shows only where it leaves the text room of its own. */
+  .composer { container-type: inline-size; }
+  .composer-hint { display: none; color: var(--app-muted); white-space: nowrap; }
+  @container (min-width: 42rem) { .composer-hint { display: inline; } }
   /* The open chat: one centered column. */
   .chat-column { width: 100%; max-width: 48rem; margin: 0 auto; padding: 0 1rem; }
   /* The chat's thin header: back (narrow screens) and the pinned thread. */
@@ -245,6 +252,12 @@
   .chat-tool-dot.working { background: var(--app-status-working); animation: act-pulse 1.4s ease-in-out infinite; }
   .chat-tool-dot.paused { background: var(--app-off); }
   .chat-tool-dot.idle { background: var(--app-dot-one); }
+  /* A person is needed: a sign, not a color alone. */
+  .chat-tool-dot.needs_human {
+    top: 0.1rem; width: 0.9rem; height: 0.9rem; background: var(--app-alert); color: var(--app-bg);
+    font-size: 0.7rem; font-weight: 700; line-height: 0.9rem; text-align: center;
+  }
+  .chat-tool-dot.needs_human + .chat-tool-count { margin-left: 0.4rem; }
   .chat-tool-count { font-size: 0.75rem; font-weight: 600; font-variant-numeric: tabular-nums; }
   /* A thin line under the header while the agents are paused. */
   .chat-pause-banner {
@@ -261,23 +274,36 @@
   }
   .agent-row:hover { background: var(--app-soft); }
   .agent-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--app-muted); }
-  /* Three dots: green at work (its subagents too), yellow open but idle, grey no session open. */
-  .agent-row.running .agent-dot { background: var(--app-status-working); animation: act-pulse 1.4s ease-in-out infinite; }
-  .agent-row.idle .agent-dot { background: var(--app-dot-one); }
-  .agent-row.paused .agent-dot { background: var(--app-off); }
-  .agent-row.off .agent-dot { opacity: 0.55; }
+  /* The dots: green at work (its subagents too), yellow open but idle, grey no
+     session open, a ringed one needs a person (the text beside it says so). */
+  .running > .agent-dot { background: var(--app-status-working); animation: act-pulse 1.4s ease-in-out infinite; }
+  .idle > .agent-dot { background: var(--app-dot-one); }
+  .paused > .agent-dot { background: var(--app-off); }
+  .needs_human > .agent-dot { background: var(--app-alert); box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-alert) 35%, transparent); }
+  .off > .agent-dot { opacity: 0.55; }
+  /* An agent in the composer's recipient row: its state's dot or the check, one size. */
+  .seat-mark { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 0.9rem; height: 0.9rem; color: inherit; font-size: 0.9rem; }
+  .seat-problem { flex: none; color: var(--ui-text-toned); font-weight: 400; }
+  .seat-problem.needs_human { color: var(--app-alert); font-weight: 600; }
   .agent-note { grid-column: 2 / -1; margin-top: -0.15rem; color: var(--app-muted); font-size: 0.72rem; line-height: 1.3; }
   .agent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--who, var(--app-text)); }
   .agent-row.sub .agent-name { padding-left: 0.75rem; font-weight: 500; }
   .agent-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--app-muted); }
   .agent-time { color: var(--app-muted); font-size: 0.72rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .agents-empty { padding: 0.2rem 0.5rem; font-size: 0.8rem; color: var(--app-muted); }
-  @media (prefers-reduced-motion: reduce) { .chat-tool-dot.working, .agent-row.running .agent-dot { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .chat-tool-dot.working, .running > .agent-dot { animation: none; } }
+  /* On a phone the state goes under the name, whole. */
+  @media (max-width: 639px) {
+    .agent-row { grid-template-columns: 0.5rem minmax(0, 1fr) auto; row-gap: 0; }
+    .agent-name, .agent-state { white-space: normal; overflow-wrap: anywhere; }
+    .agent-state { grid-area: 2 / 2 / auto / -1; }
+    .agent-time { grid-area: 1 / 3; }
+  }
   .presence.on { color: var(--app-on); }
   .presence.old, .presence.away { color: var(--app-muted); }
 
-  .msg-head { display: flex; align-items: center; gap: 0.35rem; font-size: var(--text-author); color: var(--who); }
-  .msg-author { font-weight: 650; letter-spacing: -0.005em; }
+  .msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.35rem; font-size: var(--text-author); color: var(--who); }
+  .msg-author { min-width: 0; overflow-wrap: anywhere; font-weight: 650; letter-spacing: -0.005em; }
   .msg-icon { width: 0.95rem; height: 0.95rem; flex: none; opacity: 0.85; }
   /* Every member's bubbles are a muted tint of its color; your own a bit
      stronger, on the right. The palette's picks for your messages, the
@@ -290,34 +316,43 @@
   :root.dark .msg .msg-bubble { background: color-mix(in srgb, var(--bubble) 13%, var(--app-bg)); }
   :root.dark .msg.out .msg-bubble { background: color-mix(in srgb, var(--bubble) 21%, var(--app-bg)); }
   .msg-model { color: var(--app-muted); font-weight: 400; font-size: var(--text-meta); overflow-wrap: anywhere; }
+  .msg-to { min-width: 0; overflow-wrap: anywhere; color: var(--app-text); font-weight: 500; font-size: var(--text-meta); }
   .msg-fyi { color: var(--app-notice); font-weight: 400; }
-  .msg-body {
-    margin: 0; white-space: pre-wrap; word-break: break-word;
-    font: inherit; font-size: var(--text-body); line-height: 1.55;
-  }
+  .msg-body { margin: 0; word-break: break-word; font: inherit; font-size: var(--text-body); line-height: 1.55; }
+  /* Lines of prose keep a readable length; code and tables take the bubble's width. */
+  pre.msg-body { max-width: 36rem; white-space: pre-wrap; }
+  .msg-body.md > :not(pre, .md-table) { max-width: 36rem; }
+  .msg-body.md h1, .msg-body.md h2 { font-size: 1.05rem; }
+  .msg-body.md h3, .msg-body.md h4 { font-size: 1em; }
+  .msg-body.md code, .msg-body.md pre { background: color-mix(in srgb, var(--ui-text-highlighted) 8%, transparent); }
+  .msg-body.md pre code { background: none; }
   .msg-quote {
     display: block; max-width: 100%; margin: 0 0 0.3rem; padding: 0.1rem 0.6rem;
     border: 0; border-left: 2px solid var(--app-line); background: transparent;
-    color: var(--msg-meta); font: inherit; font-size: 0.8rem; text-align: left; cursor: pointer;
+    color: var(--msg-meta); font: inherit; font-size: 0.8125rem; text-align: left; cursor: pointer;
   }
   /* The small text inside a tinted bubble: one step darker in light mode to
      keep 4.5:1 on the tint. */
   .msg { --msg-meta: var(--ui-text-toned); }
   :root.dark .msg { --msg-meta: var(--app-muted); }
   .msg-foot { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.25rem; font-size: var(--text-meta); color: var(--msg-meta); }
-  .msg.out .msg-foot { justify-content: flex-end; }
+  .msg.out .msg-foot, .msg.out .msg-head { justify-content: flex-end; text-align: right; }
   /* How a message reached each local agent it is for. */
-  .msg-seats { display: flex; flex-direction: column; gap: 0.15rem; margin-top: 0.25rem; font-size: var(--text-meta); color: var(--msg-meta); }
+  .msg-seats { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; margin-top: 0.25rem; font-size: var(--text-meta); color: var(--msg-meta); }
+  .msg-seats button { min-height: 1.5rem; font: inherit; cursor: pointer; }
+  .msg-seats-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.6rem; text-align: left; }
+  .msg-seats-sum > span { display: inline-flex; align-items: center; gap: 0.25rem; }
+  .msg-seats-open { color: var(--app-alert); text-decoration: underline; }
   .msg-seats li { display: flex; align-items: flex-start; gap: 0.3rem; overflow-wrap: anywhere; }
   .msg-seats .msg-tick-icon { flex: none; width: 0.95rem; height: 0.95rem; }
-  .msg-seats .failed { color: var(--app-off); }
+  .msg-seats .failed { color: var(--app-alert); }
   .msg-ticks { display: inline-flex; }
   .msg-ticks .msg-tick-icon { width: 0.95rem; height: 0.95rem; }
   .msg-ticks.read { color: var(--app-accent); }
   .msg-ticks.held { color: var(--app-off); }
   .msg-reply {
-    border: 0; background: transparent; color: var(--msg-meta); font: inherit; font-size: 0.75rem; cursor: pointer;
-    padding: 0; opacity: 0; transition: opacity 0.15s;
+    border: 0; background: transparent; color: var(--msg-meta); font: inherit; font-size: var(--text-meta); cursor: pointer;
+    min-height: 1.5rem; padding: 0; opacity: 0; transition: opacity 0.15s;
   }
   .msg:hover .msg-reply, .msg:focus-within .msg-reply, .msg-reply:focus-visible { opacity: 1; }
   /* No hover on a touch screen: the reply stays shown, with a finger-sized target. */
@@ -360,15 +395,20 @@
   .aspect-warn { flex-basis: 100%; margin: 0 0 0.2rem 0.3rem; font-size: var(--text-meta); line-height: 1.3; color: var(--app-off); }
 
   /* Release notes rendered from Markdown (lib/markdown.ts). */
-  .release-md { line-height: 1.55; overflow-wrap: anywhere; }
-  .release-md > * + * { margin-top: 0.5rem; }
-  .release-md h1, .release-md h2, .release-md h3, .release-md h4 { font-weight: 600; color: var(--ui-text-highlighted); }
-  .release-md h1, .release-md h2 { font-size: 0.85rem; }
-  .release-md ul { list-style: disc; padding-left: 1.25rem; }
-  .release-md ol { list-style: decimal; padding-left: 1.25rem; }
-  .release-md a { color: var(--app-link); text-decoration: underline; }
-  .release-md code { font-family: var(--font-mono, monospace); font-size: 0.95em; padding: 0 0.2rem; border-radius: 0.2rem; background: var(--ui-bg-elevated); }
-  .release-md pre { overflow-x: auto; padding: 0.5rem; border-radius: 0.3rem; background: var(--ui-bg-elevated); }
-  .release-md pre code { padding: 0; background: none; }
-  .release-md blockquote { padding-left: 0.6rem; border-left: 2px solid var(--ui-border); }
+  .md { line-height: 1.55; overflow-wrap: anywhere; }
+  .md > * + * { margin-top: 0.5rem; }
+  .md h1, .md h2, .md h3, .md h4 { font-weight: 600; color: var(--ui-text-highlighted); }
+  .md h1, .md h2 { font-size: 0.85rem; }
+  .md ul { list-style: disc; padding-left: 1.25rem; }
+  .md ol { list-style: decimal; padding-left: 1.25rem; }
+  .md a { color: var(--app-link); text-decoration: underline; }
+  .md code { font-family: var(--font-mono, monospace); font-size: 0.95em; padding: 0 0.2rem; border-radius: 0.2rem; background: var(--ui-bg-elevated); }
+  .md h1, .md h2, .md h3, .md h4 { text-transform: none; letter-spacing: normal; }
+  .md .md-table { overflow-x: auto; }
+  .md th, .md td { padding: 0.25rem 0.5rem; border: 1px solid color-mix(in srgb, var(--ui-text-highlighted) 18%, transparent); overflow-wrap: normal; word-break: normal; }
+  .md th { font-weight: 600; }
+  .md th:not([align]) { text-align: start; }
+  .md pre { overflow-x: auto; padding: 0.5rem; border-radius: 0.3rem; background: var(--ui-bg-elevated); }
+  .md pre code { padding: 0; background: none; white-space: pre; }
+  .md blockquote { padding-left: 0.6rem; border-left: 2px solid var(--ui-border); }
 }

@@ -43,4 +43,16 @@ describe('renderMarkdown', () => {
     expect(img.querySelector('img')).toBeNull()
     expect(img.querySelector('a')!.getAttribute('href')).toBe('https://example.com/i.png')
   })
+
+  it('links http, https and mailto only: no other scheme and no path of this app', () => {
+    const d = dom('[a](https://example.com) [b](mailto:a@b.c) [c](vscode://x/y) [d](file:///c:/x) [e](/ui/api/status) [f](JaVaScRiPt:alert(1)) [g](java&#10;script:alert(1)) <javascript:alert(1)>\n\nREADME.md')
+    expect([...d.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['https://example.com', 'mailto:a@b.c'])
+  })
+
+  it('puts a table in its own scroll box and aligns columns without style attributes (CSP)', () => {
+    const d = dom('| a | b |\n|---|--:|\n| 1 | 2 |')
+    expect(d.querySelector('.md-table > table')).not.toBeNull()
+    expect(d.querySelectorAll('td')[1]!.getAttribute('align')).toBe('right')
+    expect(d.querySelector('[style]')).toBeNull()
+  })
 })

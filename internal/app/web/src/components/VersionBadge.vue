@@ -199,7 +199,7 @@ onMounted(() => {
               <!-- eslint-disable vue/no-v-html -- renderMarkdown escapes raw HTML -->
               <div
                 v-if="r.body"
-                class="release-md max-h-64 overflow-y-auto text-xs text-muted"
+                class="md max-h-64 overflow-y-auto text-xs text-muted"
                 v-html="renderMarkdown(r.body)"
               />
               <!-- eslint-enable vue/no-v-html -->

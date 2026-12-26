@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import UButton from '@nuxt/ui/components/Button.vue'
+import UCollapsible from '@nuxt/ui/components/Collapsible.vue'
+import UIcon from '@nuxt/ui/components/Icon.vue'
 import UInput from '@nuxt/ui/components/Input.vue'
 import USwitch from '@nuxt/ui/components/Switch.vue'
 import { api } from '@/lib/api'
+import { icon } from '@/lib/icons'
 import { fmt, t } from '@/lib/runtime'
 import { useAppStore } from '@/stores/app'
 import { useProjectsStore } from '@/stores/projects'
@@ -44,6 +47,8 @@ const stopText = ref('')
 // Per project: the text under its card (saved, an error) and a request running.
 const notes = reactive<Record<string, string>>({})
 const busy = reactive<Record<string, boolean>>({})
+// The projects whose settings are open; a project's own menu shows its at once.
+const opened = reactive<Record<string, boolean>>({})
 
 async function setStop(on: boolean) {
   stopBusy.value = true
@@ -161,80 +166,111 @@ const depthDefault = (p: ProjectView) => fmt("autonomy.depth.default", {
     >
       {{ t("autonomy.local.hint") }}
     </p>
-    <ul class="flex flex-col gap-6">
+    <!-- What the modes and the limit mean, once for every project below. -->
+    <ul
+      v-if="list.length"
+      id="autonomy_modes"
+      class="flex flex-col gap-1"
+    >
+      <li
+        v-for="m in MODES"
+        :key="m"
+        class="hint"
+      >
+        {{ t("autonomy.mode." + m + ".hint") }}
+      </li>
+      <li class="hint">
+        {{ t("autonomy.depth.label") }}: {{ t("autonomy.depth.hint") }}
+      </li>
+    </ul>
+    <ul class="flex flex-col gap-2">
       <li
         v-for="p in list"
         :key="p.id"
-        class="autonomy-project flex flex-col gap-2 border-l-2 border-default pl-4"
+        class="autonomy-project"
         :data-autonomy="p.id"
       >
-        <h3>{{ fmt("autonomy.project", { name: p.display || p.id }) }}</h3>
-        <p
-          v-if="!project"
-          class="flex flex-wrap items-center gap-2"
+        <UCollapsible
+          :open="opened[p.id] ?? !!project"
+          :unmount-on-hide="false"
+          @update:open="(v: boolean) => { opened[p.id] = v }"
         >
-          <span
-            v-if="p.autonomy!.stopped"
-            class="hint warn"
-            role="status"
-          >{{ t('inbox.project_pause.banner') }}</span>
-          <UButton
-            class="autonomy-stop"
+          <button
             type="button"
-            size="sm"
-            color="neutral"
-            variant="outline"
-            :label="t(p.autonomy!.stopped ? 'inbox.project_pause.resume' : 'inbox.project_pause.pause')"
-            :aria-pressed="p.autonomy!.stopped ? 'true' : 'false'"
-            :disabled="busy[p.id]"
-            @click="setStopped(p, !p.autonomy!.stopped)"
-          />
-        </p>
-        <label class="field"><span>{{ t("autonomy.mode.label") }}</span>
-          <select
-            class="native-select autonomy-mode"
-            :value="p.autonomy!.mode"
-            :disabled="busy[p.id]"
-            @change="setMode(p, $event)"
+            class="autonomy-head"
           >
-            <option
-              v-for="m in MODES"
-              :key="m"
-              :value="m"
-            >{{ t("autonomy.mode." + m) }}</option>
-          </select>
-        </label>
-        <ul class="flex flex-col gap-1">
-          <li
-            v-for="m in MODES"
-            :key="m"
-            class="hint"
-            :class="{ 'autonomy-current': m === p.autonomy!.mode }"
-          >
-            {{ t("autonomy.mode." + m + ".hint") }}
-          </li>
-        </ul>
-        <label class="field"><span>{{ t("autonomy.depth.label") }}</span><UInput
-          class="autonomy-depth"
-          type="number"
-          min="0"
-          max="250"
-          step="1"
-          :model-value="depthShown(p)"
-          :placeholder="String(p.autonomy!.max_auto_depth)"
-          :disabled="busy[p.id]"
-          @change="setLimit(p, 'max_auto_depth', $event)"
-        /></label>
-        <p class="hint">
-          {{ depthDefault(p) }}. {{ t("autonomy.depth.hint") }}
-        </p>
-        <p
-          v-if="notes[p.id]"
-          class="autonomy-note text-sm"
-          role="status"
-        >
-          {{ notes[p.id] }}
-        </p>
+            <span class="min-w-0 flex-1 wrap-anywhere font-semibold text-highlighted">{{ p.display || p.id }}</span>
+            <span class="autonomy-now hint">{{ t("autonomy.mode." + p.autonomy!.mode) }}</span>
+            <span
+              v-if="p.autonomy!.stopped"
+              class="hint warn"
+            >{{ t('inbox.agents.doing.paused') }}</span>
+            <UIcon
+              :name="icon((opened[p.id] ?? !!project) ? 'collapse' : 'expand')"
+              class="size-4 flex-none"
+            />
+          </button>
+          <template #content>
+            <div class="flex flex-col gap-2 px-3 py-2">
+              <p
+                v-if="!project"
+                class="flex flex-wrap items-center gap-2"
+              >
+                <span
+                  v-if="p.autonomy!.stopped"
+                  class="hint warn"
+                  role="status"
+                >{{ t('inbox.project_pause.banner') }}</span>
+                <UButton
+                  class="autonomy-stop"
+                  type="button"
+                  size="sm"
+                  color="neutral"
+                  variant="outline"
+                  :label="t(p.autonomy!.stopped ? 'inbox.project_pause.resume' : 'inbox.project_pause.pause')"
+                  :aria-pressed="p.autonomy!.stopped ? 'true' : 'false'"
+                  :disabled="busy[p.id]"
+                  @click="setStopped(p, !p.autonomy!.stopped)"
+                />
+              </p>
+              <label class="field"><span>{{ t("autonomy.mode.label") }}</span>
+                <select
+                  class="native-select autonomy-mode"
+                  :value="p.autonomy!.mode"
+                  :disabled="busy[p.id]"
+                  @change="setMode(p, $event)"
+                >
+                  <option
+                    v-for="m in MODES"
+                    :key="m"
+                    :value="m"
+                  >{{ t("autonomy.mode." + m) }}</option>
+                </select>
+              </label>
+              <label class="field"><span>{{ t("autonomy.depth.label") }}</span><UInput
+                class="autonomy-depth"
+                type="number"
+                min="0"
+                max="250"
+                step="1"
+                :model-value="depthShown(p)"
+                :placeholder="String(p.autonomy!.max_auto_depth)"
+                :disabled="busy[p.id]"
+                @change="setLimit(p, 'max_auto_depth', $event)"
+              /></label>
+              <p class="hint">
+                {{ depthDefault(p) }}
+              </p>
+              <p
+                v-if="notes[p.id]"
+                class="autonomy-note text-sm"
+                role="status"
+              >
+                {{ notes[p.id] }}
+              </p>
+            </div>
+          </template>
+        </UCollapsible>
       </li>
     </ul>
   </section>
@@ -243,7 +279,8 @@ const depthDefault = (p: ProjectView) => fmt("autonomy.depth.default", {
 <style scoped>
 .field { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.9rem; }
 .check { font-size: 0.9rem; }
-.autonomy-current { color: var(--ui-text-highlighted); }
+.autonomy-project { border: 1px solid var(--ui-border); border-radius: calc(var(--ui-radius) * 1.5); }
+.autonomy-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; width: 100%; padding: 0.5rem 0.75rem; font-size: 0.9rem; text-align: left; cursor: pointer; }
 .native-select {
   padding: 0.375rem 0.625rem; border-radius: calc(var(--ui-radius) * 1.5); font: inherit; font-size: 0.875rem;
   background: var(--ui-bg); color: var(--ui-text-highlighted); border: 0; box-shadow: inset 0 0 0 1px var(--ui-border-accented);
