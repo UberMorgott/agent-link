@@ -7,6 +7,7 @@
 package codexqueue
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -47,7 +48,11 @@ var downFor = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute, 10
 // first look at the daemon's socket gives up after 50 ms (codex-rs/tui/src/lib.rs,
 // AUTO_CONNECT_DAEMON_CONNECT_TIMEOUT, 0.180.0), and a failed connection falls
 // back to the embedded server too.
-const daemonMissed = "cannot queue through an embedded app server"
+const daemonMissed = "Error: cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote"
+
+// ErrUnconfirmed means the CLI ran and may have submitted the message.
+// The caller must keep observing that wake instead of sending another.
+var ErrUnconfirmed = errors.New("queue outcome unknown")
 
 // Queue finds the codex binary and queues messages with it. The zero value is
 // not usable: use New.
@@ -144,7 +149,7 @@ func (q *Queue) WakeImages(ctx context.Context, home, thread, text string, image
 		args = append(args, "--image", img)
 	}
 	msg, err := run(ctx, exe, home, args)
-	if err != nil && strings.Contains(msg, daemonMissed) {
+	if err != nil && msg == daemonMissed {
 		// Nothing was queued: name the daemon of this home, no look for it.
 		msg, err = run(ctx, exe, home, append(args, "--remote", "unix://"))
 	}
@@ -162,7 +167,8 @@ func (q *Queue) WakeImages(ctx context.Context, home, thread, text string, image
 	return nil
 }
 
-// run runs exe with args in the Codex home home and returns its output.
+// run returns stderr only. A failed start or the daemon refusal is known
+// to precede submission. A timeout or lost response can follow it.
 func run(ctx context.Context, exe, home string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // G204: the codex binary found by Check; the thread id is a registered session id, images are absolute paths
 	cmd.Env = os.Environ()
@@ -170,8 +176,14 @@ func run(ctx context.Context, exe, home string, args []string) (string, error) {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
 	}
 	hide(cmd)
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	msg := strings.TrimSpace(stderr.String())
+	if err != nil && cmd.Process != nil && msg != daemonMissed {
+		err = fmt.Errorf("%w: %w", ErrUnconfirmed, err)
+	}
+	return msg, err
 }
 
 // versionOf runs `exe --version` ("codex-cli 0.155.1") and returns the version.

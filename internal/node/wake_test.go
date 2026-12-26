@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/UberMorgott/agent-link/internal/codexqueue"
 )
 
 // fakeWaker records the wakes a node queues.
@@ -690,5 +692,27 @@ func TestWakeIdleRetriesFailedQueueWake(t *testing.T) {
 		if woken := a.Sessions()[0].Woken; w.count() != want || woken != (tries < maxLeaseAttempts) {
 			t.Fatalf("%d failures: %d wakes, want %d, woken %v", tries, w.count(), want, woken)
 		}
+	}
+}
+
+func TestQueueLostResponseKeepsPointer(t *testing.T) {
+	q := newStaleQueue(t)
+	m := q.send("may be queued")
+	q.w.mu.Lock()
+	q.w.err = codexqueue.ErrUnconfirmed
+	q.w.mu.Unlock()
+	q.pass()
+	token := wakeTokenOf(q.lastWake())
+	q.age(inboxWakeGrace + time.Second)
+	if q.w.count() != 1 || !q.covers(token, m) {
+		t.Fatalf("lost the original pointer, %d calls", q.w.count())
+	}
+	q.age(queuedOwnerMax + time.Second)
+	if v := leaseViewOf(t, q.a, m.ID); v.State != LeaseFailed || v.Reason != "queued_stale" || q.w.count() != 1 {
+		t.Fatalf("unproven pointer: %+v, %d calls", v, q.w.count())
+	}
+	waitAttempts(t, q.b, m, AttemptWakeRequested, AttemptNeedsHuman)
+	if got, err := q.a.Deliver("s-q", []string{m.ID}); err != nil || len(got) != 1 {
+		t.Fatalf("next fetch: %v %v", got, err)
 	}
 }

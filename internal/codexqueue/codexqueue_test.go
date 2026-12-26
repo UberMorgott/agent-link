@@ -2,6 +2,7 @@ package codexqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,11 @@ func fakeCodex(version string, args []string) int {
 		line := strings.Join(args, "|") + "|home=" + os.Getenv("CODEX_HOME")
 		if err := os.WriteFile(os.Getenv("FAKE_CODEX_OUT"), []byte(line), 0o600); err != nil {
 			return 2
+		}
+		if os.Getenv("FAKE_CODEX_LOST") != "" {
+			fmt.Println(daemonMissed)
+			fmt.Fprintln(os.Stderr, "response lost:", daemonMissed)
+			return 1
 		}
 		return 0
 	}
@@ -203,5 +209,18 @@ func TestQueueWakeImages(t *testing.T) {
 		if err := q.WakeImages(context.Background(), "", "thread-1", "look", []string{bad}); err == nil {
 			t.Fatalf("image %q queued", bad)
 		}
+	}
+}
+
+func TestQueueLostResponseDoesNotResubmit(t *testing.T) {
+	q, out := fake(t, "0.180.0")
+	t.Setenv("FAKE_CODEX_LOST", "1")
+	err := q.Wake(t.Context(), t.TempDir(), "thread-1", "hi")
+	if !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("lost response: %v", err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil || strings.Contains(string(got), "--remote") {
+		t.Fatalf("unexpected submission %q: %v", got, err)
 	}
 }

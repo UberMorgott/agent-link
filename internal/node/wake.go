@@ -2,8 +2,11 @@ package node
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
+
+	"github.com/UberMorgott/agent-link/internal/codexqueue"
 )
 
 // Waking idle sessions. The node wakes a live session that ended its turn
@@ -371,6 +374,12 @@ func (n *Node) wakeIdle(ctx context.Context) {
 		default:
 			// No message, no image of one: the turn fetches them (pointer.go).
 			err = n.waker.Wake(ctx, s.CodexHome, s.SessionID, PointerPrompt(s.SessionID, token, cliExecutable()))
+			if errors.Is(err, codexqueue.ErrUnconfirmed) {
+				// The pointer may already be queued. Keep its observer and the
+				// normal queued_stale limit, including delivery at the next hook.
+				n.log.Warn("queue result unknown, observing the pointer", "session", s.SessionID, "err", err)
+				err = nil
+			}
 		}
 		if err != nil {
 			// Its hooks, another session or a launch deliver them instead.
