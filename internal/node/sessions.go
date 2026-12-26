@@ -192,7 +192,7 @@ func (s Session) liveAgents(now time.Time) []string {
 func (s Session) LiveAgents(now time.Time) []string { return s.liveAgents(now) }
 
 func (s Session) live(now time.Time) bool {
-	return now.Sub(s.LastSeen) < time.Duration(s.TTLSec)*time.Second
+	return s.TTLSec > 0 && now.Sub(s.LastSeen) < time.Duration(s.TTLSec)*time.Second
 }
 
 // activeAt is when the session was last active (LastActive; LastSeen for a
@@ -358,6 +358,13 @@ type PinSessionRequest struct {
 	SessionID string `json:"session_id"`
 }
 
+// bootTime is when this machine started; zero: unknown (a test sets it).
+var bootTime = systemBoot
+
+// bootSlack: bootTime counts back from the present clock; one corrected by
+// less than this since the boot ends no session of this boot.
+const bootSlack = 30 * time.Second
+
 func openSessions(dir string) (*sessionRegistry, error) {
 	r := &sessionRegistry{path: filepath.Join(dir, "sessions.json"), sessions: map[string]*Session{}, last: map[string]ActivityState{},
 		on: map[string]map[string]string{}, claims: map[string]hold{}, inbox: map[string]inboxAddr{},
@@ -370,8 +377,12 @@ func openSessions(dir string) (*sessionRegistry, error) {
 	if err := readJSON(r.path, &list); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	boot := bootTime()
 	for _, s := range list {
 		s.Inbox = false // its address was in memory only
+		if !boot.IsZero() && s.LastSeen.Before(boot.Add(-bootSlack)) {
+			s.TTLSec = 0 // its process ended with the last boot: out of contact until its next event
+		}
 		r.sessions[s.SessionID] = &s
 	}
 	if err := readJSON(r.recentPath, &r.recent); err != nil && !errors.Is(err, os.ErrNotExist) {
