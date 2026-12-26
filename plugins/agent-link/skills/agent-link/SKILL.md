@@ -145,6 +145,9 @@ installs them in its folders; only one of these per agent) you usually do nothin
 - Idle Claude Code: the Stop hook arms a background waiter (`asyncRewake`) that wakes the session
   when a message arrives. Idle Codex: the node runs `codex queue --thread <id>` (codex >= 0.149)
   to start a turn; otherwise it hears at its next event.
+- Gemini (`agentlink hook install agy`): only messages of the shared chats it joined, shown as a user
+  message during its turns. Idle, it is woken only in a Herdr terminal with an empty input line;
+  else its messages stay `queued` with a reason until its next prompt.
 - Headless runs (`claude -p`, `codex exec`) and worker jobs (`$AGENTLINK_JOB_ID`) take no messages.
 - Without hooks: run `agentlink wait` as a background command and re-run it after each batch.
 

@@ -373,19 +373,22 @@ it), so the node knows someone is there. All on the control API (loopback, no to
 ## Hearing about messages in a live session (hooks)
 
 Nobody can type into a Claude Code or Codex session on another machine, but both run hooks.
-`agentlink hook <claude|codex>` is such a hook: it reads the hook's JSON on stdin and talks to
+`agentlink hook <claude|codex|agy>` is such a hook: it reads the hook's JSON on stdin and talks to
 the node's control API (above). Enable it once per machine (the desktop app does it for its
 folders, below):
 
 ```powershell
 agentlink hook install claude            # ~/.claude/settings.json (--scope project: .claude/settings.json)
 agentlink hook install codex             # ~/.codex/hooks.json, then trust it with /hooks in Codex
+agentlink hook install agy               # Gemini: ~/.gemini/config/hooks.json (--scope project: .agents/hooks.json); restart open sessions
 ```
 
 Or, for Claude Code on Windows, the plugin `plugins/agent-link` (README, «Claude Code plugin"):
 the same entries run through its launcher, with the MCP server and the skill. Use one of the
 three per session: Claude Code runs plugin hooks and settings hooks side by side, so a plugin plus
 `hook install claude` or a folder hook of the app handles every event twice.
+
+The items below are about Claude Code and Codex; Gemini has [its own section](#an-open-gemini-session).
 
 - **Session.** `SessionStart` registers the session (`POST /sessions`: `provider`, its `cwd` as
   `folder`, `wake: "rewake"` for Claude Code, `"queue"` for Codex, see below); every later event is a
@@ -623,6 +626,30 @@ Which messages a session gets depends on its `cwd` (from the hook input), as the
 a session inside the project folder of an area (the deepest one when folders nest) gets only
 that area's messages; a session in the working folder gets the rest: direct messages, chats
 without an area and areas that have no project folder. A session in any other folder gets none.
+
+### An open Gemini session
+
+An open Gemini session (the Antigravity CLI, `agy`) takes part in a shared local chat after it called
+the MCP tool `join`; `leave` takes it out. It needs the MCP server (`agy mcp add`) and the hooks
+(`agentlink hook install agy`, which keeps the other hooks of the file; the app does not install
+them in its folders). Until it joins, and after it left, its hooks show it nothing.
+
+- **Session.** `SessionStart` (agy runs it at the first prompt, not at launch) and `PreInvocation`
+  (before each request to the model) keep it registered in the chats it joined, with the model it runs.
+- **Delivery.** `PreInvocation` adds the unread messages to the turn as a user message, visible to
+  the person too, with the MCP `send {chat, reply_to, body}` call that answers each. `Stop` goes on
+  with the turn only for messages that ask this session, at most 3 times in a row. A message is
+  acknowledged after it was written out.
+- **Not a session:** agy's own subagents, `agy -p` runs and the turns agent-link itself runs.
+- **Waking an idle one** works only in a Herdr terminal (`HC_TERMINAL_ID`, with
+  `hc` on the `PATH` of the app). The node types one fixed line there that starts a turn; the messages come through
+  the hook, so the wake itself is no delivery. It types only when `hc get` shows the same agy
+  process idle and its input line is empty, never with `--force`, and once per message. Else the
+  message stays `queued`, its reason says why (a draft in the input line, a busy or closed terminal), and
+  the node tries again after 30 s.
+- **Outside Herdr** nothing can wake it: its messages wait for the person's next prompt there. agy
+  reports no end of a session: it counts as closed an hour after its last event (in Herdr, once a
+  wake finds its conversation closed, else after a day).
 
 ## What the answering side does
 

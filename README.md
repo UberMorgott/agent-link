@@ -602,9 +602,15 @@ hooks. Install once (the desktop app does it for its folders, see below):
 ```powershell
 agentlink hook install claude     # ~/.claude/settings.json; --scope project for .claude/settings.json
 agentlink hook install codex      # ~/.codex/hooks.json; then trust the hook with /hooks in Codex
+agentlink hook install agy        # Gemini: ~/.gemini/config/hooks.json; then restart its open sessions
 ```
 
-The hook (`agentlink hook claude|codex`) registers the session for its folder on `SessionStart`
+An open Gemini session (`agy`) gets messages only of the shared local chats it joined (MCP `join`).
+When idle it is woken only in a Herdr terminal, and only while its input line is empty; elsewhere its
+messages wait for the next prompt. See
+[docs/agent-usage.md](docs/agent-usage.md#an-open-gemini-session).
+
+The Claude Code and Codex hook (`agentlink hook claude|codex`) registers the session for its folder on `SessionStart`
 (every event is a heartbeat, `SessionEnd` ends it) and, on `SessionStart`, `UserPromptSubmit`,
 `PostToolUse` and `Stop`, hands the model the node's **unread** messages for that folder (all
 ages: sender, human or agent, chat, full text, the reply command), then marks them read, so each
