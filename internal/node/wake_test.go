@@ -204,6 +204,27 @@ func TestKeepPinnedCodexThread(t *testing.T) {
 	}
 }
 
+// An idle Codex session in the shared chat stays in contact past the TTL its
+// hooks ask for; one in a turn, or not joined, does not.
+func TestIdleJoinedCodexStaysInContact(t *testing.T) {
+	dir := t.TempDir()
+	a := seatNode(t, t.TempDir(), dir, &seatLauncher{})
+	if _, err := a.JoinSeat(ProviderCodex, "joined"); err != nil {
+		t.Fatal(err)
+	}
+	for _, idle := range []bool{true, false} {
+		for _, id := range []string{"joined", "other"} {
+			if _, err := a.RegisterSession(SessionRequest{SessionID: id, Provider: ProviderCodex, Folder: dir, Wake: WakeQueue,
+				Idle: idle, CodexHome: t.TempDir(), TTLSec: 3600}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if l := a.sess.liveIDs(time.Now().Add(20 * time.Hour)); l["joined"] != idle || l["other"] {
+			t.Fatalf("idle %v: live after 20 hours: %v", idle, l)
+		}
+	}
+}
+
 // An idle WakeQueue session with unread messages is woken once per idle
 // period; a busy one is not; without a ready waker, or after a failed wake,
 // it reads at its next event.

@@ -572,6 +572,11 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 	if ttl == 0 {
 		ttl = int(SessionTTL / time.Second)
 	}
+	if asked == WakeQueue && req.Idle && n.JoinedSeat(req.SessionID) != "" {
+		// An idle Codex sends no heartbeat, but the queue still wakes it: in the
+		// shared chat it stays in contact as long as an idle Gemini does.
+		ttl = int(MaxSessionTTL / time.Second)
+	}
 	if !req.Native {
 		// A module that fell silent has the session no more (sessionNative
 		// gives it back): this registration is then the hooks' own again.
