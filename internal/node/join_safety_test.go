@@ -184,3 +184,44 @@ func TestWaitOutlivesItsNode(t *testing.T) {
 		t.Fatalf("a wait nobody holds: %q", got)
 	}
 }
+
+// Whoever sees a message gone from a seat's queue sees its lease acked too, also
+// when the node died between the receipt and the rest.
+func TestSeatLeaseBeforeRemoval(t *testing.T) {
+	data, dir, p := t.TempDir(), t.TempDir(), newTestProject(t)
+	a := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	s := joinLive(t, a, ProviderClaude, "s-1", dir)
+	chat, _ := a.NewProjectChat(nil)
+	id, now := mustAsk(t, a, chat.ID, s.ID), time.Now()
+	if ok, err := a.leases.take(id, s.ID, seatOwner(s.ID), ViaSeat, "", now.Add(time.Hour), now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	files := map[string][]byte{}
+	for _, f := range []string{"seats.json", leaseFile} {
+		raw, err := os.ReadFile(filepath.Join(data, f)) //nolint:gosec // G304: the test's own folder
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[f] = raw
+	}
+	a.leases.mu.Lock() // the lease cannot end yet
+	done := make(chan struct{})
+	go func() { defer close(done); a.seatAck("", s.ID, []string{id}) }()
+	time.Sleep(200 * time.Millisecond)
+	queue, err := os.ReadFile(filepath.Join(data, "seats.json")) //nolint:gosec // G304: the test's own folder
+	a.leases.mu.Unlock()
+	<-done
+	if err != nil || !strings.Contains(string(queue), id) {
+		t.Fatalf("left the queue before its lease ended: %s %v", queue, err)
+	}
+	a.stop()
+	for f, raw := range files { // as after a crash right after the receipt
+		if err := os.WriteFile(filepath.Join(data, f), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	if l, ok := b.leases.get(leaseKey(s.ID, id)); !ok || l.State != LeaseAcked || len(seatByLabel(t, b, "Claude Code").Pending) != 0 {
+		t.Fatalf("after the restart: %+v, pending %v", l, pendingIDs(seatByLabel(t, b, "Claude Code")))
+	}
+}

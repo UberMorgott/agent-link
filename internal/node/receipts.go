@@ -439,7 +439,7 @@ func (n *Node) Ack(chat string, req AckRequest) ([]AckResult, error) {
 			acked = append(acked, res.ID)
 		}
 	}
-	if err := n.leases.ack(n.seatOfSession(req.SessionID), acked, seat, time.Now()); err != nil {
+	if err := n.leases.ack("", acked, nil, time.Now()); err != nil {
 		n.log.Warn("save leases", "err", err)
 	}
 	n.sendReceipts(receipts, StateRead)

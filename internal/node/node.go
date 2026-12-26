@@ -323,7 +323,6 @@ func New(cfg config.Config, secret []byte, log *slog.Logger) (*Node, error) {
 		n.log.Error("corrupt file moved aside; its content is left out", "file", p+".bad")
 	}
 	n.waits = NewWaitBook()
-	n.dropReadPending()
 	n.deliv = newDeliveryState()
 	n.wakeKick = make(chan struct{}, 1)
 	if err := n.loadLaunchState(); err != nil {
@@ -341,6 +340,7 @@ func New(cfg config.Config, secret []byte, log *slog.Logger) (*Node, error) {
 	if err := n.leases.load(); err != nil {
 		n.log.Warn("delivery leases unreadable; starting over", "err", err)
 	}
+	n.dropReadPending()
 	n.restoreLeases(time.Now())
 	if cfg.DisableSeats {
 		n.dropSeats() // seats left from before the project had none

@@ -454,12 +454,21 @@ func (n *Node) dropReadPending() {
 	defer st.mu.Unlock()
 	dropped := false
 	for _, s := range st.seats {
-		s.Pending = slices.DeleteFunc(s.Pending, func(p SeatPending) bool {
+		read := map[string]bool{}
+		for _, p := range s.Pending {
 			r, _ := n.chats.message(p.ID)
-			_, read := r.SeatRead[s.ID]
-			dropped = dropped || read
-			return read
-		})
+			if _, ok := r.SeatRead[s.ID]; ok {
+				read[p.ID] = true
+			}
+		}
+		if len(read) == 0 {
+			continue
+		}
+		dropped = true
+		if err := n.leases.ack(s.ID, nil, read, time.Now()); err != nil {
+			n.log.Warn("save leases", "err", err)
+		}
+		s.Pending = slices.DeleteFunc(s.Pending, func(p SeatPending) bool { return read[p.ID] })
 	}
 	if dropped {
 		if err := st.saveLocked(); err != nil {

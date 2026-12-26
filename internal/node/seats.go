@@ -1275,7 +1275,8 @@ func (n *Node) seatUnclaim(session string, ids []string) {
 }
 
 // seatAck acknowledges ids for the seat of session (or seat, when set): they
-// leave its pending messages, their receipts written first (dropReadPending
+// leave its pending messages, their receipts written and their leases acked
+// first: out of the queue means delivered for every reader (dropReadPending
 // makes good a crash in between). It returns the ones that did.
 func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 	st := n.seats
@@ -1301,6 +1302,9 @@ func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 	noted := false
 	if len(done) > 0 {
 		noted = n.noteSeatRead(s.ID, s.Label, done)
+		if lerr := n.leases.ack(s.ID, nil, done, time.Now()); lerr != nil {
+			n.log.Warn("save leases", "err", lerr)
+		}
 		s.Pending = slices.DeleteFunc(s.Pending, func(p SeatPending) bool { return done[p.ID] })
 		err = st.saveLocked()
 	}
@@ -1832,10 +1836,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	}
 	if (err == nil || len(missing) > 0) && len(answered) > 0 {
 		// Acknowledged under the turn's claim: no hook takes them in between.
-		done := n.seatAck("", seat.ID, ids(answered))
-		if err := n.leases.ack(seat.ID, nil, done, time.Now()); err != nil {
-			n.log.Warn("save leases", "err", err)
-		}
+		n.seatAck("", seat.ID, ids(answered))
 		n.changed("messages")
 	}
 	switch {
