@@ -199,7 +199,8 @@ TTL lapses) or, for a subagent's chat, after the subagent stops, its seats are r
 agent turn is cancelled) and the chat leaves (data to `.left`); an unread reply keeps it, hidden
 (`retired`), until it is read. A session back within that grace (a resumed session) keeps its
 chats. Headless agent turns of all local chats run at most 4 at once; the rest wait in line
-(`turn_queued` on the seat).
+(`turn_queued` on the seat). A seat asked past the hop limit is `paused`: the ask stays pending until a
+person replies to that seat in the same chain or presses «Запустить»; other paused chains keep waiting.
 
 `--chat <id>` continues any local chat by the `chat` id an earlier call returned (the way to
 continue a temporary chat from another session). A temporary chat using idle expiry is removed (its data moves to

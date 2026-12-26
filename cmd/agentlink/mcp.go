@@ -148,6 +148,11 @@ type mcpTools struct {
 	fresh func() string
 }
 
+// seatStatusNote tells an agent what a seat's status means for an ask.
+const seatStatusNote = "Status closed: standby, agent-link starts it when asked; closed + joined: offline, session not connected, messages wait. " +
+	"running + turn_queued: waits for a free run slot. paused: asked past the auto-hop limit, waits for a person. " +
+	"needs_human: retries exhausted, owner must press Start."
+
 // newMCPTools builds the agentlink MCP server on the local API of cfg, its
 // calls going to the fresh executable once there is one.
 func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
@@ -163,7 +168,7 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 	addTool(s, "members", "List the members of a project, this node first.", func(ctx context.Context, in mcpProject) (any, error) {
 		return listMembers(ctx, cfg, proj(in.Project))
 	})
-	addTool(s, "seats", "List the local agents (seats: Claude Code, Codex, Gemini sessions) of this node in a project; ask one with send ask_seats.", func(ctx context.Context, in mcpProject) (any, error) {
+	addTool(s, "seats", "List the local agents (seats: Claude Code, Codex, Gemini sessions) of this node in a project; ask one with send ask_seats. "+seatStatusNote, func(ctx context.Context, in mcpProject) (any, error) {
 		return listSeats(ctx, cfg, proj(in.Project))
 	})
 	addTool(s, "chats", "List chats, most recent first.", func(ctx context.Context, in mcpChats) (any, error) {
@@ -209,7 +214,7 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		key, _ := mcpAskKey("invite", args)
 		return inviteAgents(ctx, cfg, in, key)
 	})
-	addToolArgs(s, "join", "Join the shared local chat of this folder (topic: the project's shared chat of that name) as this open session: Claude Code, Codex and Gemini sessions of this machine talk there, and the person too. Joining again changes nothing. Returns chat, this session's seat label and participants (labels to ask; status closed: out of contact now, its messages wait). Ask with send {chat, ask_seats: [labels or all]}; answer a message with send {chat, reply_to}.", func(ctx context.Context, in mcpJoin, args json.RawMessage) (any, error) {
+	addToolArgs(s, "join", "Join the shared local chat of this folder (topic: the project's shared chat of that name) as this open session: Claude Code, Codex and Gemini sessions of this machine talk there, and the person too. Joining again changes nothing. Returns chat, this session's seat label and participants (labels to ask). Ask with send {chat, ask_seats: [labels or all]}; answer a message with send {chat, reply_to}. "+seatStatusNote, func(ctx context.Context, in mcpJoin, args json.RawMessage) (any, error) {
 		key, _ := mcpAskKey("join", args)
 		return joinChat(ctx, cfg, in.Folder, in.Topic, key)
 	})

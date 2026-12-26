@@ -129,4 +129,66 @@ describe('message toasts', () => {
     expect(router.currentRoute.value.params).toEqual({ project: 'P', chat: 'c1' })
     expect(toasts().map((x) => x.title)).toEqual(['peer0', 'peer2'])
   })
+
+  it('badges and toasts local agent replies in shared local chats while keeping private, retired and own human turns quiet', async () => {
+    fakeApi((_method, path) => (path === 'projects' ? [] : {}))
+    await mountApp('/welcome')
+    const app = useAppStore()
+    const projects = useProjectsStore()
+    const inbox = useInboxStore()
+    const nuxt = useToast()
+    nuxt.clear()
+    app.status = { node: 'local' }
+    projects.list = [
+      { id: 'SHARED', display: 'Local', legacy: false, scope: 'local' } as ProjectView,
+      { id: 'PRIV', display: 'Private', legacy: false, scope: 'local', local_chat: { scope: 'project_temporary', live: true } } as ProjectView,
+      { id: 'RET', display: 'Retired', legacy: false, scope: 'local', local_chat: { scope: 'project', live: false, retired: true } } as ProjectView,
+      { id: 'NET', display: 'Net', legacy: false, scope: 'network' } as ProjectView,
+    ]
+    const agentMsg = (id: string, seq: number): ChatMessage => ({
+      id, seq, from: 'local', direction: 'out', author_kind: 'agent', agent: { seat: 's1', label: 'Codex' }, body: 'reply ' + id, created_at: '',
+    })
+    const humanMsg = (id: string, seq: number): ChatMessage => ({
+      id, seq, from: 'local', direction: 'out', author_kind: 'human', body: 'hi ' + id, created_at: '',
+    })
+    const mkChat = (id: string, msg: ChatMessage): ChatInfo => ({ id, participants: ['local'], last_seq: msg.seq, members: [], last_message: msg })
+    const toasts = () => nuxt.toasts.value.filter((x) => x.open && String(x.id).startsWith('message:'))
+
+    // Seed read cursors and notification history.
+    const seed = {
+      SHARED: [mkChat('cs', humanMsg('s0', 1))],
+      PRIV: [mkChat('cp', agentMsg('p0', 1))],
+      RET: [mkChat('cr', agentMsg('r0', 1))],
+      NET: [mkChat('cn', message('n0', 'bob', 'in', 'old'))],
+    }
+    projects.chats = seed
+    await settle()
+    inbox.processIncomingChats(seed)
+    await settle()
+    expect(toasts()).toHaveLength(0)
+
+    // Next refresh: shared agent reply, private/retired agent replies, network outgoing agent reply.
+    const next = {
+      SHARED: [mkChat('cs', agentMsg('s1', 2))],
+      PRIV: [mkChat('cp', agentMsg('p1', 2))],
+      RET: [mkChat('cr', agentMsg('r1', 2))],
+      NET: [mkChat('cn', agentMsg('n1', 2))],
+    }
+    projects.chats = next
+    await settle()
+    inbox.processIncomingChats(next)
+    await settle()
+    expect([inbox.unreadCount('SHARED'), inbox.unreadCount('PRIV'), inbox.unreadCount('RET'), inbox.unreadCount('NET')]).toEqual([1, 0, 0, 0])
+    expect(toasts().map((x) => [x.id, x.title])).toEqual([['message:s1', 'local · Codex']])
+
+    // Human reply in shared local chat clears news: no badge, no new toast.
+    nuxt.clear()
+    const afterHuman = { ...next, SHARED: [mkChat('cs', humanMsg('s2', 3))], NET: [mkChat('cn', { ...message('n2', 'bob', 'in', 'ping'), seq: 3 })] }
+    projects.chats = afterHuman
+    await settle()
+    inbox.processIncomingChats(afterHuman)
+    await settle()
+    expect([inbox.unreadCount('SHARED'), inbox.unreadCount('NET')]).toEqual([0, 1])
+    expect(toasts().map((x) => x.id)).toEqual(['message:n2'])
+  })
 })

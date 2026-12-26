@@ -158,6 +158,7 @@ export interface SeatDelivery {
   label: string
   state: 'queued' | 'delivered' | 'failed'
   reason?: string
+  paused?: boolean // past the hop limit: it waits for a person
 }
 
 // SeatView is one local agent (seat) of this member in a project
@@ -170,7 +171,9 @@ export interface SeatView {
   // joined: an open session that joined the chat itself; the app never runs it.
   joined?: boolean
   status: string
+  turn_queued?: boolean // its turn (running) waits for a free slot
   error?: string
+  retry_at?: string // the next try after a failed turn (year 1: none)
   pending?: { id: string; ask?: boolean }[]
 }
 

@@ -345,7 +345,7 @@
   .msg-seats-open { color: var(--app-alert); text-decoration: underline; }
   .msg-seats li { display: flex; align-items: flex-start; gap: 0.3rem; overflow-wrap: anywhere; }
   .msg-seats .msg-tick-icon { flex: none; width: 0.95rem; height: 0.95rem; }
-  .msg-seats .failed { color: var(--app-alert); }
+  .msg-seats .failed, .msg-seats .paused { color: var(--app-alert); }
   .msg-ticks { display: inline-flex; }
   .msg-ticks .msg-tick-icon { width: 0.95rem; height: 0.95rem; }
   .msg-ticks.read { color: var(--app-accent); }

@@ -54,8 +54,10 @@ type joinParticipant struct {
 	Provider string `json:"provider"`
 	Status   string `json:"status"`
 	Joined   bool   `json:"joined,omitempty"`
-	Self     bool   `json:"self,omitempty"`
-	New      bool   `json:"new,omitempty"` // added by this call (invite)
+	// TurnQueued: its turn (status running) waits for a free run slot.
+	TurnQueued bool `json:"turn_queued,omitempty"`
+	Self       bool `json:"self,omitempty"`
+	New        bool `json:"new,omitempty"` // added by this call (invite)
 }
 
 // chatPlace is a caller in a local chat: its seat of the chat of binding pid.
@@ -78,7 +80,7 @@ func (p chatPlace) view() joinResult {
 			out.Label = s.Label
 		}
 		out.Participants = append(out.Participants, joinParticipant{Seat: s.ID, Label: s.Label, Provider: s.Provider, Status: s.Status,
-			Joined: s.Joined, Self: s.ID == p.seat})
+			Joined: s.Joined, TurnQueued: s.TurnQueued, Self: s.ID == p.seat})
 	}
 	return out
 }

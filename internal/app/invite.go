@@ -334,7 +334,7 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 	a.changed(p.pid)
 	sent := p.n.SendResult(m)
 	out := &inviteResult{joinResult: p.view(), ID: m.ID, SeatDelivery: sent.SeatDelivery, HoldReason: m.HoldReason,
-		Note: joinNotes(holdNote(m.HoldReason), sent.Note)}
+		Note: sent.Note}
 	for i, s := range out.Participants {
 		out.Participants[i].New = slices.Contains(added, s.Seat)
 	}

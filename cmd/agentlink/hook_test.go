@@ -762,7 +762,8 @@ func TestHookChainLimitIsInformational(t *testing.T) {
 	out := parseOut(t, c.run(hookCodex, evPrompt))
 	if strings.Contains(out.HookSpecificOutput.AdditionalContext, "Пауза") ||
 		strings.Contains(out.HookSpecificOutput.AdditionalContext, "Asks you") ||
-		!strings.Contains(out.HookSpecificOutput.AdditionalContext, "information only, no reply needed") ||
+		!strings.Contains(out.HookSpecificOutput.AdditionalContext, "paused by the auto-hop limit") ||
+		!strings.Contains(out.HookSpecificOutput.AdditionalContext, "do not reply") ||
 		len(c.f.ackedIDs()) != 1 {
 		t.Fatalf("chain limit output: %+v, acked %v", out, c.f.ackedIDs())
 	}
@@ -1193,7 +1194,7 @@ func TestHookGuardedMessageWakesIdleAsInformation(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	if code, done := wakeWith(hookClaude, c.sid, c.folder, hookStatePath(c.env.dir, hookClaude, c.sid), &stderr, c.env, time.Hour); code != 2 || !done ||
-		!strings.Contains(stderr.String(), "information only, no reply needed") || strings.Contains(stderr.String(), "Asks you") || len(c.f.ackedIDs()) != 0 {
+		!strings.Contains(stderr.String(), "paused by the auto-hop limit") || !strings.Contains(stderr.String(), "do not reply") || strings.Contains(stderr.String(), "Asks you") || len(c.f.ackedIDs()) != 0 {
 		t.Fatalf("guarded message did not wake as information: code %d done %v stderr %q acked %v", code, done, stderr.String(), c.f.ackedIDs())
 	}
 	if out := c.run(hookClaude, evStop); strings.Contains(out, `"decision"`) {

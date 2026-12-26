@@ -1,6 +1,7 @@
 package node
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -79,7 +80,7 @@ func HoldNote(reason string) string {
 	case HoldNoAgent:
 		return "agent program not found: waits for a person"
 	case HoldAutoLimit:
-		return "auto-chain hop limit reached: paused, a person is needed"
+		return "paused, needs a person: auto-hop limit reached"
 	case HoldChatClosed:
 		return "chat closed"
 	case HoldAnswered:
@@ -92,39 +93,63 @@ func HoldNote(reason string) string {
 	return "no automatic answer: waits for a person"
 }
 
-// Why a message waits for a seat (SeatDelivery.Reason).
+// HoldNote is HoldNote of reason with this node's hop limit.
+func (n *Node) HoldNote(reason string) string {
+	if reason == HoldAutoLimit {
+		return HoldNote(reason) + limitSuffix(n.maxDepth())
+	}
+	return HoldNote(reason)
+}
+
+// limitSuffix is the hop limit after a text about it, "" for none known.
+func limitSuffix(limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d)", limit)
+}
+
+// Why a message waits for a seat (SeatDelivery.Reason). After whyExhausted and
+// whyHuman may come ": " and the failure, after whyRetry comes the time, after
+// the hop limit's text the limit.
 const (
 	whyLeft      = "вышел из чата"
 	whyExhausted = "не удалось передать, попытки исчерпаны"
+	whyHuman     = "ходы не удались — нажмите «Запустить»"
 	whyStopped   = "агент остановлен"
 	whyPaused    = "агенты на паузе"
 	whySlot      = "ждёт свободного места для запуска"
-	whyRunning   = "агент работает"
+	whyRunning   = "агент уже работает над этим сообщением"
+	whyOther     = "агент занят другим сообщением"
 	whyUnsure    = "не удалось проверить, не открыт ли сеанс в другом окне — получит, когда это станет ясно"
 	whyOpen      = "сеанс открыт в приложении агента"
-	whyRetry     = "запуск не удался, будет повтор"
+	whyRetry     = "прошлая попытка не дала ответа, повтор в"
 	whyStarting  = "ждёт запуска агента"
 	whyOffline   = "сеанс не на связи — получит, когда его откроют"
 	whyBusy      = "сеанс занят — получит на ближайшем шаге"
 	whyPerson    = "сеанс ждёт своего человека — получит при следующем обращении"
+	whyWake      = "сеанс свободен, но разбудить его не удалось — получит при следующей попытке или обращении"
 )
 
 // agentReasons is each reason in an agent's words.
 var agentReasons = map[string]string{
 	whyLeft:                 "left the chat",
 	whyExhausted:            "delivery failed, no attempts left",
+	whyHuman:                "needs human: retries exhausted, owner must press Start",
 	whyStopped:              "agent stopped",
 	whyPaused:               "agents paused by owner",
 	HoldText(HoldAutoLimit): HoldNote(HoldAutoLimit),
 	whySlot:                 "waits for a free run slot",
-	whyRunning:              "agent is working",
+	whyRunning:              "agent is working on this message",
+	whyOther:                "agent is busy with another message",
 	whyUnsure:               "cannot tell if the session is open in another window: gets it once that is clear",
 	whyOpen:                 "session is open in the agent's app",
-	whyRetry:                "start failed, will retry",
-	whyStarting:             "waits for the agent to start",
-	whyOffline:              "session out of contact: gets it when opened",
+	whyRetry:                "last try gave no reply, next try",
+	whyStarting:             "standby: waits for the agent to start",
+	whyOffline:              "offline: session not connected, gets it when opened",
 	whyBusy:                 "session busy: gets it at its next step",
 	whyPerson:               "session waits for its person: gets it at its next prompt",
+	whyWake:                 "session idle, but waking it failed: gets it at the next wake or its next prompt",
 	nudgeWaits:              "session is about to be woken",
 	nudgeUnsure:             "cannot tell if the session is open: will retry",
 	nudgeSent:               "session woken, message not taken yet: gets it at its next prompt",
@@ -139,8 +164,10 @@ var agentReasons = map[string]string{
 
 // agentReason is reason, a SeatDelivery.Reason, for an agent.
 func agentReason(reason string) string {
-	if failure, ok := strings.CutPrefix(reason, whyExhausted+": "); ok {
-		return agentReasons[whyExhausted] + ": " + failure
+	for _, why := range []string{whyExhausted, whyHuman, whyRetry, HoldText(HoldAutoLimit)} {
+		if rest, ok := strings.CutPrefix(reason, why); ok {
+			return agentReasons[why] + rest
+		}
 	}
 	if en := agentReasons[reason]; en != "" {
 		return en

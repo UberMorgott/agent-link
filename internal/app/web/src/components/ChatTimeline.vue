@@ -399,7 +399,7 @@ watch(source, () => {
                     <li
                       v-for="d in shownSeats(b)"
                       :key="d.seat"
-                      :class="d.state"
+                      :class="[d.state, { paused: d.paused }]"
                       :data-seat-delivery="d.seat"
                     >
                       <UIcon
@@ -407,7 +407,7 @@ watch(source, () => {
                         class="msg-tick-icon"
                       />
                       <span>{{ d.label }}: {{ t('inbox.seats.' + d.state) }}{{ d.reason ? ' — ' + d.reason : '' }} <button
-                        v-if="d === b.seats.find((x) => x.state === 'failed')"
+                        v-if="d === b.seats.find((x) => x.state === 'failed' || x.paused)"
                         type="button"
                         class="msg-seats-open"
                         @click="projects.openDialog('agents', inbox.project)"
