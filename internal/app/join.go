@@ -233,7 +233,7 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 		a.log.Warn("register a joined session", "session", req.SessionID, "project", pid, "err", err)
 	}
 	a.changed(pid)
-	recorded := false
+	var unrecord func() error // under App.mu; nil: nothing recorded
 	record := func() error {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -241,24 +241,28 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 		if i < 0 || a.s.Bindings[i].Chat == nil || slices.Contains(a.s.Bindings[i].Chat.Sessions, req.SessionID) {
 			return nil
 		}
-		err := a.touchLocalChatLocked(i, req.SessionID)
-		recorded = err == nil
-		return err
+		before := *a.s.Bindings[i].Chat
+		if err := a.touchLocalChatLocked(i, req.SessionID); err != nil {
+			return err
+		}
+		at := a.s.Bindings[i].Chat.LastUsed
+		unrecord = func() error { return a.untouchLocalChatLocked(pid, req.SessionID, before, at) }
+		return nil
 	}
 	joined = then(chatPlace{pid: pid, topic: req.Topic, n: c.n, chat: chat.ID, seat: seat.ID, dir: dir, record: record})
-	if joined || member {
+	if joined {
 		return
 	}
-	if recorded { // refused after all: the message could not be sent
+	if unrecord != nil { // refused after all: the message could not be sent
 		a.mu.Lock()
-		if i := a.bindingIndex(pid); i >= 0 {
-			lc := *a.s.Bindings[i].Chat
-			lc.Sessions = slices.DeleteFunc(slices.Clone(lc.Sessions), func(s string) bool { return s == req.SessionID })
-			if err := a.saveLocalChatLocked(i, lc); err != nil {
-				a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)
-			}
-		}
+		err := unrecord()
 		a.mu.Unlock()
+		if err != nil {
+			a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)
+		}
+	}
+	if member {
+		return
 	}
 	if err := c.n.UndoSeat(seat.ID); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
 		a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)

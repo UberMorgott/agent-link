@@ -18,6 +18,7 @@ import (
 
 	"github.com/UberMorgott/agent-link/internal/gitwt"
 	"github.com/UberMorgott/agent-link/internal/node"
+	"github.com/UberMorgott/agent-link/internal/settings"
 )
 
 // answerRunner is a seatRunner whose turns answer "<provider> says hi"; while
@@ -532,6 +533,68 @@ func TestUnsavedJoinIsRefused(t *testing.T) {
 	joinAs(t, h, me)
 	if got := chatSessions(h, in.Project); !slices.Equal(got, []string{"s-1", "s-2"}) {
 		t.Fatalf("sessions %q", got)
+	}
+}
+
+// A join taken back leaves the full record of the chat's sessions as it was,
+// with the one it displaced, but for what others recorded meanwhile.
+func TestJoinTakenBackRestoresRecord(t *testing.T) {
+	h := projectsHarness(t, "alice", "")
+	dir := repoDir(t)
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir, "topic": "plan"})
+	n := h.app.projects[in.Project].n
+	touch := func(sid string) {
+		t.Helper()
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		if err := h.app.touchLocalChatLocked(h.app.bindingIndex(in.Project), sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func() settings.LocalChat {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		return *h.app.s.Bindings[h.app.bindingIndex(in.Project)].Chat
+	}
+	for i := 2; i <= maxChatSessions; i++ {
+		touch("s-" + strconv.Itoa(i))
+	}
+	refused := func(meanwhile func()) {
+		t.Helper()
+		time.Sleep(time.Millisecond) // a later LastUsed
+		h.app.joinShared(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/invite", nil),
+			joinRequest{SessionID: "me", Source: "claude", Folder: dir, Topic: "plan"}, func(p chatPlace) bool {
+				if err := p.record(); err != nil || !slices.Contains(record().Sessions, "me") {
+					t.Errorf("record: %v, %q", err, record().Sessions)
+				}
+				time.Sleep(time.Millisecond)
+				meanwhile()
+				return false // the message could not be sent
+			})
+	}
+	before := record()
+	same := func(what string) {
+		t.Helper()
+		if got := record(); len(got.Sessions) != maxChatSessions || !slices.Equal(got.Sessions, before.Sessions) || !got.LastUsed.Equal(before.LastUsed) {
+			t.Fatalf("%s: left %+v, was %+v", what, got, before)
+		}
+	}
+	refused(func() {})
+	same("a new participant")
+	seat, err := n.JoinSeat("claude", "me") // takes part, not on record
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused(func() {})
+	same("a participant")
+	if n.JoinedSeat("me") != seat.ID {
+		t.Fatal("a participant lost its seat")
+	}
+	var others time.Time
+	refused(func() { touch("other"); others = record().LastUsed })
+	want := append(slices.Delete(slices.Clone(before.Sessions), 1, 2), "other")
+	if got := record(); !slices.Equal(got.Sessions, want) || !got.LastUsed.Equal(others) {
+		t.Fatalf("left %+v, want %q at %v", got, want, others)
 	}
 }
 
