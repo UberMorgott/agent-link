@@ -201,11 +201,11 @@ func TestLateStartOfStalePromptIsProven(t *testing.T) {
 		t.Fatalf("lease of the silent thread: %+v", l)
 	}
 	s := q.session()
-	if q.a.queueLateStart(s, l.Token, []string{m.ID}, time.Now()) {
+	if q.a.queueLateStart(s, l.Token, time.Now()) {
 		t.Fatal("a late start expected of a thread in no turn")
 	}
 	q.wrote(path, turnLine("task_started", time.Now())+WakeMarker(l.Token)+"\n")
-	if !q.a.queueLateStart(s, l.Token, []string{m.ID}, time.Now()) {
+	if !q.a.queueLateStart(s, l.Token, time.Now()) {
 		t.Fatal("no late start expected of a thread in a turn")
 	}
 	q.a.observeLateStarts(t.Context(), time.Now())

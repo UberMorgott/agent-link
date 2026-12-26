@@ -216,7 +216,7 @@ func (n *Node) leaseSweep(now time.Time) {
 		if g.reason == reasonUnfetched {
 			// Its turn ran and took none of them: their authors hear why they
 			// wait (one that used up its leases heard needs_human above).
-			n.report(n.unfailed(list), AttemptHeld+":"+HoldUnfetched)
+			n.report(n.unfailed(g.owner, list), AttemptHeld+":"+HoldUnfetched)
 		}
 	}
 	n.lostPointers(now)
