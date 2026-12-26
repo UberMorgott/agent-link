@@ -158,6 +158,8 @@ type seatStore struct {
 	// left: the labels of the seats removed since the start: a message sent
 	// while its seat left still says whom it was for (queueSeats).
 	left map[string]string
+	// evicted: per seat, the joined one that made room for it (UndoSeat).
+	evicted map[string]*Seat
 	// ran: the model and reasoning effort each seat's latest turn ran with, as
 	// its agent reported them (setSeatRan); stamped on the seat's messages.
 	ran map[string]AgentRef
@@ -174,7 +176,7 @@ func seatKey(seat, id string) string { return seat + "/" + id }
 func openSeats(dir string) (*seatStore, error) {
 	st := &seatStore{path: filepath.Join(dir, "seats.json"), run: map[string]context.CancelFunc{}, queued: map[string]bool{}, errs: map[string]string{},
 		busy: map[string]bool{}, quiet: map[string]bool{}, deferred: map[string]bool{}, marks: map[string]hold{}, pauseLogged: map[string]bool{},
-		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, left: map[string]string{}, ran: map[string]AgentRef{}}
+		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, left: map[string]string{}, evicted: map[string]*Seat{}, ran: map[string]AgentRef{}}
 	if _, err := readRecord(st.path, &st.seats, &st.bad); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -371,50 +373,70 @@ func ProviderName(p string) string {
 // AddSeat adds a seat of req.Provider and starts its session (StartSeat)
 // unless req.Defer.
 func (n *Node) AddSeat(req SeatRequest) (SeatView, error) {
-	provider, known := ParseProvider(req.Provider)
+	ids, err := n.AddSeats([]SeatRequest{req}, nil)
+	switch {
+	case err != nil:
+		return SeatView{}, err
+	case req.Defer:
+		return n.seatView(ids[0])
+	}
+	return n.StartSeat(ids[0], req.Open)
+}
+
+// AddSeats adds a seat for each of reqs, or none of them, and starts none; the
+// seats of keep never make room for them (makeRoomLocked).
+func (n *Node) AddSeats(reqs []SeatRequest, keep []string) (ids []string, err error) {
 	switch {
 	case n.cfg.Project == "":
-		return SeatView{}, ErrNotProject
+		return nil, ErrNotProject
 	case n.cfg.DisableSeats:
-		return SeatView{}, ErrSeatsDisabled
+		return nil, ErrSeatsDisabled
 	case n.NeedsFolder():
-		return SeatView{}, ErrNeedsFolder
-	case !known:
-		return SeatView{}, fmt.Errorf("%w: provider must be %q, %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex, ProviderAgy)
+		return nil, ErrNeedsFolder
 	}
-	req.Provider = provider
 	live := n.sess.liveIDs(time.Now())
 	st := n.seats
 	st.mu.Lock()
 	before := st.seats
-	gone, ok := n.makeRoomLocked(live)
-	if !ok {
+	defer func() {
+		if err != nil {
+			st.seats = before
+		}
 		st.mu.Unlock()
-		return SeatView{}, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
+		if err == nil {
+			n.changed("seats")
+		}
+	}()
+	added, gone := make([]*Seat, len(reqs)), make([]*Seat, len(reqs))
+	for i, req := range reqs {
+		provider, known := ParseProvider(req.Provider)
+		if !known {
+			return nil, fmt.Errorf("%w: provider must be %q, %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex, ProviderAgy)
+		}
+		var ok bool
+		if gone[i], ok = n.makeRoomLocked(live, keep); !ok {
+			return nil, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
+		}
+		label, err := seatLabel(req.Label, ProviderName(provider), st.takenLocked)
+		if err != nil {
+			return nil, err
+		}
+		added[i] = &Seat{ID: "seat-" + randomHex(4), Provider: provider, Label: label, CreatedAt: time.Now().UTC()}
+		st.seats = append(slices.Clip(st.seats), added[i])
 	}
-	label, err := seatLabel(req.Label, ProviderName(req.Provider), st.takenLocked)
-	if err != nil {
-		st.seats = before
-		st.mu.Unlock()
-		return SeatView{}, err
+	if err := st.saveLocked(); err != nil {
+		return nil, err
 	}
-	s := &Seat{ID: "seat-" + randomHex(4), Provider: req.Provider, Label: label, CreatedAt: time.Now().UTC()}
-	st.seats = append(slices.Clip(st.seats), s)
-	st.forgetLocked(gone)
-	if req.Defer {
-		st.deferred[s.ID] = true
+	for i, req := range reqs {
+		s := added[i]
+		st.evictLocked(gone[i], s.ID)
+		if req.Defer {
+			st.deferred[s.ID] = true
+		}
+		ids = append(ids, s.ID)
+		n.log.Info("seat added", "seat", s.ID, "provider", s.Provider, "label", s.Label)
 	}
-	err = st.saveLocked()
-	st.mu.Unlock()
-	if err != nil {
-		return SeatView{}, err
-	}
-	n.log.Info("seat added", "seat", s.ID, "provider", s.Provider, "label", s.Label)
-	n.changed("seats")
-	if req.Defer {
-		return n.seatView(s.ID)
-	}
-	return n.StartSeat(s.ID, req.Open)
+	return ids, nil
 }
 
 // StartSeat lets seat id run again (after StopSeat or a failed turn). A seat
@@ -534,6 +556,7 @@ func (st *seatStore) forgetLocked(s *Seat) {
 	delete(st.busy, s.ID)
 	delete(st.deferred, s.ID)
 	delete(st.ran, s.ID)
+	delete(st.evicted, s.ID)
 	delete(st.pauseLogged, s.ID)
 	for k := range st.marks {
 		if strings.HasPrefix(k, s.ID+"/") {

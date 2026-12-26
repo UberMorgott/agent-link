@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -277,4 +279,151 @@ func TestInviteSendFailureRemovesSeat(t *testing.T) {
 	close(runner.hold)
 	eventuallyApp(t, "the turn's end", func() bool { return n.Seats()[0].Status == node.SeatOffline })
 	wantLabels(t, inviteAs(t, h, req), "Codex", "Gemini+")
+}
+
+// A seat speaks only for itself: not for the open session that joined as it,
+// nor for another session. One whose session is not on record yet may.
+func TestInviteSeatIsTheCallers(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": repoDir(t)})
+	n := h.app.projects[in.Project].n
+	req := func(seat, session string) map[string]any {
+		return map[string]any{"seat": seat, "session_id": session, "source": "codex", "with": []string{"gemini"}, "body": "q"}
+	}
+	for _, session := range []string{"", "s-1", "x-1"} {
+		h.wantCode(t, "/invite", req(in.Seat, session), http.StatusNotFound, "not_joined")
+	}
+	fresh, err := n.AddSeat(node.SeatRequest{Provider: node.ProviderCodex, Defer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inviteAs(t, h, req(fresh.ID, "x-1")); got.Seat != fresh.ID {
+		t.Fatalf("invited %+v", got)
+	}
+	if _, err := n.StartSeat(fresh.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyApp(t, "the seat's session", func() bool { return h.app.managedSeat("codex-1") == fresh.ID })
+	other := req(fresh.ID, "x-1")
+	other["body"] = "another" // no retry
+	h.wantCode(t, "/invite", other, http.StatusNotFound, "not_joined")
+}
+
+// fillSeats adds agents until the chat of n is full.
+func fillSeats(t *testing.T, n *node.Node) {
+	t.Helper()
+	for len(n.Seats()) < 8 {
+		if _, err := n.AddSeat(node.SeatRequest{Provider: node.ProviderCodex, Defer: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A refused invite into a full chat costs nobody a place: not the caller whose
+// registration expired, nor a participant out of contact.
+func TestInviteFullChatKeepsParticipants(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	dir := repoDir(t)
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir})
+	n := h.app.projects[in.Project].n
+	fillSeats(t, n)
+	req := map[string]any{"session_id": "s-1", "source": "claude", "chat": in.Chat, "cwd": dir, "with": []string{"gemini"}, "body": "q"}
+	if err := n.EndSession("s-1"); err != nil {
+		t.Fatal(err)
+	}
+	h.wantCode(t, "/invite", req, http.StatusConflict, "join_full")
+	if _, live := n.SessionLive("s-1"); !live || n.JoinedSeat("s-1") != in.Seat {
+		t.Fatalf("live %v, seats %+v", live, n.Seats())
+	}
+
+	if err := n.RemoveSeat(n.Seats()[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	gone := joinAs(t, h, map[string]any{"session_id": "gone", "source": "codex", "folder": dir})
+	if err := n.EndSession("gone"); err != nil {
+		t.Fatal(err)
+	}
+	req["with"] = []string{"gemini", "claude"} // one place could be made
+	h.wantCode(t, "/invite", req, http.StatusConflict, "join_full")
+	if n.JoinedSeat("gone") != gone.Seat || len(n.Seats()) != 8 {
+		t.Fatalf("after two agents: %+v", n.Seats())
+	}
+	// The caller's own join makes it, and is taken back.
+	h.wantCode(t, "/invite", map[string]any{"session_id": "s-2", "source": "claude", "folder": dir, "with": []string{"gemini"}, "body": "q"},
+		http.StatusConflict, "join_full")
+	if n.JoinedSeat("gone") != gone.Seat || n.JoinedSeat("s-2") != "" || len(n.Seats()) != 8 {
+		t.Fatalf("after a join taken back: %+v", n.Seats())
+	}
+}
+
+// A session refused by a full topic is not one of the chat's; it is once it joined.
+func TestRefusedJoinLeavesNoSession(t *testing.T) {
+	h := projectsHarness(t, "alice", "")
+	dir := repoDir(t)
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir, "topic": "plan"})
+	n := h.app.projects[in.Project].n
+	fillSeats(t, n)
+	sessions := func() []string {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		return h.app.s.Bindings[h.app.bindingIndex(in.Project)].Chat.Sessions
+	}
+	me := map[string]any{"session_id": "s-2", "source": "claude", "folder": dir, "topic": "plan"}
+	h.wantCode(t, "/join", me, http.StatusConflict, "join_full")
+	if got := sessions(); !slices.Equal(got, []string{"s-1"}) {
+		t.Fatalf("sessions %q", got)
+	}
+	if err := n.RemoveSeat(n.Seats()[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	joinAs(t, h, me)
+	if got := sessions(); !slices.Equal(got, []string{"s-1", "s-2"}) {
+		t.Fatalf("sessions %q", got)
+	}
+}
+
+// A failed call takes back the project it made only while no other chat is of it.
+func TestFailedJoinKeepsProjectOfOthers(t *testing.T) {
+	h := projectsHarness(t, "alice", "")
+	dir := repoDir(t)
+	var other joinResult
+	w := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/invite", nil)
+	h.app.joinShared(w, r, joinRequest{SessionID: "s-1", Source: "claude", Folder: dir, Topic: "a"}, func(chatPlace) bool {
+		other = joinAs(t, h, map[string]any{"session_id": "s-2", "source": "codex", "folder": dir, "topic": "b"})
+		return false
+	})
+	h.app.mu.Lock()
+	defer h.app.mu.Unlock()
+	i := h.app.bindingIndex(other.Project)
+	if i < 0 || len(h.app.s.Bindings) != 2 || h.app.bindingIndex(h.app.s.Bindings[i].Chat.Project) < 0 {
+		t.Fatalf("left %+v", h.app.s.Bindings)
+	}
+}
+
+// The same words from another project are another invite; a retry is one however
+// the first call changed what is known of the session.
+func TestInviteRetryIsOfOnePlace(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	one, two := repoDir(t), repoDir(t)
+	localProjectForTest(t, h, "One", one)
+	localProjectForTest(t, h, "Two", two)
+	req := map[string]any{"session_id": "s-1", "source": "claude", "with": []string{"codex"}, "body": "q", "topic": "plan"}
+	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": one})
+	first := inviteAs(t, h, req)
+	hookSession(t, h, map[string]any{"session_id": "s-1", "provider": "claude", "folder": two})
+	_ = h.app.projects[h.app.localProjectOfLocked(one)].n.EndSession("s-1")
+	if second := inviteAs(t, h, req); second.Repeated || second.Project == first.Project {
+		t.Fatalf("first %+v, second %+v", first, second)
+	}
+
+	sub := filepath.Join(repoDir(t), "sub") // no project yet, a session not registered
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req["session_id"], req["cwd"] = "s-2", sub
+	first = inviteAs(t, h, req)
+	if again := inviteAs(t, h, req); !again.Repeated || again.ID != first.ID {
+		t.Fatalf("first %+v, again %+v", first, again)
+	}
 }

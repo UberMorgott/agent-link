@@ -2,10 +2,12 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -56,9 +58,27 @@ type inviteCall struct {
 	out *inviteResult // nil until one succeeded
 }
 
-// inviteOnce is the call req belongs to.
-func (a *App) inviteOnce(req inviteRequest, with []string) *inviteCall {
-	key := inviteKey(sha256.Sum256(fmt.Appendf(nil, "%q", []string{req.Seat, req.SessionID, strings.Join(with, ","), req.Body, req.Topic, req.Chat, req.Folder})))
+// invitePlace is the folder whose shared chats req joins (discussContextLocked),
+// the same before and after its project was made; "" for a caller that takes
+// part already.
+func (a *App) invitePlace(ctx context.Context, req inviteRequest) string {
+	if req.Seat != "" || req.Chat != "" {
+		return ""
+	}
+	dir := a.joinFolder(req.joinRequest)
+	if !filepath.IsAbs(dir) {
+		return dir // refused (joinShared)
+	}
+	dir = filepath.Clean(dir)
+	main := cmp.Or(gitwt.Of(ctx, dir).Main, dir)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return cmp.Or(a.bindingDirLocked(cmp.Or(a.localProjectOfLocked(dir), a.localProjectOfLocked(main))), main)
+}
+
+// inviteOnce is the call req, made from place (invitePlace), belongs to.
+func (a *App) inviteOnce(req inviteRequest, with []string, place string) *inviteCall {
+	key := inviteKey(sha256.Sum256(fmt.Appendf(nil, "%q", []string{req.Seat, req.SessionID, strings.Join(with, ","), req.Body, req.Topic, req.Chat, place})))
 	now := time.Now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -113,7 +133,12 @@ func (a *App) invite(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusBadRequest, "invite_chat")
 		return
 	}
-	call := a.inviteOnce(req, with)
+	if req.Seat == "" {
+		// A turn agent-link runs may not say so (Codex filters the environment of
+		// its MCP servers): its session does.
+		req.Seat = a.managedSeat(req.SessionID)
+	}
+	call := a.inviteOnce(req, with, a.invitePlace(r.Context(), req))
 	call.mu.Lock()
 	defer call.mu.Unlock()
 	if out := call.out; out != nil && a.seatIn(out.Project, out.Seat) {
@@ -130,11 +155,6 @@ func (a *App) invite(w http.ResponseWriter, r *http.Request) {
 		call.out = out
 		writeJSON(w, out)
 		return true
-	}
-	if req.Seat == "" {
-		// A turn agent-link runs may not say so (Codex filters the environment of
-		// its MCP servers): its session does.
-		req.Seat = a.managedSeat(req.SessionID)
 	}
 	if req.Seat == "" && req.Chat == "" {
 		a.joinShared(w, r, req.joinRequest, post)
@@ -164,7 +184,9 @@ func (a *App) managedSeat(sid string) string {
 }
 
 // inviteFrom runs post where the caller of req takes part already: the chat its
-// seat runs in, else the one it names and joined.
+// seat runs in, else the one it names and joined. A seat is the caller's only
+// when agent-link runs it, as the session req names; one in its first turn may
+// have no session on record yet.
 func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteRequest, post func(chatPlace) bool) {
 	if req.Seat == "" { // no leave in between (joinShared)
 		mu := a.ownerLock(req.SessionID)
@@ -172,20 +194,20 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 		defer mu.Unlock()
 	}
 	var p chatPlace
+	provider := ""
 	for _, c := range a.routeContexts() {
-		if c.scope != settings.ProjectScopeLocal {
+		if c.scope != settings.ProjectScopeLocal || req.Seat == "" && !c.n.OwnsChat(req.Chat) {
 			continue
 		}
-		seat := ""
-		if req.Seat == "" {
-			if c.n.OwnsChat(req.Chat) {
-				seat = c.n.JoinedSeat(req.SessionID)
+		seats := c.n.Seats()
+		i := slices.IndexFunc(seats, func(s node.SeatView) bool {
+			if req.Seat == "" {
+				return s.Joined && s.SessionID == req.SessionID
 			}
-		} else if slices.ContainsFunc(c.n.Seats(), func(s node.SeatView) bool { return s.ID == req.Seat }) {
-			seat = req.Seat
-		}
-		if seat != "" {
-			p = chatPlace{pid: c.id, n: c.n, seat: seat}
+			return s.ID == req.Seat && !s.Joined && (req.SessionID == "" || s.SessionID == "" || s.SessionID == req.SessionID)
+		})
+		if i >= 0 {
+			p, provider = chatPlace{pid: c.id, n: c.n, seat: seats[i].ID}, seats[i].Provider
 			if c.chat != nil {
 				p.topic = c.chat.Topic
 			}
@@ -223,6 +245,11 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 	case err != nil:
 		a.failed(w, "invite chat", err)
 	default:
+		if req.Seat == "" { // it calls, so it is live, though its registration may have expired
+			if err := a.registerJoined(p.n, req.SessionID, provider, a.joinFolder(req.joinRequest)); err != nil {
+				a.log.Warn("register a joined session", "session", req.SessionID, "project", pid, "err", err)
+			}
+		}
 		post(p)
 	}
 }
@@ -238,29 +265,31 @@ func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, 
 	var ask, added []string
 	undo := func() {
 		for _, seat := range added {
-			if err := p.n.RemoveSeat(seat); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
+			if err := p.n.UndoSeat(seat); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
 				a.log.Warn("invite: remove the new seat", "seat", seat, "err", err)
 			}
 		}
 	}
+	var missing []node.SeatRequest
 	for _, provider := range with {
 		seats := seatsToInvite(p.n, provider, p.seat)
 		if len(seats) == 0 {
 			// It starts once the message is queued for it (discuss).
-			view, err := p.n.AddSeat(node.SeatRequest{Provider: provider, Defer: true})
-			if err != nil {
-				undo()
-				if errors.Is(err, node.ErrSeatLimit) {
-					writeCodedError(w, http.StatusConflict, "join_full")
-				} else {
-					a.failed(w, "invite agent", err)
-				}
-				return nil
-			}
-			added = append(added, view.ID)
-			seats = []string{view.ID}
+			missing = append(missing, node.SeatRequest{Provider: provider, Defer: true})
 		}
 		ask = append(ask, seats...)
+	}
+	if len(missing) > 0 {
+		var err error
+		if added, err = p.n.AddSeats(missing, append(slices.Clone(ask), p.seat)); err != nil {
+			if errors.Is(err, node.ErrSeatLimit) {
+				writeCodedError(w, http.StatusConflict, "join_full")
+			} else {
+				a.failed(w, "invite agent", err)
+			}
+			return nil
+		}
+		ask = append(ask, added...)
 	}
 	m, err := p.n.SendRequest(node.SendRequest{ChatID: p.chat, Body: req.Body, Folder: p.dir, SessionID: req.SessionID, Seat: req.Seat,
 		AuthorKind: node.AuthorAgent, AskSeats: ask})

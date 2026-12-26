@@ -65,7 +65,7 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 		return n.seatView(id)
 	}
 	before := st.seats
-	gone, ok := n.makeRoomLocked(live)
+	gone, ok := n.makeRoomLocked(live, nil)
 	if !ok {
 		st.mu.Unlock()
 		return SeatView{}, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
@@ -84,7 +84,7 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 	if err != nil {
 		st.seats = before
 	} else {
-		st.forgetLocked(gone)
+		st.evictLocked(gone, s.ID)
 	}
 	st.mu.Unlock()
 	if err != nil {
@@ -112,16 +112,17 @@ func (st *seatStore) takenLocked(l string) bool {
 // makeRoomLocked takes out, when every seat is taken, the oldest joined one
 // whose session is gone (not in live) with nothing waiting for it: a session
 // that ended without leave (Gemini reports no end) must not block the chat for
-// good. ok is false when there is none. The caller holds st.mu until its new
-// seat is saved, so no message reaches the seat meanwhile; it puts the former
-// st.seats back when it adds none, else forgets gone (forgetLocked).
-func (n *Node) makeRoomLocked(live map[string]bool) (gone *Seat, ok bool) {
+// good. ok is false when there is none but the seats of keep. The caller holds
+// st.mu until its new seat is saved, so no message reaches the seat meanwhile;
+// it puts the former st.seats back when it adds none, else forgets gone
+// (evictLocked).
+func (n *Node) makeRoomLocked(live map[string]bool, keep []string) (gone *Seat, ok bool) {
 	st := n.seats
 	if len(st.seats) < maxSeats {
 		return nil, true
 	}
 	i := slices.IndexFunc(st.seats, func(s *Seat) bool {
-		return s.Joined && !s.Stopped && !live[s.SessionID] && len(s.Pending) == 0 && !n.waits.waiting(s.SessionID)
+		return s.Joined && !s.Stopped && !live[s.SessionID] && len(s.Pending) == 0 && !n.waits.waiting(s.SessionID) && !slices.Contains(keep, s.ID)
 	})
 	if i < 0 {
 		return nil, false
@@ -130,6 +131,44 @@ func (n *Node) makeRoomLocked(live map[string]bool) (gone *Seat, ok bool) {
 	st.seats = slices.Concat(st.seats[:i], st.seats[i+1:])
 	n.log.Info("a joined session out of contact gives its place", "seat", gone.ID, "label", gone.Label)
 	return gone, true
+}
+
+// evictLocked forgets gone (nil: none), whose place seat id took; UndoSeat
+// gives it back.
+func (st *seatStore) evictLocked(gone *Seat, id string) {
+	if gone != nil {
+		st.forgetLocked(gone)
+		st.evicted[id] = gone
+	}
+}
+
+// UndoSeat takes out seat id, just added by a call that failed, and gives its
+// place back to the seat that made room for it.
+func (n *Node) UndoSeat(id string) error {
+	st := n.seats
+	st.mu.Lock()
+	gone := st.evicted[id]
+	st.mu.Unlock()
+	err := n.RemoveSeat(id)
+	if gone == nil {
+		return err
+	}
+	st.mu.Lock()
+	back := len(st.seats) < maxSeats && st.bySessionLocked(gone.SessionID) == nil // else it is taken, or the session joined again
+	if back {
+		if st.takenLocked(gone.Label) {
+			gone.Label, _ = seatLabel("", joinedLabel(gone.Provider), st.takenLocked)
+		}
+		st.seats = append(slices.Clone(st.seats), gone)
+		slices.SortStableFunc(st.seats, func(a, b *Seat) int { return a.CreatedAt.Compare(b.CreatedAt) })
+		delete(st.left, gone.ID)
+		err = errors.Join(err, st.saveLocked())
+	}
+	st.mu.Unlock()
+	if back {
+		n.changed("seats")
+	}
+	return err
 }
 
 // JoinedSeat is the joined seat of session sid, "" for none.
@@ -468,10 +507,11 @@ func (n *Node) joinedReason(sid string) string {
 }
 
 // AnswersAlone reports whether joined session sid takes a message without its
-// person: it is live, and busy (at its next step) or can be woken (joinedReason).
+// person: it is live, and busy (at its next step) or can still be woken
+// (joinedReason, wakeSpent).
 func (n *Node) AnswersAlone(sid string) bool {
 	s, live := n.SessionLive(sid)
-	return live && (!s.Idle || n.nudger != nil && s.Terminal != "" || s.Wake != WakeNextEvent || s.Inbox)
+	return live && (!s.Idle || n.nudger != nil && s.Terminal != "" || (s.Wake != WakeNextEvent || s.Inbox) && !s.wakeSpent(time.Now()))
 }
 
 // SeatUnreachable is why joined seat takes nothing now, its session being out

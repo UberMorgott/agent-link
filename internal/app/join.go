@@ -149,7 +149,7 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	mu := a.ownerLock(req.SessionID)
 	mu.Lock()
 	defer mu.Unlock()
-	folder := cmp.Or(strings.TrimSpace(req.Folder), a.sessionFolder(req.SessionID), req.Cwd)
+	folder := a.joinFolder(req)
 	if folder == "" {
 		writeCodedError(w, http.StatusBadRequest, "session_folder")
 		return
@@ -163,8 +163,8 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	joined := false
 	a.mu.Lock()
 	before := slices.Clone(a.s.Bindings)
-	pid, created, err := a.discussContextLocked(r.Context(), discussRequest{Topic: req.Topic, SessionID: req.SessionID, Source: provider,
-		Shared: true, join: true}, dir, tree)
+	// Without the session: a refused join must not leave it in the chat (below).
+	pid, created, err := a.discussContextLocked(r.Context(), discussRequest{Topic: req.Topic, Shared: true, join: true}, dir, tree)
 	c := a.projects[pid]
 	if created {
 		// The folder's project, when this call made it for the topic's chat.
@@ -225,10 +225,19 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 	}
 	a.changed(pid)
 	joined = then(chatPlace{pid: pid, topic: req.Topic, n: c.n, chat: chat.ID, seat: seat.ID, dir: dir})
+	if joined {
+		a.mu.Lock()
+		if i := a.bindingIndex(pid); i >= 0 {
+			if err := a.touchLocalChatLocked(i, req.SessionID); err != nil {
+				a.log.Warn("add session to local chat", "project", pid, "err", err)
+			}
+		}
+		a.mu.Unlock()
+	}
 	if joined || member {
 		return
 	}
-	if err := c.n.RemoveSeat(seat.ID); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
+	if err := c.n.UndoSeat(seat.ID); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
 		a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)
 	}
 	if !live {
@@ -237,6 +246,11 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 		}
 	}
 	a.changed(pid)
+}
+
+// joinFolder is the folder req joins from: the one it names, else its session's.
+func (a *App) joinFolder(req joinRequest) string {
+	return cmp.Or(strings.TrimSpace(req.Folder), a.sessionFolder(req.SessionID), req.Cwd)
 }
 
 // managedSession reports whether session sid is a seat agent-link runs itself
