@@ -323,6 +323,8 @@ func TestCodexDelete(t *testing.T) {
 				}
 				rec.setSeated(time.Time{}, "dead") // a seat still has it
 				rec.addTurn("dead", "t9")
+				rec.Drop("dead")
+				rec.setSeated(time.Time{}, "dead")
 				if got := recorded(t, openRecord(t, rec.path)); len(got) != 0 {
 					t.Fatalf("a person's thread came back: %v", got)
 				}
@@ -345,10 +347,13 @@ func TestCodexOffRecord(t *testing.T) {
 	for _, rec := range []*ThreadRecord{nil, openRecord(t, filepath.Join(t.TempDir(), "r.json")), openRecord(t, t.TempDir())} {
 		err := h.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
 			_, err := CodexDelete(ctx, r, w, "1.0", "other", rec, time.Now(), anyClaim, func() bool { return true })
-			return errors.Join(err, CodexArchive(ctx, r, w, "1.0", []string{"other"}, rec, anyClaim))
+			return err
 		})
-		if err == nil || len(h.changes) != 0 {
-			t.Fatalf("%v, requests %v", err, h.changes)
+		archive := h.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
+			return CodexArchive(ctx, r, w, "1.0", []string{"other"}, rec, anyClaim)
+		})
+		if err == nil || errors.Is(err, errForeignTurn) || archive == nil || len(h.changes) != 0 {
+			t.Fatalf("delete: %v, archive: %v, requests %v", err, archive, h.changes)
 		}
 	}
 }

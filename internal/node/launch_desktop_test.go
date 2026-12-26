@@ -436,7 +436,7 @@ func TestCodexArchiveOrphans(t *testing.T) {
 	err = home.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
 		return CodexArchive(ctx, r, w, "1.0", []string{"th-1", "bad-arch", "taken", "used", "th-2"}, rec, anyClaim)
 	})
-	if err == nil || !strings.Contains(err.Error(), "bad-arch") ||
+	if err == nil || !strings.Contains(err.Error(), "bad-arch") || strings.Contains(err.Error(), "used") ||
 		!slices.Equal(home.changes, []string{"thread/archive:th-1", "thread/archive:bad-arch", "thread/archive:th-2"}) {
 		t.Fatalf("archive: %v %v", err, home.changes)
 	}

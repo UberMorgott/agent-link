@@ -264,8 +264,6 @@ func (t codexTurn) own(top bool, before time.Time, ours, asked map[string]bool) 
 		return nil
 	}
 	switch {
-	case before.IsZero():
-		return foreign
 	case t.StartedAt == 0:
 		return fmt.Errorf("turn %s has no time", t.ID)
 	case time.Unix(t.StartedAt, 0).After(before):

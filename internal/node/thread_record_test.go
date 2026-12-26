@@ -88,6 +88,13 @@ func TestThreadRecordUnreadable(t *testing.T) {
 	if st, err := os.Stat(path); err != nil || !st.IsDir() {
 		t.Fatalf("overwritten: %v", err)
 	}
+	path = filepath.Join(t.TempDir(), "locked.json") // unreadable at the start alone
+	r = openRecord(t, path)
+	r.err = os.ErrPermission
+	r.setSeated(time.Time{}, "x")
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("written over")
+	}
 }
 
 // A former seat's thread whose person joined with it before its archival ran is
@@ -196,6 +203,7 @@ func TestForgottenThreadStartsAnew(t *testing.T) {
 	a.ForgetThread(sid)
 	runs := len(l.all())
 	a.seatsDue(t.Context(), time.Now())
+	time.Sleep(100 * time.Millisecond) // a turn would start on its own goroutine
 	if s := seatByLabel(t, a, codex.Label); s.SessionID != "" || s.Status != SeatOffline || len(l.all()) != runs {
 		t.Fatalf("after the deletion %+v, %d turns", s, len(l.all())-runs)
 	}
@@ -211,7 +219,7 @@ func TestForgottenThreadStartsAnew(t *testing.T) {
 		s := seatByLabel(t, a, codex.Label)
 		return s.SessionID != "" && s.SessionID != sid && s.Error == "" && !s.Dormant && s.Status != SeatRunning
 	})
-	if spec := l.all()[runs]; spec.ResumeID != "" || !strings.HasPrefix(spec.Prompt, SeatIntroPrefix) {
+	if spec := l.all()[runs]; spec.ResumeID != "" || !strings.HasPrefix(spec.Prompt, SeatIntroPrefix) || !strings.Contains(spec.Prompt, "ещё раз") {
 		t.Fatalf("the new thread's turn %+v", spec)
 	}
 }

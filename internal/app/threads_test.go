@@ -577,6 +577,12 @@ func TestDeleteThreadOfUnusedSeat(t *testing.T) {
 	}
 	eventuallyApp(t, "the answer", func() bool { s := n.Seats()[0]; return len(s.Pending) == 0 && s.Status == node.SeatOffline })
 	later = later.Add(time.Hour)
+	own := h.app.threads
+	h.app.threads = node.OpenThreadRecord(filepath.Join(t.TempDir(), "other.json"), h.app.log)
+	if _, dead := h.app.deadThread("codex-1", later); dead {
+		t.Fatal("a thread off the record is dead")
+	}
+	h.app.threads = own
 	if got := h.app.deleteDeadThreads(t.Context(), later); !slices.Equal(got, []string{"codex-1"}) || !runner.limit.Equal(later.Add(-threadUnusedFor)) {
 		t.Fatalf("deleted %v, idle since %v", got, runner.limit)
 	}
@@ -656,6 +662,7 @@ func TestDeleteCountsFromLastSeat(t *testing.T) {
 	h, runner := deleteHarness(t)
 	one, seatOne := addCodexSeat(t, h)
 	two, seatTwo := addCodexSeat(t, h) // the runner's thread is codex-1 in every project
+	eventuallyApp(t, "the second seat's thread", func() bool { return slices.Contains(h.app.projects[two].n.SeatSessions(), "codex-1") })
 	if err := h.app.projects[one].n.RemoveSeat(seatOne); err != nil {
 		t.Fatal(err)
 	}
