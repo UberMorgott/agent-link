@@ -644,7 +644,8 @@ them in its folders). Until it joins, and after it left, its hooks show it nothi
 - **Waking an idle one** works only in a Herdr terminal (`HC_TERMINAL_ID`, with
   `hc` on the `PATH` of the app). The node types one fixed line there that starts a turn; the messages come through
   the hook, so the wake itself is no delivery. It types only when `hc get` shows the same agy
-  process idle and its input line is empty, never with `--force`, and once per message. Else the
+  process idle and its input line is empty, never with `--force`, and once per message,
+  and only while Herdr holds a send back for a person's draft (`draft_wait` in its config above 0). Else the
   message stays `queued`, its reason says why (a draft in the input line, a busy or closed terminal), and
   the node tries again after 30 s.
 - **Outside Herdr** nothing can wake it: its messages wait for the person's next prompt there. agy

@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,6 +172,7 @@ const (
 // hc is asked first; it types only into the empty prompt of the same agy
 // process, never with --force.
 func TestHerdrNudger(t *testing.T) {
+	herdrConfig(t, "")
 	boom := errors.New("boom")
 	for name, c := range map[string]struct {
 		get, screen     string
@@ -192,6 +195,9 @@ func TestHerdrNudger(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			sent := false
 			h := HerdrNudger{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				if args[0] == "--help" {
+					return []byte(draftHelp), nil
+				}
 				if _, bounded := ctx.Deadline(); !bounded || slices.Contains(args, "--force") || args[1] != "t2k" {
 					t.Errorf("hc %q, bounded %v", args, bounded)
 				}
@@ -208,5 +214,104 @@ func TestHerdrNudger(t *testing.T) {
 				t.Fatalf("refused %q, sent %v", got, sent)
 			}
 		})
+	}
+}
+
+// Nothing is typed where Herdr would not hold it back for a person's draft, or
+// nobody can tell; a text it holds is given up before that hold ends.
+func TestHerdrNudgerDraftWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		config, help string
+		limit        time.Duration // 0: nothing is typed
+	}{
+		"no config":     {"", draftHelp, hcSendMax},
+		"other keys":    {"notes = false\n[x]\ndraft_wait = 0", draftHelp, hcSendMax},
+		"long":          {"draft_wait = 60", draftHelp, hcSendMax},
+		"short":         {"draft_wait = 2.5", draftHelp, 2500 * time.Millisecond},
+		"off":           {"draft_wait = 0", draftHelp, 0},
+		"negative":      {"draft_wait = -1", draftHelp, 0},
+		"not a number":  {"draft_wait = \"60\"", draftHelp, 0},
+		"nan":           {"draft_wait = nan", draftHelp, 0},
+		"broken config": {"draft_wait = 60\n[", draftHelp, 0},
+		"older hc":      {"draft_wait = 60", "send <t> <text>", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			herdrConfig(t, c.config)
+			var limit time.Duration
+			h := HerdrNudger{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "--help":
+					return []byte(c.help), nil
+				case "get":
+					return []byte(agyIdleJS), nil
+				case "read":
+					return []byte(emptyAgy), nil
+				}
+				end, _ := ctx.Deadline()
+				limit = time.Until(end)
+				return nil, nil
+			}}
+			want := ""
+			if c.limit == 0 {
+				want = hcNoHold
+			}
+			if got := h.Nudge(t.Context(), "t2k", 42, nudgeText); got != want || limit > c.limit || limit < c.limit-time.Second {
+				t.Fatalf("refused %q, send bounded by %v", got, limit)
+			}
+		})
+	}
+}
+
+// The terminal is asked again after its screen was read: a turn or a program
+// begun meanwhile is typed into no more.
+func TestHerdrNudgerChecksAgain(t *testing.T) {
+	for want, later := range map[string]string{
+		hcBusy: strings.Replace(agyIdleJS, "done", "working", 1),
+		hcGone: strings.Replace(agyIdleJS, "42", "43", 1),
+	} {
+		herdrConfig(t, "")
+		state := agyIdleJS
+		h := HerdrNudger{Run: func(_ context.Context, args ...string) ([]byte, error) {
+			switch args[0] {
+			case "--help":
+				return []byte(draftHelp), nil
+			case "get":
+				return []byte(state), nil
+			case "read":
+				state = later
+				return []byte(emptyAgy), nil
+			}
+			t.Errorf("typed: hc %q", args)
+			return nil, nil
+		}}
+		if got := h.Nudge(t.Context(), "t2k", 42, nudgeText); got != want {
+			t.Errorf("refused %q, want %q", got, want)
+		}
+	}
+}
+
+// draftHelp is what hc --help says of the draft wait.
+const draftHelp = "draft_wait = 60: seconds a draft holds sends"
+
+// herdrConfig makes text Herdr's config file ("": there is none).
+func herdrConfig(t *testing.T, text string) {
+	t.Helper()
+	home := t.TempDir()
+	for _, k := range []string{"HOME", "USERPROFILE", "APPDATA"} {
+		t.Setenv(k, home)
+	}
+	t.Setenv("HC_DRAFT_MS", "")
+	path, err := herdrConfigPath()
+	if err != nil || !strings.HasPrefix(path, home) {
+		t.Fatal(path, err)
+	}
+	if text == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

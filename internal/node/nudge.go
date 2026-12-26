@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -14,6 +16,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BurntSushi/toml"
 )
 
 // Waking an idle Gemini session. agy has neither an inbox nor a queue, and its
@@ -240,6 +244,7 @@ const (
 	hcGone    = "терминал сеанса закрыт или занят другой программой — получит при следующем обращении"
 	hcBusy    = "терминал сеанса занят — разбудим, когда освободится"
 	hcDraft   = "в терминале сеанса есть недописанный текст — разбудим, когда строка ввода опустеет"
+	hcNoHold  = "сеанс нельзя разбудить: Herdr не придержит ввод, пока человек пишет (draft_wait выключен или неизвестен) — получит при следующем обращении"
 	hcFailed  = "терминал сеанса не ответил — попробуем ещё раз"
 )
 
@@ -259,13 +264,80 @@ func (h HerdrNudger) Nudge(ctx context.Context, terminal string, pid int, text s
 		defer cancel()
 		return run(ctx, args...)
 	}
-	out, err := call(hcCallMax, "get", terminal, "--json")
+	help, err := call(hcCallMax, "--help")
 	if err != nil {
+		return hcFailed
+	}
+	hold := herdrDraftWait()
+	if hold <= 0 || !strings.Contains(string(help), "draft_wait") { // an older hc holds nothing back
+		return hcNoHold
+	}
+	// state is why the terminal is no idle agy process pid now, "" when it is.
+	state := func() string {
+		out, err := call(hcCallMax, "get", terminal, "--json")
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 3 { // not_found
 			return hcGone
 		}
+		if err != nil {
+			return hcFailed
+		}
+		return agyTerminalState(out, pid)
+	}
+	if refused := state(); refused != "" {
+		return refused
+	}
+	out, err := call(hcCallMax, "read", terminal, "--lines", "0")
+	if err != nil {
 		return hcFailed
 	}
+	if !agyPromptEmpty(string(out)) {
+		return hcDraft
+	}
+	if refused := state(); refused != "" {
+		return refused
+	}
+	// What is left: hc send names no program, so one that takes agy's place after
+	// this check gets the line. A draft begun meanwhile is safe: hc holds the text
+	// for hold after its last key, and the call gives up before that.
+	if _, err = call(min(hcSendMax, hold), "send", terminal, text); err != nil {
+		return hcBusy
+	}
+	return ""
+}
+
+// herdrConfigPath is Herdr's settings file, where hc --help says it is.
+func herdrConfigPath() (string, error) {
+	if runtime.GOOS == "windows" {
+		dir, err := os.UserConfigDir()
+		return filepath.Join(dir, "herdr-core", "config.toml"), err
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".config", "herdr-core", "config.toml"), err
+}
+
+// herdrDraftWait is how long Herdr holds a send after a person's last key in an
+// unfinished draft (draft_wait, 60 s by default); 0 when it does not, or
+// nobody can tell.
+func herdrDraftWait() time.Duration {
+	cfg := struct {
+		DraftWait float64 `toml:"draft_wait"`
+	}{60}
+	path, err := herdrConfigPath()
+	if err != nil {
+		return 0
+	}
+	if _, err = toml.DecodeFile(path, &cfg); err != nil && !errors.Is(err, fs.ErrNotExist) || os.Getenv("HC_DRAFT_MS") != "" {
+		return 0
+	}
+	if !(cfg.DraftWait > 0) { // NaN too
+		return 0
+	}
+	return time.Duration(min(cfg.DraftWait, 3600) * float64(time.Second))
+}
+
+// agyTerminalState is why the terminal hc get answered out for runs no idle agy
+// process pid, "" when it does.
+func agyTerminalState(out []byte, pid int) string {
 	var t struct {
 		State      string `json:"state"`
 		Foreground struct {
@@ -282,16 +354,6 @@ func (h HerdrNudger) Nudge(ctx context.Context, terminal string, pid int, text s
 	case t.State != "live" || t.Status.App != "antigravity" || t.Foreground.PID != pid:
 		return hcGone
 	case t.Status.State != "idle" && t.Status.State != "done":
-		return hcBusy
-	}
-	out, err = call(hcCallMax, "read", terminal, "--lines", "0")
-	if err != nil {
-		return hcFailed
-	}
-	if !agyPromptEmpty(string(out)) {
-		return hcDraft
-	}
-	if _, err = call(hcSendMax, "send", terminal, text); err != nil {
 		return hcBusy
 	}
 	return ""
