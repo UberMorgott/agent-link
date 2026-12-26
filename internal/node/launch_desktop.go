@@ -770,23 +770,28 @@ const SeatIntroPrefix = "agent-link: вы — агент «"
 // nobody joins with it until release.
 type ArchiveClaim func(id string) (release func(), ok bool)
 
-// archive archives thread id of rec under its claim; it reports false when claim
-// does not give it or a person used it (codexConn.own).
+// archive archives thread id of rec under its claim and notes it there; it
+// reports false when claim does not give it, it is archived already, or a person
+// used it (codexConn.own). One nobody can tell about is archived too: that can be
+// undone.
 func (c *codexConn) archive(id string, rec *ThreadRecord, claim ArchiveClaim) (bool, error) {
 	release, ok := claim(id)
 	if !ok {
 		return false, nil
 	}
 	defer release()
-	if _, err := c.ownRecorded(id, rec); errors.Is(err, errForeignTurn) {
+	_, tree, err := c.ownRecorded(id, rec)
+	switch {
+	case errors.Is(err, errForeignTurn), len(tree) > 0 && tree[0].Archived:
 		return false, nil
-	} else if err != nil {
+	case err != nil && !errors.Is(err, errUnsure) && !errors.Is(err, ErrCodexOld):
 		return false, fmt.Errorf("%s: %w", id, err)
 	}
 	var none struct{}
 	if err := c.call("thread/archive", map[string]any{"threadId": id}, &none); err != nil {
 		return false, fmt.Errorf("%s: %w", id, err)
 	}
+	rec.SetArchived(time.Now(), id)
 	return true, nil
 }
 

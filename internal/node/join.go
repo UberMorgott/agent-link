@@ -59,6 +59,9 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 		if !joined {
 			return SeatView{}, fmt.Errorf("%w: %w (%s)", ErrBadRequest, ErrSessionManaged, s.Label)
 		}
+		if err := n.disownJoined(provider, sid); err != nil {
+			return SeatView{}, err
+		}
 		return n.seatView(id)
 	}
 	before := st.seats
@@ -75,7 +78,10 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 	}
 	s := &Seat{ID: "seat-" + randomHex(4), Provider: provider, Label: label, SessionID: sid, Joined: true, CreatedAt: time.Now().UTC()}
 	st.seats = append(slices.Clip(st.seats), s)
-	if err = st.saveLocked(); err != nil {
+	if err = n.disownJoined(provider, sid); err == nil {
+		err = st.saveLocked()
+	}
+	if err != nil {
 		st.seats = before
 	} else {
 		st.forgetLocked(gone)
@@ -84,10 +90,18 @@ func (n *Node) JoinSeat(provider, sid string) (SeatView, error) {
 	if err != nil {
 		return SeatView{}, err
 	}
-	n.threads.Disown(sid) // a former seat's thread a person took over is theirs now
 	n.log.Info("session joined", "seat", s.ID, "provider", provider, "label", label)
 	n.changed("seats")
 	return n.seatView(s.ID)
+}
+
+// disownJoined leaves joining session sid, if it is a former seat's thread, to
+// its person: no join without that on disk, as they may leave again at any time.
+func (n *Node) disownJoined(provider, sid string) error {
+	if provider != ProviderCodex {
+		return nil
+	}
+	return n.threads.Disown(sid)
 }
 
 // takenLocked reports whether label l names a seat already.

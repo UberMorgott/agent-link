@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ type codexHome struct {
 	pageSize                   int
 	changes                    []string // the archive and delete requests
 	stray                      bool     // a thread without a parent is listed below others
+	during                     func(method, id string)
 }
 
 const testPrompt = SeatIntroPrefix + "Codex» (Codex) в разговоре проекта"
@@ -117,6 +119,9 @@ func (h *codexHome) answer(method, id string, p map[string]any) (any, string) {
 		}
 		return map[string]any{"data": all[from:to], "nextCursor": next}
 	}
+	if h.during != nil {
+		h.during(method, id)
+	}
 	if method == h.unknown {
 		return nil, "Invalid request: unknown variant `" + method + "`, expected one of `initialize`"
 	}
@@ -146,12 +151,10 @@ func (h *codexHome) answer(method, id string, p map[string]any) (any, string) {
 		if why := h.refuse[id]; why != "" {
 			return nil, why
 		}
-		if method == "thread/archive" {
-			h.archived[id] = true
-			return map[string]any{}, ""
-		}
 		for _, id := range append(h.below(id), id) {
-			delete(h.threads, id)
+			if h.archived[id] = true; method == "thread/delete" {
+				delete(h.threads, id)
+			}
 		}
 	}
 	return map[string]any{}, ""
@@ -198,50 +201,57 @@ func (h *codexHome) serve(t *testing.T, fn func(ctx context.Context, r io.Reader
 	return err
 }
 
-// CodexDelete deletes a thread that agent-link alone used, with all below it,
-// and nothing else: each case but the first few breaks one condition.
+// CodexDelete deletes an archived thread that agent-link alone used, with all
+// below it, and nothing else; CodexArchive also archives one that nobody can tell
+// about. Each case but the first few breaks one condition.
 func TestCodexDelete(t *testing.T) {
 	now := time.Now()
-	old, limit := now.Add(-40*24*time.Hour).Unix(), now.Add(-30*24*time.Hour)
-	upgraded := time.Unix(old, 0).Add(time.Hour)
-	yes := func() bool { return true }
+	old, stamp := now.Add(-40*24*time.Hour).Unix(), now.Add(-8*24*time.Hour)
 	ask := map[string]any{"type": "collabAgentToolCall", "prompt": "проверь"}
 	type home = *codexHome
 	// The base: thread "dead" of two recorded turns, the second with a child of
 	// both kinds and a grandchild, beside a person's thread.
-	base := func() (*codexHome, ThreadEntry) {
+	base := func(archived bool) (*codexHome, ThreadEntry) {
 		h := &codexHome{refuse: map[string]string{}, attached: map[string]bool{}, queued: map[string]bool{}}
-		h.add("dead", "", ourTurn("t1", old), turnOfItems("t2", old, userMessage(WakePromptPrefix+"1). …"), ask,
+		h.add("dead", "", ourTurn("t1", old), turnOfItems("t2", old, userMessage("agent-link: новые сообщения (1). …"), ask,
 			map[string]any{"type": "commandExecution", "source": "agent"}))
 		h.add("kid", "dead", childTurn("k1", "t2", old, userMessage("проверь"), map[string]any{"type": "collabAgentToolCall", "prompt": "глубже"}))
 		h.add("kid2", "dead", childTurn("k2", "t2", old))
 		h.add("grandkid", "kid", childTurn("g1", "t2", old, userMessage("глубже")))
 		h.add("neighbour", "", personTurn("n1", old))
-		return h, ThreadEntry{Turns: []string{"t1", "t2"}}
+		e := ThreadEntry{Turns: []string{"t1", "t2"}}
+		if archived {
+			e.Archived = stamp
+			for _, id := range []string{"dead", "kid", "kid2", "grandkid"} {
+				h.archived[id] = true
+			}
+		}
+		return h, e
 	}
-	const deleted, kept, theirs = "deleted", "kept", "theirs"
+	// while runs f once, when the last turns are read: the thread's own were seen.
+	while := func(h home, f func()) {
+		h.during = func(method, id string) {
+			if method == "thread/turns/list" && id != "dead" {
+				h.during = nil
+				f()
+			}
+		}
+	}
+	const deleted, kept, theirs, unsure = "deleted", "kept", "theirs", "unsure"
 	for name, c := range map[string]struct {
 		change func(h home, e *ThreadEntry)
-		claim  ArchiveClaim
-		still  func() bool
+		needed bool
 		want   string
 		err    string // of a kept thread; "": none
+		delete bool   // the case is one of the deletion alone
 	}{
-		"dead":                                {want: deleted},
-		"archived":                            {change: func(h home, e *ThreadEntry) { e.Archived = true; h.archived["dead"], h.archived["kid"] = true, true }, want: deleted},
-		"from before the turns were recorded": {change: func(_ home, e *ThreadEntry) { *e = ThreadEntry{Before: upgraded} }, want: deleted},
-		"gone already":                        {change: func(h home, _ *ThreadEntry) { delete(h.threads, "dead") }, want: deleted},
+		"dead":         {want: deleted},
+		"gone already": {change: func(h home, _ *ThreadEntry) { delete(h.threads, "dead") }, want: deleted, delete: true},
 
 		"a person's turn": {change: func(h home, _ *ThreadEntry) { h.add("dead", "", personTurn("p", old)) }, want: theirs},
-		"a person's turn between, before the record": {change: func(h home, e *ThreadEntry) {
-			*e = ThreadEntry{Before: upgraded}
+		"a person's turn in a thread of 0.6.88": {change: func(h home, e *ThreadEntry) {
+			e.Turns = nil
 			h.turns["dead"] = slices.Insert(h.turns["dead"], 1, personTurn("p", old))
-		}, want: theirs},
-		// An edited copy of agent-link's own prompt, or another instance's turn.
-		"an unrecorded turn with a seat's prompt": {change: func(h home, _ *ThreadEntry) { h.add("dead", "", ourTurn("p", old)) }, want: theirs},
-		"the same since the record began": {change: func(h home, e *ThreadEntry) {
-			e.Before = upgraded
-			h.add("dead", "", ourTurn("p", upgraded.Add(time.Hour).Unix()))
 		}, want: theirs},
 		"a person steered a turn": {change: func(h home, _ *ThreadEntry) {
 			h.turns["dead"][0] = turnOfItems("t1", old, userMessage(testPrompt), userMessage("нет, иначе"))
@@ -258,102 +268,174 @@ func TestCodexDelete(t *testing.T) {
 		"a person's turn in a child":      {change: func(h home, _ *ThreadEntry) { h.add("kid", "dead", personTurn("p", old)) }, want: theirs},
 		"a person's turn in a grandchild": {change: func(h home, _ *ThreadEntry) { h.add("grandkid", "kid", personTurn("p", old)) }, want: theirs},
 
+		// An edited or repeated copy of agent-link's own prompt, another instance's
+		// turn, or one whose id could not be recorded.
+		"an unrecorded turn with a seat's prompt": {change: func(h home, _ *ThreadEntry) { h.add("dead", "", ourTurn("p", old)) }, want: unsure},
+		"a thread of 0.6.88":                      {change: func(_ home, e *ThreadEntry) { e.Turns = nil }, want: unsure},
+		"a turn steered with agent-link's words": {change: func(h home, _ *ThreadEntry) {
+			h.turns["dead"][0] = turnOfItems("t1", old, userMessage(testPrompt), userMessage(testPrompt+", нет, иначе"))
+		}, want: unsure},
 		"a person may have steered a child": {change: func(h home, _ *ThreadEntry) {
 			h.add("kid2", "dead", childTurn("k3", "t2", old, userMessage("нет, иначе")))
-		}, want: kept, err: "no agent is known"},
-		"a child's turn without a root": {change: func(h home, _ *ThreadEntry) { h.turns["kid"][0]["rootTurnId"] = nil }, want: kept, err: "no root"},
+		}, want: unsure},
+		"a child got an agent's text twice": {change: func(h home, _ *ThreadEntry) {
+			h.add("kid", "dead", childTurn("k3", "t2", old, userMessage("проверь")))
+		}, want: unsure},
+		"a child's turn without a root": {change: func(h home, _ *ThreadEntry) { h.turns["kid"][0]["rootTurnId"] = nil }, want: unsure},
 		"a tool's output started a turn": {change: func(h home, _ *ThreadEntry) {
 			h.turns["dead"][0] = turnOfItems("t1", old, map[string]any{"type": "functionCallOutput"})
-		}, want: kept, err: "tool's output"},
-		"an old turn without a prompt": {change: func(h home, e *ThreadEntry) {
-			*e = ThreadEntry{Before: upgraded}
-			h.turns["dead"][0] = turnOfItems("t1", old)
-		}, want: kept, err: "no prompt"},
-		"an old turn without a time": {change: func(h home, e *ThreadEntry) {
-			*e = ThreadEntry{Before: upgraded}
-			h.turns["dead"][0]["startedAt"] = nil
-		}, want: kept, err: "no time"},
-		"no turns":              {change: func(h home, _ *ThreadEntry) { h.turns["dead"] = nil }, want: kept, err: "no turns"},
-		"a turn runs":           {change: func(h home, _ *ThreadEntry) { h.turns["dead"][1]["status"] = "inProgress" }, want: kept, err: "inProgress"},
-		"a child's turn runs":   {change: func(h home, _ *ThreadEntry) { h.turns["kid"][0]["status"] = "inProgress" }, want: kept, err: "inProgress"},
-		"items not shown":       {change: func(h home, _ *ThreadEntry) { h.turns["dead"][1]["itemsView"] = "summary" }, want: kept, err: "summary"},
-		"active":                {change: func(h home, _ *ThreadEntry) { h.threads["dead"]["status"] = map[string]any{"type": "active"} }, want: kept, err: "active"},
-		"unknown state":         {change: func(h home, _ *ThreadEntry) { h.threads["kid"]["status"] = map[string]any{"type": "new"} }, want: kept, err: `"new"`},
-		"brought back by hand":  {change: func(_ home, e *ThreadEntry) { e.Archived = true }, want: kept, err: "brought back"},
-		"a queued prompt":       {change: func(h home, _ *ThreadEntry) { h.queued["dead"] = true }, want: kept, err: "queued"},
-		"queued in a child":     {change: func(h home, _ *ThreadEntry) { h.queued["kid"] = true }, want: kept, err: "queued"},
-		"an attached thread":    {change: func(h home, _ *ThreadEntry) { h.attached["dead"] = true }, want: kept, err: "attached"},
-		"a stranger below it":   {change: func(h home, _ *ThreadEntry) { h.stray = true }, want: kept, err: "not below"},
-		"open elsewhere":        {change: func(h home, _ *ThreadEntry) { h.refuse["dead"] = "thread kid already has an active writer" }, want: kept, err: "active writer"},
-		"forked":                {change: func(h home, _ *ThreadEntry) { h.refuse["dead"] = "forked history still references it" }, want: kept, err: "forked history"},
-		"used since":            {change: func(h home, _ *ThreadEntry) { h.threads["dead"]["updatedAt"] = now.Unix() }, want: kept},
-		"a child used since":    {change: func(h home, _ *ThreadEntry) { h.turns["grandkid"][0]["completedAt"] = now.Unix() }, want: kept},
-		"claimed by a join":     {claim: func(string) (func(), bool) { return nil, false }, want: kept},
-		"no longer dead":        {still: func() bool { return false }, want: kept},
-		"codex without delete":  {change: func(h home, _ *ThreadEntry) { h.unknown = "thread/delete" }, want: kept, err: ErrCodexOld.Error()},
-		"codex without queries": {change: func(h home, _ *ThreadEntry) { h.unknown = "thread/turns/list" }, want: kept, err: ErrCodexOld.Error()},
+		}, want: unsure},
+		"no turns": {change: func(h home, _ *ThreadEntry) { h.turns["dead"] = nil }, want: unsure},
+
+		"a turn runs":         {change: func(h home, _ *ThreadEntry) { h.turns["dead"][1]["status"] = "inProgress" }, want: kept, err: "inProgress"},
+		"a child's turn runs": {change: func(h home, _ *ThreadEntry) { h.turns["kid"][0]["status"] = "inProgress" }, want: kept, err: "inProgress"},
+		"items not shown":     {change: func(h home, _ *ThreadEntry) { h.turns["dead"][1]["itemsView"] = "summary" }, want: kept, err: "summary"},
+		"active":              {change: func(h home, _ *ThreadEntry) { h.threads["dead"]["status"] = map[string]any{"type": "active"} }, want: kept, err: "active"},
+		"unknown state":       {change: func(h home, _ *ThreadEntry) { h.threads["kid"]["status"] = map[string]any{"type": "new"} }, want: kept, err: `"new"`},
+		"a queued prompt":     {change: func(h home, _ *ThreadEntry) { h.queued["dead"], h.archived["dead"] = true, false }, want: kept, err: "queued"},
+		"queued in a child":   {change: func(h home, _ *ThreadEntry) { h.queued["kid"], h.archived["kid"] = true, false }, want: kept, err: "queued"},
+		"an attached thread":  {change: func(h home, _ *ThreadEntry) { h.attached["dead"] = true }, want: kept, err: "attached"},
+		"a stranger below it": {change: func(h home, _ *ThreadEntry) { h.stray = true }, want: kept, err: "not below"},
+		"open elsewhere":      {change: func(h home, _ *ThreadEntry) { h.refuse["dead"] = "thread kid already has an active writer" }, want: kept, err: "active writer"},
+
+		"forked":                    {change: func(h home, _ *ThreadEntry) { h.refuse["dead"] = "forked history still references it" }, want: kept, err: "forked history", delete: true},
+		"not archived by us":        {change: func(_ home, e *ThreadEntry) { e.Archived = time.Time{} }, want: kept, err: "did not archive it", delete: true},
+		"needed again":              {needed: true, want: kept, delete: true},
+		"codex without delete":      {change: func(h home, _ *ThreadEntry) { h.unknown = "thread/delete" }, want: kept, err: ErrCodexOld.Error(), delete: true},
+		"codex without queries":     {change: func(h home, _ *ThreadEntry) { h.unknown = "thread/turns/list" }, want: kept, err: ErrCodexOld.Error(), delete: true},
+		"brought back":              {change: func(h home, _ *ThreadEntry) { h.archived["dead"] = false }, want: theirs, delete: true},
+		"a child brought back":      {change: func(h home, _ *ThreadEntry) { h.archived["kid"] = false }, want: theirs, delete: true},
+		"touched since its archive": {change: func(h home, _ *ThreadEntry) { h.threads["kid"]["updatedAt"] = now.Unix() }, want: theirs, delete: true},
+
+		// A person at work between the look at the thread's turns and the request.
+		"a turn meanwhile": {change: func(h home, _ *ThreadEntry) {
+			while(h, func() {
+				h.archived["dead"], h.threads["dead"]["updatedAt"] = false, now.Unix()
+				h.add("dead", "", personTurn("p", now.Unix()))
+			})
+		}, want: kept, err: "changed", delete: true},
+		"a turn meanwhile, archived again": {change: func(h home, _ *ThreadEntry) {
+			while(h, func() {
+				h.turns["dead"] = append(h.turns["dead"], personTurn("p", now.Unix()))
+				h.threads["dead"]["updatedAt"] = now.Unix()
+			})
+		}, want: kept, err: "changed", delete: true},
+		"a recent use meanwhile": {change: func(h home, _ *ThreadEntry) {
+			while(h, func() { h.threads["kid"]["recencyAt"] = now.Unix() })
+		}, want: kept, err: "changed", delete: true},
+		"opened meanwhile": {change: func(h home, _ *ThreadEntry) {
+			while(h, func() { h.threads["grandkid"]["status"] = map[string]any{"type": "active"} })
+		}, want: kept, err: "active", delete: true},
+		"a new child meanwhile": {change: func(h home, _ *ThreadEntry) {
+			while(h, func() { h.add("kid3", "dead"); h.archived["kid3"] = true })
+		}, want: kept, err: "changed", delete: true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			h, e := base()
+		run := func(t *testing.T, archived bool, do func(ctx context.Context, r io.Reader, w io.Writer, rec *ThreadRecord) (bool, error)) (*codexHome, ThreadEntry, *ThreadRecord, bool, error) {
+			h, e := base(archived)
 			if c.change != nil {
 				c.change(h, &e)
 			}
-			if c.claim == nil {
-				c.claim = anyClaim
-			}
-			if c.still == nil {
-				c.still = yes
-			}
 			rec := openRecord(t, filepath.Join(t.TempDir(), "r.json"))
-			rec.entries["dead"] = e
-			var gone bool
+			rec.f.Threads["dead"] = e
+			var done bool
 			err := h.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) (err error) {
-				gone, err = CodexDelete(ctx, r, w, "1.0", "dead", rec, limit, c.claim, c.still)
+				done, err = do(ctx, r, w, rec)
 				return err
 			})
-			_, there := h.threads["dead"]
-			_, kid := h.threads["kid"]
-			if want := c.want == deleted; gone != want || there == want || h.threads["neighbour"] == nil {
-				t.Fatalf("gone %v, there %v, kid %v, err %v, requests %v", gone, there, kid, err, h.changes)
+			return h, e, rec, done, err
+		}
+		left := func(t *testing.T, rec *ThreadRecord) {
+			t.Helper()
+			rec.setSeated("dead") // a seat still has it
+			rec.addTurn("dead", "t9")
+			rec.Drop("dead")
+			rec.setSeated("dead")
+			if got := recorded(t, openRecord(t, rec.path)); len(got) != 0 {
+				t.Fatalf("a person's thread came back: %v", got)
 			}
-			switch c.want {
+		}
+		t.Run("delete/"+name, func(t *testing.T) {
+			h, e, rec, gone, err := run(t, true, func(ctx context.Context, r io.Reader, w io.Writer, rec *ThreadRecord) (bool, error) {
+				return CodexDelete(ctx, r, w, "1.0", "dead", rec, func() bool { return !c.needed })
+			})
+			_, there := h.threads["dead"]
+			if want := c.want == deleted; gone != want || there == want || h.threads["neighbour"] == nil {
+				t.Fatalf("gone %v, there %v, err %v, requests %v", gone, there, err, h.changes)
+			}
+			if c.err != "forked history" && c.err != "active writer" && c.want != deleted && len(h.changes) != 0 {
+				t.Fatalf("requests %v", h.changes)
+			}
+			switch now := rec.f.Threads["dead"]; c.want {
 			case theirs:
-				if !errors.Is(err, errForeignTurn) || len(recorded(t, rec)) != 0 || len(h.changes) != 0 {
-					t.Fatalf("err %v, recorded %v, requests %v", err, recorded(t, rec), h.changes)
+				if !errors.Is(err, errForeignTurn) {
+					t.Fatalf("err %v", err)
 				}
-				rec.setSeated(time.Time{}, "dead") // a seat still has it
-				rec.addTurn("dead", "t9")
-				rec.Drop("dead")
-				rec.setSeated(time.Time{}, "dead")
-				if got := recorded(t, openRecord(t, rec.path)); len(got) != 0 {
-					t.Fatalf("a person's thread came back: %v", got)
+				left(t, rec)
+			case unsure:
+				if !errors.Is(err, errUnsure) || !now.Keep || !now.Archived.Equal(e.Archived) {
+					t.Fatalf("err %v, recorded %+v", err, now)
 				}
 			case kept:
-				if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) || len(recorded(t, rec)) != 1 {
-					t.Fatalf("err %v, recorded %v", err, recorded(t, rec))
+				if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) || !reflect.DeepEqual(now, e) {
+					t.Fatalf("err %v, recorded %+v", err, now)
 				}
-				if c.err != "forked history" && c.err != "active writer" && c.err != ErrCodexOld.Error() && len(h.changes) != 0 {
-					t.Fatalf("requests %v", h.changes)
+			}
+		})
+		if c.delete {
+			continue
+		}
+		t.Run("archive/"+name, func(t *testing.T) {
+			h, e, rec, _, err := run(t, false, func(ctx context.Context, r io.Reader, w io.Writer, rec *ThreadRecord) (bool, error) {
+				return false, CodexArchive(ctx, r, w, "1.0", []string{"dead"}, rec, anyClaim)
+			})
+			now := rec.f.Threads["dead"]
+			switch c.want {
+			case theirs:
+				if err != nil || h.archived["dead"] {
+					t.Fatalf("err %v, requests %v", err, h.changes)
+				}
+				left(t, rec)
+			case kept:
+				if err == nil || !strings.Contains(err.Error(), c.err) || h.archived["dead"] || !reflect.DeepEqual(now, e) {
+					t.Fatalf("err %v, requests %v, recorded %+v", err, h.changes, now)
+				}
+			default:
+				if err != nil || !h.archived["dead"] || time.Since(now.Archived).Abs() > time.Minute || now.Keep {
+					t.Fatalf("err %v, requests %v, recorded %+v", err, h.changes, now)
 				}
 			}
 		})
 	}
 }
 
-// Without a record, or off it, nothing is archived or deleted.
-func TestCodexOffRecord(t *testing.T) {
+// Without a record, or off it, nothing is archived or deleted; a thread that is
+// archived already is not noted as agent-link's archival; an old Codex, which
+// cannot tell, still archives.
+func TestCodexArchiveRecord(t *testing.T) {
 	h := &codexHome{}
 	h.add("other", "", ourTurn("t1", 1))
-	for _, rec := range []*ThreadRecord{nil, openRecord(t, filepath.Join(t.TempDir(), "r.json")), openRecord(t, t.TempDir())} {
-		err := h.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
-			_, err := CodexDelete(ctx, r, w, "1.0", "other", rec, time.Now(), anyClaim, func() bool { return true })
-			return err
-		})
-		archive := h.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
+	archive := func(rec *ThreadRecord) error {
+		return h.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
 			return CodexArchive(ctx, r, w, "1.0", []string{"other"}, rec, anyClaim)
 		})
-		if err == nil || errors.Is(err, errForeignTurn) || archive == nil || len(h.changes) != 0 {
-			t.Fatalf("delete: %v, archive: %v, requests %v", err, archive, h.changes)
+	}
+	good := openRecord(t, filepath.Join(t.TempDir(), "r.json"))
+	for _, rec := range []*ThreadRecord{nil, good, openRecord(t, t.TempDir())} {
+		err := h.serve(t, func(ctx context.Context, r io.Reader, w io.Writer) error {
+			_, err := CodexDelete(ctx, r, w, "1.0", "other", rec, func() bool { return true })
+			return err
+		})
+		if aerr := archive(rec); err == nil || errors.Is(err, errForeignTurn) || aerr == nil || len(h.changes) != 0 {
+			t.Fatalf("delete: %v, archive: %v, requests %v", err, aerr, h.changes)
 		}
+	}
+	good.addTurn("other", "t1")
+	h.archived["other"] = true
+	if err := archive(good); err != nil || len(h.changes) != 0 || !good.f.Threads["other"].Archived.IsZero() {
+		t.Fatalf("%v, requests %v, recorded %+v", err, h.changes, good.f.Threads)
+	}
+	h.archived["other"], h.unknown = false, "thread/queue/list"
+	if err := archive(good); err != nil || len(h.changes) != 1 || good.f.Threads["other"].Archived.IsZero() {
+		t.Fatalf("%v, requests %v, recorded %+v", err, h.changes, good.f.Threads)
 	}
 }

@@ -148,6 +148,8 @@ type Node struct {
 	// claim keeps a thread from being joined while it is archived
 	// (SetArchiveClaim); nil: nothing does.
 	claim ArchiveClaim
+	// claimWait takes a seat's thread for its turn (SetArchiveClaim).
+	claimWait func(ctx context.Context, id string) (release func(), err error)
 	// occupied replaces folderOccupied, launchAck the ack of a desktop
 	// launch's messages (tests); nil: the real ones.
 	occupied  func(dir string, now time.Time) bool

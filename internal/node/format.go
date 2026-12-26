@@ -109,14 +109,11 @@ func WakePrompt(msgs []UnreadMessage, rest int, folder, token string) string {
 	return wakePrompt(msgs, rest, folder, token, false)
 }
 
-// WakePromptPrefix begins every WakePrompt.
-const WakePromptPrefix = "agent-link: новые сообщения ("
-
 // wakePrompt is WakePrompt; auto for a seat's turn run by the node
 // (formatUnread).
 func wakePrompt(msgs []UnreadMessage, rest int, folder, token string, auto bool) string {
 	var t strings.Builder
-	fmt.Fprintf(&t, WakePromptPrefix+"%d). Вся переписка остаётся в истории чата. %s\n", len(msgs), WakeMarker(token))
+	fmt.Fprintf(&t, "agent-link: новые сообщения (%d). Вся переписка остаётся в истории чата. %s\n", len(msgs), WakeMarker(token))
 	for _, m := range msgs {
 		t.WriteString("\n")
 		t.WriteString(formatUnread(m, auto, false))

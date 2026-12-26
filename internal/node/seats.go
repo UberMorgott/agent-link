@@ -89,7 +89,7 @@ type Seat struct {
 	LastTurn time.Time `json:"last_turn,omitempty"`
 	Fails    int       `json:"fails,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitempty"`
-	// Dormant: its unused thread was deleted (ForgetThread); it gets a new one
+	// Dormant: its unused thread was deleted (ForgetThread): it gets a new one
 	// with its next message, not before.
 	Dormant bool `json:"dormant,omitempty"`
 }
@@ -562,8 +562,12 @@ const (
 func (n *Node) SetSeated(f func(session string) bool) { n.seated = f }
 
 // SetArchiveClaim sets how the app keeps a thread from being joined, in any of
-// its nodes, while this one archives it. Set it before Serve or Run.
-func (n *Node) SetArchiveClaim(f ArchiveClaim) { n.claim = f }
+// its nodes, while this one archives it, and how a seat's turn waits until its
+// thread is not being archived or deleted, and takes it. Set it before Serve or
+// Run.
+func (n *Node) SetArchiveClaim(f ArchiveClaim, wait func(ctx context.Context, id string) (release func(), err error)) {
+	n.claim, n.claimWait = f, wait
+}
 
 // archiveJob is one archival: the Codex threads ids of closed seats of.
 type archiveJob struct{ of, ids []string }
@@ -590,7 +594,6 @@ func (q *archiveQueue) wakeLocked() chan struct{} {
 // session is left as it is, so is a joined one, the person's own; with a launcher that archives nothing, nothing is
 // queued.
 func (n *Node) archiveSeatSessions(seats []Seat) {
-	n.threads.SetGone(time.Now(), seatThreads(seats...)...)
 	if _, ok := n.launcher.(ThreadArchiver); !ok {
 		return
 	}
@@ -673,7 +676,6 @@ func (n *Node) runArchives(ctx context.Context, ta ThreadArchiver) {
 		case err != nil:
 			n.log.Warn("archive closed seats' Codex threads", "seats", job.of, "threads", job.ids, "err", err)
 		case len(taken) > 0:
-			n.threads.SetArchived(taken...)
 			n.log.Info("archived closed seats' Codex threads", "seats", job.of, "threads", taken)
 		}
 		q.mu.Lock()
@@ -1588,16 +1590,39 @@ func (n *Node) seatTurn(ctx context.Context, dl DirectLauncher, id string, intro
 			}
 		}()
 	}
-	st.mu.Lock()
-	s = st.getLocked(id)
-	if s == nil || s.Joined || s.Stopped {
-		st.mu.Unlock()
-		return false
+	seat, ok := n.takeSeat(ctx, id)
+	return ok && n.runSeatTurn(ctx, dl, seat, intro, open)
+}
+
+// takeSeat is seat id for its turn, marked running (st.run) by now: an archival
+// or a deletion of its thread that began before ends first, and a later one sees
+// the turn (ThreadUse). A deleted thread is no longer the seat's then.
+func (n *Node) takeSeat(ctx context.Context, id string) (Seat, bool) {
+	st := n.seats
+	read := func() (Seat, bool) {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		s := st.getLocked(id)
+		if s == nil || s.Joined || s.Stopped {
+			return Seat{}, false
+		}
+		seat := *s
+		seat.Pending = slices.Clone(s.Pending)
+		return seat, true
 	}
-	seat := *s
-	seat.Pending = slices.Clone(s.Pending)
-	st.mu.Unlock()
-	return n.runSeatTurn(ctx, dl, seat, intro, open)
+	seat, ok := read()
+	if !ok || n.claimWait == nil || len(seatThreads(seat)) == 0 {
+		return seat, ok
+	}
+	release, err := n.claimWait(ctx, seat.SessionID)
+	if err != nil {
+		return Seat{}, false // stopped: its messages wait
+	}
+	defer release()
+	if seat, ok = read(); ok {
+		n.threads.setSeated(seatThreads(seat)...)
+	}
+	return seat, ok
 }
 
 // MaxParallelTurns is the default cap of TurnGate: the node turns of seats
@@ -2021,7 +2046,7 @@ func (n *Node) endTurnClaims(seat string, msgs []UnreadMessage) {
 
 // bindSeat keeps the session id, or archives a new one returned after the seat was removed.
 func (n *Node) bindSeat(seat Seat, id string) {
-	n.threads.setSeated(time.Time{}, seatThreads(Seat{Provider: seat.Provider, SessionID: id, Joined: seat.Joined})...)
+	n.threads.setSeated(seatThreads(Seat{Provider: seat.Provider, SessionID: id, Joined: seat.Joined})...)
 	st := n.seats
 	st.mu.Lock()
 	s := st.getLocked(seat.ID)

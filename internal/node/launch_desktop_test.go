@@ -217,9 +217,27 @@ func TestReportCodexSeatTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got string
-	reportCodexSeatTurn(path, func(turn, model, effort string) { got = turn + "/" + model + "/" + effort })
-	if got != "t-1/gpt-5.4/low" {
+	found := reportCodexSeatTurn(path, func(turn, model, effort string) { got = turn + "/" + model + "/" + effort })
+	if !found || got != "t-1/gpt-5.4/low" {
 		t.Fatalf("reported %q", got)
+	}
+}
+
+// The turn of a new session is reported also when its rollout comes, or can be
+// read whole, only a moment after codex exec ended.
+func TestCodexSeatTurnComesLate(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions", "2026", "01", "02")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(150*time.Millisecond, func() {
+		_ = os.WriteFile(filepath.Join(dir, "rollout-x-late.jsonl"), []byte(`{"type":"turn_context","payload":{"turn_id":"t-1","model":"m"}}`+"\n"), 0o600)
+	})
+	var got []string
+	awaitCodexSeatTurn(home, "late", func(turn, _, _ string) { got = append(got, turn) })
+	if !slices.Equal(got, []string{"t-1"}) {
+		t.Fatalf("reported %v", got)
 	}
 }
 

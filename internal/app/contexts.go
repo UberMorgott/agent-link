@@ -143,7 +143,7 @@ func (a *App) newNodeOf(pid string, cfg config.Config, key []byte) (*node.Node, 
 	n.SetWaits(a.waits)
 	n.SetThreadRecord(a.threads)
 	n.SetSeated(a.seated)
-	n.SetArchiveClaim(a.claimArchive)
+	n.SetArchiveClaim(a.claimArchive, a.claims.wait)
 	if a.Launcher != nil {
 		// A new session is of the handler's agent (Claude unless it is Codex);
 		// a known last session of the folder is resumed in its own agent.
@@ -372,6 +372,7 @@ func (a *App) reportOrphanProjectsLocked() {
 	for _, e := range entries {
 		if e.IsDir() && config.ValidProjectID(e.Name()) && a.bindingIndex(e.Name()) < 0 {
 			a.log.Warn("project data without a binding kept", "project", e.Name(), "dir", a.projectDir(e.Name()), "settings", a.path)
+			a.threads.KeepStored(a.projectDir(e.Name()))
 		}
 	}
 }

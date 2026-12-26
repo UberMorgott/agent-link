@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,45 +20,52 @@ import (
 // it is: only threads recorded here are archived or deleted. Threads left
 // behind before the record existed are in no record and stay.
 //
-// An archived thread stays recorded until it is deleted (Drop). One a person
-// used is theirs for good (Disown): its id stays in the file, so that a seat
-// that still has it does not bring it back, and nothing else sees it.
+// Nothing is archived or deleted by a record that is not on disk as it is in
+// memory (Threads).
 type ThreadRecord struct {
 	path string
 	log  *slog.Logger
 
-	mu      sync.Mutex
-	entries threadEntries
-	err     error // the record could not be read: it is neither changed nor used
+	mu    sync.Mutex
+	f     threadFile
+	dirty bool  // the last save failed
+	err   error // the record could not be read: it is neither changed nor used
 }
 
 // ThreadEntry is what the record keeps of a thread.
 type ThreadEntry struct {
-	// Turns are the turns agent-link started in the thread. Before is when they
-	// began to be recorded: whose an earlier turn is only its prompt tells
-	// (seatPrompt). Zero: recorded since the thread's first turn.
-	Turns  []string  `json:"turns,omitempty"`
-	Before time.Time `json:"before,omitzero"`
-	// Gone is when the thread was first known to be without a seat.
-	Gone time.Time `json:"gone,omitzero"`
-	// Archived: agent-link archived it.
-	Archived bool `json:"archived,omitempty"`
-	// Theirs: a person used it.
+	// Turns are the turns agent-link started in the thread.
+	Turns []string `json:"turns,omitempty"`
+	// Archived is since when it counts as archived by agent-link, which nobody
+	// took back; zero: agent-link did not archive it, or it is in use again.
+	Archived time.Time `json:"archived,omitzero"`
+	// Keep: it can never be told that agent-link alone used it, so it is never
+	// deleted.
+	Keep bool `json:"keep,omitempty"`
+	// Theirs: a person used it, or a seat nobody knows of may have it. It is
+	// never archived or deleted, and stays here so that no seat brings it back.
 	Theirs bool `json:"theirs,omitempty"`
 }
 
-type threadEntries map[string]ThreadEntry
+type threadFile struct {
+	Threads map[string]ThreadEntry `json:"threads"`
+	// Swept is the last look for threads to delete (Tick).
+	Swept time.Time `json:"swept,omitzero"`
+	// Lost are the seats files moved aside as corrupt, by their time, whose
+	// threads were left alone (lostSeats).
+	Lost map[string]time.Time `json:"lost,omitempty"`
+}
 
 // UnmarshalJSON also reads the list of ids that versions up to 0.6.88 wrote.
-func (m *threadEntries) UnmarshalJSON(b []byte) error {
+func (f *threadFile) UnmarshalJSON(b []byte) error {
 	var ids []string
 	if json.Unmarshal(b, &ids) != nil {
-		return json.Unmarshal(b, (*map[string]ThreadEntry)(m))
+		type plain threadFile
+		return json.Unmarshal(b, (*plain)(f))
 	}
-	now := time.Now().UTC()
-	*m = threadEntries{}
+	f.Threads = map[string]ThreadEntry{}
 	for _, id := range ids {
-		(*m)[id] = ThreadEntry{Before: now}
+		f.Threads[id] = ThreadEntry{}
 	}
 	return nil
 }
@@ -67,13 +75,15 @@ func (m *threadEntries) UnmarshalJSON(b []byte) error {
 func OpenThreadRecord(path string, log *slog.Logger) *ThreadRecord {
 	r := &ThreadRecord{path: path, log: log}
 	var bad []string
-	ok, err := readRecord(path, &r.entries, &bad)
-	if !ok || r.entries == nil {
-		r.entries = threadEntries{}
+	ok, err := readRecord(path, &r.f, &bad)
+	if !ok {
+		r.f = threadFile{}
+	}
+	if r.f.Threads == nil {
+		r.f.Threads = map[string]ThreadEntry{}
 	}
 	switch {
 	case ok:
-		r.saveLocked() // Before of an old list must not move with every start
 	case errors.Is(err, fs.ErrNotExist):
 		log.Info("no record of the seats' Codex threads yet: earlier orphans are not swept", "file", path)
 	case err != nil:
@@ -85,57 +95,47 @@ func OpenThreadRecord(path string, log *slog.Logger) *ThreadRecord {
 	return r
 }
 
-// Threads is a copy of the recorded threads, without the ones that are a
-// person's; an error when the record is unreadable.
+// Threads is a copy of the recorded threads, without the ones to leave alone; an
+// error when the record is unreadable or cannot be saved.
 func (r *ThreadRecord) Threads() (map[string]ThreadEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := map[string]ThreadEntry{}
-	for id, e := range r.entries {
-		if !e.Theirs {
-			out[id] = e
-		}
-	}
-	return out, r.err
+	out := maps.Clone(r.f.Threads)
+	maps.DeleteFunc(out, func(_ string, e ThreadEntry) bool { return e.Theirs })
+	return out, r.saveLocked()
 }
 
-// Drop forgets threads ids: they are deleted.
-func (r *ThreadRecord) Drop(ids ...string) {
-	r.update(ids, func(ThreadEntry, bool) (ThreadEntry, bool) { return ThreadEntry{}, false })
+// Drop forgets thread id: it is deleted.
+func (r *ThreadRecord) Drop(id string) {
+	_ = r.update([]string{id}, func(ThreadEntry, bool) (ThreadEntry, bool) { return ThreadEntry{}, false })
 }
 
-// Disown leaves threads ids to the person who used them.
-func (r *ThreadRecord) Disown(ids ...string) {
-	r.update(ids, func(_ ThreadEntry, known bool) (ThreadEntry, bool) { return ThreadEntry{Theirs: true}, known })
+// Disown leaves the recorded ones of threads ids to the person who used them; an
+// error when that is not on disk.
+func (r *ThreadRecord) Disown(ids ...string) error {
+	return r.update(ids, func(_ ThreadEntry, known bool) (ThreadEntry, bool) { return ThreadEntry{Theirs: true}, known })
 }
 
-// SetArchived notes that agent-link archived threads ids.
-func (r *ThreadRecord) SetArchived(ids ...string) {
-	r.update(ids, func(e ThreadEntry, known bool) (ThreadEntry, bool) {
-		e.Archived = true
+// SetArchived notes that agent-link archived thread id at now.
+func (r *ThreadRecord) SetArchived(now time.Time, id string) {
+	_ = r.update([]string{id}, func(e ThreadEntry, known bool) (ThreadEntry, bool) {
+		e.Archived = wallTime(now)
 		return e, known
 	})
 }
 
-// SetGone notes that no seat has threads ids since now, or since an earlier
-// note of it; a zero now that one has them.
-func (r *ThreadRecord) SetGone(now time.Time, ids ...string) {
-	r.update(ids, func(e ThreadEntry, known bool) (ThreadEntry, bool) {
-		if now.IsZero() || e.Gone.IsZero() {
-			e.Gone = now.UTC()
-		}
+// setKeep notes that thread id can never be told to be agent-link's alone.
+func (r *ThreadRecord) setKeep(id string) {
+	_ = r.update([]string{id}, func(e ThreadEntry, known bool) (ThreadEntry, bool) {
+		e.Keep = true
 		return e, known
 	})
 }
 
-// setSeated records threads ids of seats; the turns a new one had by before are
-// not on record.
-func (r *ThreadRecord) setSeated(before time.Time, ids ...string) {
-	r.update(ids, func(e ThreadEntry, known bool) (ThreadEntry, bool) {
-		if !known {
-			e.Before = before
-		}
-		e.Gone, e.Archived = time.Time{}, false
+// setSeated records threads ids, which seats have or go on with.
+func (r *ThreadRecord) setSeated(ids ...string) {
+	_ = r.update(ids, func(e ThreadEntry, _ bool) (ThreadEntry, bool) {
+		e.Archived = time.Time{}
 		return e, true
 	})
 }
@@ -147,62 +147,146 @@ func (r *ThreadRecord) addTurn(id, turn string) {
 	if turn == "" {
 		return
 	}
-	r.update([]string{id}, func(e ThreadEntry, _ bool) (ThreadEntry, bool) {
+	_ = r.update([]string{id}, func(e ThreadEntry, _ bool) (ThreadEntry, bool) {
 		e.Turns = append(slices.Clip(e.Turns), turn)
 		return e, true
 	})
 }
 
 // update puts what f makes of the entry of each of ids in its place, or takes
-// it out, and saves a change; a failed save is logged and what is in memory
-// reaches the disk with the next one. A person's thread stays theirs. A nil
-// record (a node without an app) does nothing.
-func (r *ThreadRecord) update(ids []string, f func(e ThreadEntry, known bool) (ThreadEntry, bool)) {
+// it out, and saves. A failed save is logged, returned, and tried again with the
+// next use. A thread to leave alone stays so. A nil record (a node without an
+// app) does nothing.
+func (r *ThreadRecord) update(ids []string, f func(e ThreadEntry, known bool) (ThreadEntry, bool)) error {
 	if r == nil {
-		return
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.err != nil {
-		return
-	}
-	changed := false
 	for _, id := range ids {
-		old, known := r.entries[id]
-		if old.Theirs {
+		old, known := r.f.Threads[id]
+		if old.Theirs || r.err != nil {
 			continue
 		}
 		e, keep := f(old, known)
 		if keep == known && (!keep || reflect.DeepEqual(e, old)) {
 			continue
 		}
-		changed = true
+		r.dirty = true
 		if keep {
-			r.entries[id] = e
+			r.f.Threads[id] = e
 		} else {
-			delete(r.entries, id)
+			delete(r.f.Threads, id)
 		}
 	}
-	if changed {
-		r.saveLocked()
-	}
+	return r.saveLocked()
 }
 
-func (r *ThreadRecord) saveLocked() {
+// saveLocked writes what is not on disk yet.
+func (r *ThreadRecord) saveLocked() error {
+	if r.err != nil || !r.dirty {
+		return r.err
+	}
 	err := os.MkdirAll(filepath.Dir(r.path), 0o700)
 	if err == nil {
-		err = writeJSON(r.path, r.entries)
+		err = writeJSON(r.path, r.f)
 	}
 	if err != nil {
 		r.log.Warn("save the record of the seats' Codex threads", "err", err)
 	}
+	r.dirty = err != nil
+	return err
+}
+
+// wallTime is t as the clock shows it: a difference of two shows a jump of the
+// clock, which the monotonic reading of time.Now hides.
+func wallTime(t time.Time) time.Time { return t.Round(0).UTC() }
+
+// maxSweepGap is the longest time between two sweeps in which the clock, or an
+// app that did not run, is not suspected.
+const maxSweepGap = 3 * 24 * time.Hour
+
+// Tick notes that threads to delete are looked for at now. It reports false, and
+// nothing may be deleted, when the clock cannot be trusted since the last time:
+// every archived thread then counts as archived now.
+func (r *ThreadRecord) Tick(now time.Time) bool {
+	now = wallTime(now)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return false
+	}
+	jump := r.f.Swept.After(now) || now.Sub(r.f.Swept) > maxSweepGap
+	for _, e := range r.f.Threads {
+		jump = jump || e.Archived.After(now)
+	}
+	for id, e := range r.f.Threads {
+		if jump && !e.Archived.IsZero() {
+			e.Archived = now
+			r.f.Threads[id] = e
+		}
+	}
+	r.f.Swept, r.dirty = now, true
+	return r.saveLocked() == nil && !jump
+}
+
+// lostSeats leaves every thread on record alone for good, once for each corrupt
+// seats file moved aside to path at: any of them may be of a seat nobody knows.
+func (r *ThreadRecord) lostSeats(path string, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil || r.f.Lost[path].Equal(at) && !at.IsZero() {
+		return
+	}
+	for id := range r.f.Threads {
+		r.f.Threads[id] = ThreadEntry{Theirs: true}
+	}
+	if r.f.Lost == nil {
+		r.f.Lost = map[string]time.Time{}
+	}
+	r.f.Lost[path], r.dirty = at, true
+	r.log.Warn("a seats file was corrupt: the Codex threads on record are never archived or deleted", "file", path, "threads", len(r.f.Threads))
+	_ = r.saveLocked()
+}
+
+// checkLost calls lostSeats when a corrupt seats file was moved aside in data
+// folder dir, by this start or an earlier one.
+func (r *ThreadRecord) checkLost(dir string) {
+	path := filepath.Join(dir, "seats.json.bad")
+	st, err := os.Stat(path)
+	switch {
+	case err == nil:
+		r.lostSeats(path, wallTime(st.ModTime()))
+	case !errors.Is(err, fs.ErrNotExist):
+		r.lostSeats(path, time.Time{})
+	}
+}
+
+// KeepStored leaves alone the threads of the seats stored in data folder dir of
+// a project that no binding names: it comes back with its binding.
+func (r *ThreadRecord) KeepStored(dir string) {
+	r.checkLost(dir)
+	var seats []Seat
+	path := filepath.Join(dir, "seats.json")
+	if err := readJSON(path, &seats); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.lostSeats(path, time.Time{})
+	}
+	_ = r.Disown(seatThreads(seats...)...)
 }
 
 // SetThreadRecord makes r the record of the threads of the node's seats; the
-// ones its seats have already (seats.json) enter it now.
+// ones its seats have already (seats.json) enter it now, and the ones of joined
+// sessions are their persons'.
 func (n *Node) SetThreadRecord(r *ThreadRecord) {
 	n.threads = r
-	r.setSeated(time.Now().UTC(), seatThreads(n.seatList()...)...)
+	r.checkLost(filepath.Dir(n.seats.path))
+	seats := n.seatList()
+	_ = r.update(seatThreads(seats...), func(e ThreadEntry, _ bool) (ThreadEntry, bool) { return e, true })
+	for _, s := range seats {
+		if s.Joined {
+			_ = r.Disown(s.SessionID)
+		}
+	}
 }
 
 // seatThreads are the Codex threads of seats that agent-link opened; a joined

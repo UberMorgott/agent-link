@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Codex Desktop excludes exec sessions from the sidebar. Once created, a
@@ -47,7 +48,7 @@ func runCodexSeat(ctx context.Context, bin string, spec LaunchSpec, started func
 				home = value
 			}
 		}
-		reportCodexSeatTurn(codexRollout(home, id), func(turn, model, effort string) {
+		awaitCodexSeatTurn(home, id, func(turn, model, effort string) {
 			if spec.Turn != nil {
 				spec.Turn(id, turn)
 			}
@@ -59,15 +60,28 @@ func runCodexSeat(ctx context.Context, bin string, spec LaunchSpec, started func
 	return id, err
 }
 
+// awaitCodexSeatTurn is reportCodexSeatTurn for new session id, whose rollout may
+// not be there, or readable, at once: a turn left without its id keeps the thread
+// from deletion for good.
+func awaitCodexSeatTurn(home, id string, ran func(turn, model, effort string)) {
+	for range 10 {
+		if reportCodexSeatTurn(codexRollout(home, id), ran) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // Exec's progress stream names neither the turn nor its model settings; the
-// first turn writes them to the session rollout before the CLI exits.
-func reportCodexSeatTurn(path string, ran func(turn, model, effort string)) {
+// first turn writes them to the session rollout before the CLI exits. It reports
+// whether they are there.
+func reportCodexSeatTurn(path string, ran func(turn, model, effort string)) bool {
 	if path == "" {
-		return
+		return false
 	}
 	f, err := os.Open(path) //nolint:gosec // the session rollout under the configured Codex home
 	if err != nil {
-		return
+		return false
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
@@ -83,9 +97,10 @@ func reportCodexSeatTurn(path string, ran func(turn, model, effort string)) {
 		}
 		if json.Unmarshal(sc.Bytes(), &entry) == nil && entry.Type == "turn_context" && entry.Payload.Model != "" {
 			ran(entry.Payload.Turn, entry.Payload.Model, entry.Payload.Effort)
-			return
+			return true
 		}
 	}
+	return false
 }
 
 func readCodexSeat(r io.Reader, spec LaunchSpec, started func(string)) (string, error) {

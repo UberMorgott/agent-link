@@ -12,9 +12,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // fakeModel answers Codex as a model provider: "ok" to every prompt, after a
@@ -46,7 +46,8 @@ func fakeModel(w http.ResponseWriter, r *http.Request) {
 
 // TestCodexDeleteE2E deletes a seat's thread and its subagent's with the real
 // Codex on PATH, in a CODEX_HOME of its own and with a fake model: no login, no
-// quota. A person's turn, in the thread or in the subagent's, and a fork keep it.
+// quota. A person's turn, in the thread or in the subagent's, an unarchive and a
+// fork keep it.
 //
 //	go test -tags seatse2e -run TestCodexDeleteE2E -v ./internal/node
 func TestCodexDeleteE2E(t *testing.T) {
@@ -66,13 +67,13 @@ func TestCodexDeleteE2E(t *testing.T) {
 	seat := func() string {
 		t.Helper()
 		id := ""
-		for _, prompt := range []string{SeatIntroPrefix + "Codex»", WakePromptPrefix + "1). SPAWN"} {
+		for _, prompt := range []string{SeatIntroPrefix + "Codex»", "agent-link: новые сообщения (1). SPAWN"} {
 			spec := LaunchSpec{Provider: ProviderCodex, Folder: dir, Seat: "seat-1", NoOpen: true, ResumeID: id, Prompt: prompt, Turn: rec.addTurn}
 			if err := l.Run(t.Context(), spec, func(sid string) { id = sid }); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if e := rec.entries[id]; len(e.Turns) != 2 {
+		if e := rec.f.Threads[id]; len(e.Turns) != 2 {
 			t.Fatalf("recorded %+v", e)
 		}
 		return id
@@ -138,35 +139,80 @@ func TestCodexDeleteE2E(t *testing.T) {
 		return ok
 	}
 	del := func(id string) (bool, error) {
-		return l.DeleteSession(t.Context(), id, time.Now().Add(time.Minute), anyClaim, func() bool { return true })
+		return l.DeleteSession(t.Context(), id, func() bool { return true })
+	}
+	archive := func(id string) {
+		t.Helper()
+		if err := l.ArchiveSessions(t.Context(), ProviderCodex, []string{id}, anyClaim); err != nil {
+			t.Fatal(err)
+		}
+		if rec.f.Threads[id].Archived.IsZero() {
+			t.Fatalf("%s is not archived", id)
+		}
+	}
+	unarchive := func(id string) {
+		t.Helper()
+		if err := l.UnarchiveSession(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	neighbour, dead := person(""), seat()
 	kid := child(dead)
-	if gone, err := l.DeleteSession(t.Context(), dead, time.Now().Add(-time.Hour), anyClaim, func() bool { return true }); gone || err != nil {
-		t.Fatalf("deleted a thread used now: %v %v", gone, err)
+	if gone, err := del(dead); gone || err == nil {
+		t.Fatalf("deleted a thread that is not archived: %v %v", gone, err)
 	}
-	if err := l.ArchiveSessions(t.Context(), ProviderCodex, []string{dead}, anyClaim); err != nil {
-		t.Fatal(err)
-	}
-	rec.SetArchived(dead)
+	archive(dead)
 
-	used, forked := seat(), seat()
-	usedKid := seat()
+	// A person used them before the archival: they are not even archived.
+	used, usedKid := seat(), seat()
 	person(used)
 	person(child(usedKid))
+	if err := l.ArchiveSessions(t.Context(), ProviderCodex, []string{used, usedKid}, anyClaim); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{used, usedKid} {
+		if !rec.f.Threads[id].Theirs || !there(id) || !there(child(id)) {
+			t.Fatalf("%s: %+v", id, rec.f.Threads[id])
+		}
+	}
+	// Or after it: they brought one back, or forked it, or used it while it was
+	// checked and archived it again.
+	back, forked, meanwhile := seat(), seat(), seat()
 	codex(func(c *codexConn) error {
 		var th any
 		return c.call("thread/fork", map[string]any{"threadId": forked}, &th)
 	})
-	for id, want := range map[string]string{used: errForeignTurn.Error(), usedKid: errForeignTurn.Error(), forked: "forked history"} {
-		if gone, err := del(id); gone || err == nil || !strings.Contains(err.Error(), want) || !there(id) || !there(child(id)) {
+	for _, id := range []string{back, forked, meanwhile} {
+		archive(id)
+	}
+	unarchive(back)
+	for id, want := range map[string]string{back: errForeignTurn.Error(), forked: "forked history"} {
+		if gone, err := del(id); gone || err == nil || !strings.Contains(err.Error(), want) || !there(id) {
 			t.Fatalf("%s: gone %v, %v, want %s", id, gone, err, want)
 		}
 	}
-	if err := l.ArchiveSessions(t.Context(), ProviderCodex, []string{used}, anyClaim); err == nil {
-		t.Fatal("a thread off the record is archived")
-	}
+	codex(func(c *codexConn) error {
+		before, err := c.tree(meanwhile)
+		if err != nil {
+			return err
+		}
+		unarchive(meanwhile)
+		person(meanwhile)
+		var none any
+		if err := l.codexServer(t.Context(), func(ctx context.Context, r io.Reader, w io.Writer) error {
+			c := newCodexConn(ctx, r, w)
+			return errors.Join(c.initialize("e2e", true), c.call("thread/archive", map[string]any{"threadId": meanwhile}, &none))
+		}); err != nil {
+			return err
+		}
+		after, err := c.tree(meanwhile)
+		if err == nil && reflect.DeepEqual(before, after) {
+			err = errors.New("a turn of a person changes nothing in the tree")
+		}
+		t.Logf("before %+v\nafter %+v", before, after)
+		return err
+	})
 	if gone, err := del(dead); !gone || err != nil {
 		t.Fatalf("the dead thread stays: %v", err)
 	}

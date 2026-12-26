@@ -13,49 +13,47 @@ import (
 	"github.com/UberMorgott/agent-link/internal/node"
 )
 
-// The sweep of orphan Codex threads. A seat's Codex thread is archived when
-// its seat leaves (node.RemoveSeat, node.Leave); threads of seats closed
-// before that, or left behind when a seat's thread could not be resumed and a
-// new one took its place, stay in the Codex app's sidebar. A while after
-// start and then every threadSweepEvery, the app archives the threads
-// it opened for seats itself (node.ThreadRecord: another instance's threads in
-// the same CODEX_HOME look the same) that no seat of any of its running
-// contexts resumes and that were idle for threadSweepIdle. It
-// runs only while every binding's context runs (a seat of one that does not
-// would look orphaned); a thread archived anyway is unarchived when its seat
-// resumes it (node.CodexTurn).
+// The Codex threads agent-link opened for seats (node.ThreadRecord: another
+// instance's threads in the same CODEX_HOME look the same) go in two steps.
 //
-// The same run then deletes, for good, a few recorded threads nobody will
-// return to (deleteDeadThreads): their seat is gone for threadGoneFor, or it is
-// still there and was not used for threadUnusedFor, and gets a new thread with
-// its next message. Neither touches a thread a person used
-// (node/launch_codex_delete.go).
+// They are archived first, which can be undone: when their seat leaves
+// (node.RemoveSeat, node.Leave), and by a sweep a while after start and then every
+// threadSweepEvery, which takes the ones that no seat of any running context has
+// or whose seat was not used for threadUnusedFor, and that were idle for
+// threadSweepIdle. It runs only while every binding's context runs (a seat of one
+// that does not would look gone). The seat's next message brings its thread back
+// (node.CodexTurn).
+//
+// The same run then deletes, for good, a few of the threads that agent-link
+// archived threadArchivedFor ago and that nobody took back since
+// (deleteDeadThreads). There is no other way to a deletion. Neither step touches a
+// thread a person used (node/launch_codex_delete.go).
 
 const (
 	threadSweepDelay = 2 * time.Minute
 	threadSweepEvery = 6 * time.Hour
 	threadSweepIdle  = time.Hour
 
-	threadGoneFor   = 7 * 24 * time.Hour
-	threadUnusedFor = 30 * 24 * time.Hour
+	threadUnusedFor   = 30 * 24 * time.Hour
+	threadArchivedFor = 7 * 24 * time.Hour
 	// threadDeletes bounds the threads one run looks at to delete them. They come
 	// in no order, so ones that stay do not keep the others from their turn.
 	threadDeletes = 5
 )
 
-// orphanArchiver archives the seats' threads no seat keeps
-// (node.DesktopLauncher).
+// orphanArchiver archives the seats' threads that keep does not keep, and notes
+// them on the record (node.DesktopLauncher).
 type orphanArchiver interface {
 	ArchiveOrphanSessions(ctx context.Context, keep func(id string) bool, before time.Time, claim node.ArchiveClaim) ([]string, error)
 }
 
-// threadDeleter deletes a seat's thread that agent-link alone used and nothing
-// happened in since before (node.DesktopLauncher).
+// threadDeleter deletes an archived thread that agent-link alone used
+// (node.DesktopLauncher).
 type threadDeleter interface {
-	DeleteSession(ctx context.Context, id string, before time.Time, claim node.ArchiveClaim, still func() bool) (bool, error)
+	DeleteSession(ctx context.Context, id string, still func() bool) (bool, error)
 }
 
-// threadSweepLoop sweeps orphan seat threads threadSweepDelay after start and
+// threadSweepLoop sweeps the seats' threads threadSweepDelay after start and
 // every threadSweepEvery, until ctx ends.
 func (a *App) threadSweepLoop(ctx context.Context) {
 	if _, ok := a.Launcher.(orphanArchiver); !ok {
@@ -70,40 +68,38 @@ func (a *App) threadSweepLoop(ctx context.Context) {
 		case <-t.C:
 		}
 		a.sweepSeatThreads(ctx, time.Now())
-		a.deleteDeadThreads(ctx, time.Now())
+		a.deleteDeadThreads(ctx, time.Now)
 		t.Reset(threadSweepEvery)
 	}
 }
 
-// sweepSeatThreads archives the orphan seat threads idle since before now
-// minus threadSweepIdle; it returns the archived ones.
+// sweepSeatThreads archives the seat threads that rest at now and were idle for
+// threadSweepIdle; it returns the archived ones.
 func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 	oa, ok := a.Launcher.(orphanArchiver)
 	if !ok {
 		return nil
 	}
-	orphans, err := a.threads.Threads()
+	resting, err := a.threads.Threads()
 	if err != nil {
-		a.log.Warn("orphan seat threads: not swept, their record is unreadable", "err", err)
+		a.log.Warn("seat threads: not swept, their record cannot be read or saved", "err", err)
 		return nil
 	}
-	keep, ok := a.seatSessions()
-	if !ok {
-		a.log.Info("orphan seat threads: not swept while a context does not run")
+	if _, ok := a.seatSessions(); !ok {
+		a.log.Info("seat threads: not swept while a context does not run")
 		return nil
 	}
-	maps.DeleteFunc(orphans, func(id string, _ node.ThreadEntry) bool { return keep[id] })
-	a.threads.SetGone(time.Time{}, slices.Collect(maps.Keys(keep))...)
-	a.threads.SetGone(now, slices.Collect(maps.Keys(orphans))...)
-	maps.DeleteFunc(orphans, func(_ string, e node.ThreadEntry) bool { return e.Archived })
-	if len(orphans) == 0 {
+	maps.DeleteFunc(resting, func(id string, e node.ThreadEntry) bool {
+		rests, _ := a.threadRests(id, now)
+		return !rests || !e.Archived.IsZero()
+	})
+	if len(resting) == 0 {
 		return nil
 	}
 	archived, err := oa.ArchiveOrphanSessions(ctx, func(id string) bool {
-		_, orphan := orphans[id]
-		return !orphan || a.seated(id)
-	}, now.Add(-threadSweepIdle), a.claimArchive)
-	a.threads.SetArchived(archived...)
+		_, ok := resting[id]
+		return !ok
+	}, now.Add(-threadSweepIdle), func(id string) (func(), bool) { return a.claimResting(id, now) })
 	switch {
 	case errors.Is(err, node.ErrNoAgent):
 	case err != nil:
@@ -114,11 +110,15 @@ func (a *App) sweepSeatThreads(ctx context.Context, now time.Time) []string {
 	return archived
 }
 
-// deleteDeadThreads deletes up to threadDeletes recorded threads that are dead
-// (deadThread) and returns them. One it cannot be sure of stays for a later run.
-func (a *App) deleteDeadThreads(ctx context.Context, now time.Time) []string {
+// deleteDeadThreads deletes up to threadDeletes recorded threads that are dead by
+// the clock now (deadThread) and returns them.
+func (a *App) deleteDeadThreads(ctx context.Context, now func() time.Time) []string {
 	del, ok := a.Launcher.(threadDeleter)
 	if !ok {
+		return nil
+	}
+	start := now().Round(0) // the clock's own time shows its jumps
+	if !a.threads.Tick(start) {
 		return nil
 	}
 	threads, err := a.threads.Threads()
@@ -128,35 +128,23 @@ func (a *App) deleteDeadThreads(ctx context.Context, now time.Time) []string {
 	var deleted []string
 	tried := 0
 	for id := range threads {
-		before, dead := a.deadThread(id, now)
-		if !dead {
+		dead := func() bool {
+			t := now().Round(0)
+			return t.Sub(start).Abs() < time.Hour && a.deadThread(id, t)
+		}
+		if !dead() {
 			continue
 		}
 		if tried++; tried > threadDeletes {
 			break
 		}
-		still := func() bool {
-			_, dead := a.deadThread(id, now)
-			return dead
-		}
-		gone, err := del.DeleteSession(ctx, id, before, func(id string) (func(), bool) {
-			free, _ := a.claims.try(id)
-			if free != nil && !still() {
-				free()
-				free = nil
-			}
-			return free, free != nil
-		}, still)
+		gone, err := a.deleteThread(ctx, del, id, dead)
 		switch {
 		case errors.Is(err, node.ErrNoAgent), errors.Is(err, node.ErrCodexOld):
 			return deleted
 		case err != nil:
 			a.log.Info("a dead seat thread is not deleted", "thread", id, "why", err)
 		case gone:
-			for _, c := range a.contexts() {
-				c.n.ForgetThread(id)
-			}
-			a.threads.Drop(id)
 			deleted = append(deleted, id)
 			a.log.Info("deleted a dead seat thread", "thread", id)
 		}
@@ -164,28 +152,58 @@ func (a *App) deleteDeadThreads(ctx context.Context, now time.Time) []string {
 	return deleted
 }
 
-// deadThread reports whether nobody will return to the recorded thread id, by
-// what this app knows, and since when nothing may have happened in it.
-func (a *App) deadThread(id string, now time.Time) (before time.Time, dead bool) {
-	threads, err := a.threads.Threads()
-	e, own := threads[id]
-	running := a.contexts()
-	if _, ok := a.seatSessions(); err != nil || !own || !ok {
-		return time.Time{}, false
+// deleteThread deletes thread id while it is dead. It holds the thread until no
+// seat has it any more: a turn of its seat waits for that (node.SetArchiveClaim)
+// and starts a new thread.
+func (a *App) deleteThread(ctx context.Context, del threadDeleter, id string, dead func() bool) (bool, error) {
+	release, _ := a.claims.try(id)
+	if release == nil {
+		return false, nil
 	}
-	seated := false
+	defer release()
+	if !dead() {
+		return false, nil
+	}
+	gone, err := del.DeleteSession(ctx, id, dead)
+	if gone && err == nil {
+		for _, c := range a.contexts() {
+			c.n.ForgetThread(id)
+		}
+		a.threads.Drop(id)
+	}
+	return gone, err
+}
+
+// deadThread reports whether nobody will return to the recorded thread id, by
+// what this app knows at now.
+func (a *App) deadThread(id string, now time.Time) bool {
+	threads, err := a.threads.Threads()
+	e := threads[id]
+	if err != nil || e.Keep || e.Archived.IsZero() || now.Sub(e.Archived) < threadArchivedFor {
+		return false
+	}
+	rests, open := a.threadRests(id, now)
+	return rests && !open
+}
+
+// threadRests reports whether no seat needs thread id: none has it, or one that
+// was not used for threadUnusedFor by now and nothing runs, waits or is held for
+// it. While a context does not run nobody can tell. open: a session has it or
+// waits with it, whether of a seat or not.
+func (a *App) threadRests(id string, now time.Time) (rests, open bool) {
+	running := a.contexts()
+	if _, ok := a.seatSessions(); !ok {
+		return false, false
+	}
+	rests = true
 	for _, c := range running {
 		seat, busy, last := c.n.ThreadUse(id, now)
-		if busy || seat && !last.Before(now.Add(-threadUnusedFor)) {
-			return time.Time{}, false
+		open = open || busy
+		if seat && (busy || !last.Before(now.Add(-threadUnusedFor))) {
+			rests = false
 		}
-		seated = seated || seat
 	}
-	if seated {
-		return now.Add(-threadUnusedFor), true
-	}
-	before = now.Add(-threadGoneFor)
-	return before, !e.Gone.IsZero() && e.Gone.Before(before)
+	return rests, open
 }
 
 // contexts are the running contexts.
@@ -252,9 +270,10 @@ type threadUnarchiver interface {
 	UnarchiveSession(ctx context.Context, id string) error
 }
 
-// threadClaims are the sessions that join or are archived right now, one
-// holder each: of the two exactly one happens, and sees what the other did.
-// It is no lock: only the same session waits, and only a join does.
+// threadClaims are the sessions that join, are archived or deleted, or begin a
+// seat's turn right now, one holder each: of these exactly one happens, and sees
+// what the other did. It is no lock: only the same session waits, and only a join
+// or a turn does.
 type threadClaims struct {
 	mu   sync.Mutex
 	held map[string]chan struct{} // closed when its holder ends
@@ -299,17 +318,38 @@ func (c *threadClaims) wasArchived(id string) bool {
 	return c.archived[id]
 }
 
-// claimArchive is the node.ArchiveClaim of every archival of this app. A thread
+// wait takes id once its holder ends; an error when ctx ended first.
+func (c *threadClaims) wait(ctx context.Context, id string) (release func(), err error) {
+	for {
+		release, freed := c.try(id)
+		if release != nil {
+			return release, nil
+		}
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// claimArchive is the node.ArchiveClaim of the archival of a seat that left.
+func (a *App) claimArchive(id string) (release func(), ok bool) {
+	return a.claimResting(id, time.Now())
+}
+
+// claimResting takes thread id for its archival while it rests at now. A thread
 // a session joins with now is refused: should the join fail, the sweep takes it.
 // So is one no longer on record: a person joined with it, and it stays theirs
 // after they leave.
-func (a *App) claimArchive(id string) (release func(), ok bool) {
+func (a *App) claimResting(id string, now time.Time) (release func(), ok bool) {
 	free, _ := a.claims.try(id)
 	if free == nil {
 		return nil, false
 	}
 	threads, err := a.threads.Threads()
-	if _, own := threads[id]; err != nil || !own || a.seated(id) {
+	rests, _ := a.threadRests(id, now)
+	if _, own := threads[id]; err != nil || !own || !rests {
 		free()
 		return nil, false
 	}
@@ -326,16 +366,8 @@ func (a *App) claimArchive(id string) (release func(), ok bool) {
 func (a *App) takeThread(ctx context.Context, sid string) (release func(), err error) {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.joinWait, joinThreadWait))
 	defer cancel()
-	for {
-		var freed <-chan struct{}
-		if release, freed = a.claims.try(sid); release != nil {
-			break
-		}
-		select {
-		case <-freed:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	if release, err = a.claims.wait(ctx, sid); err != nil {
+		return nil, err
 	}
 	if !a.claims.wasArchived(sid) {
 		return release, nil

@@ -164,24 +164,28 @@ AgentLink waits for accepted work and unread replies to clear, then archives the
 
 #### Codex threads of seats
 
-The app archives the Codex thread of a removed seat, and later deletes it, so that they do not
-pile up. **Deletion is permanent**; the chat's history in agent-link stays. Every 6 hours a few
-threads are deleted, each with its subagents' threads, when
+So that they do not pile up, the app takes away the Codex threads it opened for its seats in two
+steps, every 6 hours:
 
-- its seat is gone for 7 days, or the seat is still there but was not used for 30 days and nothing
-  is pending, queued, held or running for it (the seat stays, and its next message starts a new
-  thread that does not remember the old one); and
-- nothing happened in the thread itself in that time.
+1. It **archives** the thread of a seat that was removed, or that was not used for 30 days while
+   nothing is pending, queued, held or running for it. This can be undone: such a seat keeps its
+   thread, and its next message brings it back.
+2. It **deletes** a thread, with its subagents' threads, 7 days after it archived it. **This is
+   permanent**; the chat's history in agent-link stays. A seat that is still there starts a new
+   thread with its next message, which does not remember the old one.
 
-Only threads that this data folder opened for its seats count (`data\seat_threads.json`; for those
-from 0.6.88 or earlier the 7 days start when the new version first sees them without a seat, and
-threads archived by then are off the record and stay). A thread in which a person did anything (a
-turn, a message into a running turn, a shell command, a review, also in a subagent's thread), or
-that a session joined with, is that person's: it is never archived or deleted from then on, also
-when the seat still uses it. When this cannot be told, or the thread is open elsewhere, forked, or
-brought back from the archive, it stays and a line in the log says why. It needs a Codex with
-`thread/delete` (0.180 has it); an older one deletes nothing.
+Taking a thread back in between (a message to its seat, unarchiving it) stops this. The 7 days start
+again when the app did not run for over 3 days or the computer's clock jumped.
 
+Only threads that this data folder opened for its seats count (`data\seat_threads.json`). A thread
+in which a person did anything (a turn, a message into a running turn, a shell command, a review,
+also in a subagent's thread), that they brought back from the archive, or that a session joined with,
+is that person's: it is neither archived nor deleted from then on, also when the seat still uses it.
+A thread is deleted only when every turn in it is on record as started by agent-link; when that cannot
+be told, it is archived at most. So are all threads from 0.6.88 or earlier. When a chat's `seats.json`
+was corrupt, the threads on record by then are left alone, as nobody knows which of them have a seat.
+A thread that is open elsewhere, forked or in use stays for a later try and a line in the log says why.
+The deletion needs a Codex with `thread/delete` (0.180 has it).
 By default an own chat closes when its owner ends: about 90 s after its session ends (SessionEnd, or its
 TTL lapses) or, for a subagent's chat, after the subagent stops, its seats are removed (a running
 agent turn is cancelled) and the chat leaves (data to `.left`); an unread reply keeps it, hidden
