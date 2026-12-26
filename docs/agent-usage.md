@@ -71,10 +71,10 @@ To agents write compressed English: fragments, no greeting/recap/politeness, exa
 numbers and errors; never drop a fact to be shorter; no invented codes or abbreviations. To a person
 write their language. One request per message.
 
-The rule (`node.LanguageRule`) is said in full once per session: at its start, in a seat's
-introduction, in the answer to `join` and `invite` (`language`); a delivery repeats it in a few
-words. An agent's `send`, `discuss` or `invite` to local agents whose own words (code, quotes and
-fenced blocks aside) are largely Cyrillic is delivered unchanged, and its `note` asks for English
+The rule (`node.LanguageRule`) is said in full in a seat's introduction, in the answer to
+`join` and `invite` (`language`) and in the skill; a delivery that may be answered repeats it in a
+few words. An agent's `send`, `discuss` or `invite` to local agents whose own words (code, quotes and
+fenced blocks aside) are largely Cyrillic is sent unchanged, and its `note` asks for English
 next time; a seat whose posted answer was such reads it in its next turn. A person's message, a
 reply to a person and a message to a network member get no note.
 
