@@ -36,9 +36,20 @@ func agentProcess(client string) (int, []string) {
 // agentPID is the pid of the agent process (claude, codex) this hook runs
 // under (findAgent); 0 when there is none.
 func agentPID(client string) int {
+	return int(findAgent(processes(), uint32(os.Getpid()), client, processCommandLine)) // #nosec G115 -- a Windows pid is a DWORD
+}
+
+// nearestAgent is the client (claude, codex, agy) whose process is the nearest
+// agent this command runs under; "" when there is none.
+func nearestAgent() string {
+	return findNearest(processes(), uint32(os.Getpid()), processCommandLine) // #nosec G115 -- a Windows pid is a DWORD
+}
+
+// processes is a snapshot of the running processes, nil when there is none.
+func processes() map[uint32]procEntry {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return 0
+		return nil
 	}
 	defer func() { _ = windows.CloseHandle(snap) }()
 	procs := map[uint32]procEntry{}
@@ -47,7 +58,7 @@ func agentPID(client string) int {
 		name := strings.TrimSuffix(strings.ToLower(windows.UTF16ToString(e.ExeFile[:])), ".exe")
 		procs[e.ProcessID] = procEntry{parent: e.ParentProcessID, name: name}
 	}
-	return int(findAgent(procs, uint32(os.Getpid()), client, processCommandLine)) // #nosec G115 -- a Windows pid is a DWORD
+	return procs
 }
 
 // procEntry is one process of a snapshot: its parent and its lower-case
@@ -57,16 +68,24 @@ type procEntry struct {
 	name   string
 }
 
-// findAgent walks up from pid through procs (at most 10 ancestors, for
-// cmd.exe or a shell between the hook and its agent) to the nearest one named
-// client, or a node running it (cmdline says). 0 when there is none.
-func findAgent(procs map[uint32]procEntry, pid uint32, client string, cmdline func(uint32) string) uint32 {
+// ancestors is the processes above pid in procs, the nearest first: at most 10,
+// for cmd.exe or a shell between a command and its agent.
+func ancestors(procs map[uint32]procEntry, pid uint32) (out []uint32) {
 	for range 10 {
 		p, ok := procs[pid]
 		if !ok || p.parent == 0 || p.parent == pid {
-			return 0
+			break
 		}
 		pid = p.parent
+		out = append(out, pid)
+	}
+	return out
+}
+
+// findAgent is the nearest process above pid named client, or a node running
+// it (cmdline says). 0 when there is none.
+func findAgent(procs map[uint32]procEntry, pid uint32, client string, cmdline func(uint32) string) uint32 {
+	for _, pid := range ancestors(procs, pid) {
 		switch name := procs[pid].name; {
 		case name == client:
 			return pid
@@ -75,6 +94,26 @@ func findAgent(procs map[uint32]procEntry, pid uint32, client string, cmdline fu
 		}
 	}
 	return 0
+}
+
+// findNearest is the client of the nearest agent process above pid. It is a
+// proof, so a node counts only when it runs the agent's own package: any
+// script's path may hold an agent's name.
+func findNearest(procs map[uint32]procEntry, pid uint32, cmdline func(uint32) string) string {
+	for _, pid := range ancestors(procs, pid) {
+		switch name := procs[pid].name; name {
+		case hookClaude, hookCodex, hookAgy:
+			return name
+		case "node":
+			switch line := strings.ToLower(cmdline(pid)); {
+			case strings.Contains(line, "@anthropic-ai"):
+				return hookClaude
+			case strings.Contains(line, "@openai"):
+				return hookCodex
+			}
+		}
+	}
+	return ""
 }
 
 // processCommandLine reads process pid's command line ("" when it cannot).

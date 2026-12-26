@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/UberMorgott/agent-link/internal/config"
+	"github.com/UberMorgott/agent-link/internal/node"
 	"github.com/UberMorgott/agent-link/internal/selfupdate"
 )
 
@@ -205,7 +206,7 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		key, _ := mcpAskKey("leave", args)
 		return leaveChat(ctx, cfg, in.Chat, key)
 	})
-	addTool(s, "ack", "Mark messages read: their authors get read receipts.", func(ctx context.Context, in mcpAck) (any, error) {
+	addToolArgs(s, "ack", "Mark messages read: their authors get read receipts.", func(ctx context.Context, in mcpAck, args json.RawMessage) (any, error) {
 		if len(in.IDs) == 0 {
 			return nil, errors.New("ids is required")
 		}
@@ -213,7 +214,9 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		if session == "" {
 			session, _ = agentSessionCtx(ctx)
 		}
-		return ack(ctx, cfg, in.Chat, in.IDs, session, proj(in.Project))
+		key, _ := mcpAskKey("ack", args)
+		agent, _ := callOrigin(ctx, key, "", "")
+		return ack(ctx, cfg, in.Chat, node.AckRequest{IDs: in.IDs, SessionID: session, AgentID: agent}, proj(in.Project))
 	})
 	return s
 }

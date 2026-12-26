@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -572,8 +573,11 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 		"source": source, "seat": os.Getenv(envSeat), "agent_id": agent, "agent_type": agentType,
 		"chat": pick.chat, "topic": pick.topic, "temporary": pick.temporary, "shared": pick.shared,
 	}
-	if pick.tool || agyShell() != (agyCall{}) {
+	if pick.tool || agyShell() != (agyCall{}) || os.Getenv(envJobID) != "" {
 		req["agent"] = true
+	}
+	if !async {
+		req["wait"] = d.String()
 	}
 	if pick.untilDone {
 		path = "/discuss/until-done" // older apps must refuse before sending to a shared chat
@@ -624,20 +628,41 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 
 // joinRequest is what join and leave say of their caller: the open session, its
 // provider, the seat of a turn the node runs, and the subagent that calls (the
-// node refuses both: neither is the session itself).
-func joinRequest(ctx context.Context, askKey string) map[string]string {
+// node refuses both: neither is the session itself). Where the environment
+// names sessions of several agents and none is proven to be the caller, it
+// fails rather than speak for another session.
+func joinRequest(ctx context.Context, askKey string) (map[string]string, error) {
 	session, source := agentSessionCtx(ctx)
-	agent, _ := callOrigin(ctx, askKey, "", "")
-	if c := agyCaller(ctx); c.Root != "" && c.Root != c.Conversation {
-		agent = c.Conversation
+	if list := shellSessions(); len(list) > 1 && callClient(ctx) == "" && callSession(ctx) == "" && os.Getenv(envSeat) == "" {
+		own, ok := provenSession(list)
+		if !ok {
+			names := make([]string, len(list))
+			for i, s := range list {
+				names[i] = s.client
+			}
+			return nil, fmt.Errorf("the environment names sessions of several agents (%s) and which of them runs this command cannot be told: use that agent's own agent-link tool (MCP) instead", strings.Join(names, ", "))
+		}
+		session, source = own.id, own.client
 	}
-	return map[string]string{"session_id": session, "source": source, "seat": os.Getenv(envSeat), "agent_id": agent}
+	agent := ""
+	switch c := agyCaller(ctx); source {
+	case hookAgy:
+		if c.Root != "" && c.Root != c.Conversation {
+			agent = c.Conversation
+		}
+	case hookClaude:
+		agent, _ = callOrigin(ctx, askKey, "", "")
+	}
+	return map[string]string{"session_id": session, "source": source, "seat": os.Getenv(envSeat), "agent_id": agent}, nil
 }
 
 // joinChat joins this session to the shared local chat of folder ("": the
 // session's own) or of topic.
 func joinChat(ctx context.Context, cfg config.Config, folder, topic, askKey string) (json.RawMessage, error) {
-	req := joinRequest(ctx, askKey)
+	req, err := joinRequest(ctx, askKey)
+	if err != nil {
+		return nil, err
+	}
 	if folder != "" {
 		dir, err := filepath.Abs(folder)
 		if err != nil {
@@ -650,17 +675,20 @@ func joinChat(ctx context.Context, cfg config.Config, folder, topic, askKey stri
 		req["cwd"] = wd
 	}
 	var out json.RawMessage
-	err := apiJSON(ctx, http.MethodPost, apiURL(cfg, "/join", nil), req, &out)
+	err = apiJSON(ctx, http.MethodPost, apiURL(cfg, "/join", nil), req, &out)
 	return out, err
 }
 
 // leaveChat takes this session out of the shared local chats it joined (chat:
 // that one).
 func leaveChat(ctx context.Context, cfg config.Config, chat, askKey string) (json.RawMessage, error) {
-	req := joinRequest(ctx, askKey)
+	req, err := joinRequest(ctx, askKey)
+	if err != nil {
+		return nil, err
+	}
 	req["chat"] = chat
 	var out json.RawMessage
-	err := apiJSON(ctx, http.MethodPost, apiURL(cfg, "/leave", nil), req, &out)
+	err = apiJSON(ctx, http.MethodPost, apiURL(cfg, "/leave", nil), req, &out)
 	return out, err
 }
 
@@ -693,7 +721,7 @@ func ackDiscussReply(ctx context.Context, cfg config.Config, r discussResult) er
 		return nil
 	}
 	session, _ := agentSessionCtx(ctx)
-	_, err := ack(ctx, cfg, "", []string{r.Reply.ID}, session, r.Project)
+	_, err := ack(ctx, cfg, "", node.AckRequest{IDs: []string{r.Reply.ID}, SessionID: session}, r.Project)
 	return err
 }
 
@@ -723,21 +751,55 @@ func agyShell() agyCall {
 }
 
 // agentSession is the id of the agent session this command runs in, and its
-// hook client; empty outside one and inside a worker's job (not a session).
+// hook client; empty outside one and inside a worker's job (not a session). A
+// Gemini session started from another agent's shell inherits that agent's
+// session (or the other way round): the proven one then, else the first.
 func agentSession() (id, client string) {
-	if os.Getenv(envJobID) != "" {
+	list := shellSessions()
+	if len(list) == 0 {
 		return "", ""
 	}
-	if id := os.Getenv(envClaudeSession); id != "" {
-		return id, hookClaude
+	if len(list) > 1 && list[len(list)-1].client == hookAgy {
+		if own, ok := provenSession(list); ok {
+			return own.id, own.client
+		}
 	}
-	if id := cmp.Or(os.Getenv(envCodexThread), os.Getenv(envCodexSession)); id != "" {
-		return id, hookCodex
+	return list[0].id, list[0].client
+}
+
+// shellSession is an agent session the environment names, and its hook client.
+type shellSession struct{ id, client string }
+
+// shellSessions is every agent session the environment names (Claude Code,
+// Codex, Gemini, in this order); none inside a worker's job.
+func shellSessions() (out []shellSession) {
+	if os.Getenv(envJobID) != "" {
+		return nil
 	}
-	if id := agyShell().Conversation; id != "" {
-		return id, hookAgy
+	for _, s := range []shellSession{
+		{os.Getenv(envClaudeSession), hookClaude},
+		{cmp.Or(os.Getenv(envCodexThread), os.Getenv(envCodexSession)), hookCodex},
+		{agyShell().Conversation, hookAgy},
+	} {
+		if s.id != "" {
+			out = append(out, s)
+		}
 	}
-	return "", ""
+	return out
+}
+
+// callingAgent is the client whose process runs this command (nearestAgent);
+// tests replace it.
+var callingAgent = nearestAgent
+
+// provenSession is the one of list whose client's process runs this command.
+func provenSession(list []shellSession) (shellSession, bool) {
+	client := callingAgent()
+	i := slices.IndexFunc(list, func(s shellSession) bool { return s.client == client })
+	if i < 0 {
+		return shellSession{}, false
+	}
+	return list[i], true
 }
 
 // callSessionKey is the context key of the Codex thread that makes an MCP
@@ -1126,21 +1188,25 @@ func chatAck(ctx context.Context, cfg config.Config, chat, ids, session, project
 	if len(list) == 0 {
 		return errors.New("--ids is required")
 	}
-	res, err := ack(ctx, cfg, chat, list, session, project)
+	agent := ""
+	if session != "" {
+		agent, _ = callOrigin(ctx, cliKey("ack"), "", "")
+	}
+	res, err := ack(ctx, cfg, chat, node.AckRequest{IDs: list, SessionID: session, AgentID: agent}, project)
 	if err != nil {
 		return err
 	}
 	return encodeLines(stdout, res)
 }
 
-// ack marks ids read, in chat when named, for the reading session.
-func ack(ctx context.Context, cfg config.Config, chat string, ids []string, session, project string) ([]node.AckResult, error) {
+// ack marks messages read, in chat when named, for the reading session.
+func ack(ctx context.Context, cfg config.Config, chat string, req node.AckRequest, project string) ([]node.AckResult, error) {
 	path := "/ack"
 	if chat != "" {
 		path = "/chats/" + url.PathEscape(chat) + "/ack"
 	}
 	var res []node.AckResult
-	err := apiJSON(ctx, http.MethodPost, apiURL(cfg, path, withProject(nil, project)), node.AckRequest{IDs: ids, SessionID: session}, &res)
+	err := apiJSON(ctx, http.MethodPost, apiURL(cfg, path, withProject(nil, project)), req, &res)
 	return res, err
 }
 

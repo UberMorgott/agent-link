@@ -395,24 +395,23 @@ func hookRun(client, event string, stdin io.Reader, stdout io.Writer, env hookEn
 			typ, text := toolActivity(folder, in.ToolName, in.ToolInput)
 			h.reportAgent(in.AgentID, in.AgentType, typ, text)
 		}
-		notice := takeNotice(&st)
 		if event == evPostTool && client == hookClaude {
 			h.agent = in.AgentID
 			if b, err := h.collect(false, false, nil); err == nil && b.text != "" {
-				writeHookJSON(stdout, joinNotice(notice, b.notice), map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": b.text}})
+				if err := st.say(stdout, b.notice, map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": b.text}}); err != nil {
+					return err
+				}
 				h.accept(b)
 				return nil
 			}
 		}
-		writeHookJSON(stdout, notice, nil)
-		return nil
+		return st.say(stdout, "", nil)
 	}
 	if event == evPreTool {
 		h.tellDoing(doingOf(in.ToolName, in.ToolInput))
 		typ, text := toolActivity(folder, in.ToolName, in.ToolInput)
 		h.reportMain(typ, text, "")
-		writeHookJSON(stdout, takeNotice(&st), nil)
-		return nil
+		return st.say(stdout, "", nil)
 	}
 	if event == evPostTool {
 		h.tellDoing(node.AgentThinking) // the tool is done: the model goes on
@@ -434,11 +433,10 @@ func hookRun(client, event string, stdin io.Reader, stdout io.Writer, env hookEn
 			h.idle()
 			heartbeat(env, &st, client, in.SessionID, folder, false, true)
 			h.tellKids()
-			if notice := takeNotice(&st); notice != "" {
-				writeHookJSON(stdout, notice, nil)
-			} else {
-				quiet()
+			if st.Notice != "" {
+				return st.say(stdout, "", nil)
 			}
+			quiet()
 			return nil
 		case in.StopHookActive && st.Blocks >= hookMaxStopBlocks:
 			h.idle() // the turn ends all the same: its activity too
@@ -447,9 +445,11 @@ func hookRun(client, event string, stdin io.Reader, stdout io.Writer, env hookEn
 			quiet() // let it end; the waiter, the node's wake or the next event delivers the rest
 			return nil
 		}
+		if err := st.say(stdout, b.notice, map[string]any{"decision": "block", "reason": withNotes(notes, b.text)}); err != nil {
+			return err
+		}
 		st.Blocks++
 		st.Notes = nil
-		writeHookJSON(stdout, joinNotice(takeNotice(&st), b.notice), map[string]any{"decision": "block", "reason": withNotes(notes, b.text)})
 		h.accept(b)
 		return nil
 	}
@@ -462,22 +462,24 @@ func hookRun(client, event string, stdin io.Reader, stdout io.Writer, env hookEn
 		// name the executable the CLI commands run.
 		text = strings.TrimSpace(text + "\n\n" + cliHint(env.exe))
 	}
-	notice := joinNotice(takeNotice(&st), b.notice)
+	notice := b.notice
 	if event == evSessionStart {
 		// A plugin left at an old install runs hooks this executable may no
 		// longer serve: the person hears it once per session, the model never.
 		notice = joinNotice(notice, pluginNotice(client))
 	}
-	if text == "" && notice == "" {
+	if text == "" && notice == "" && st.Notice == "" {
 		h.accept(b) // only what the prompt that woke the session carried
 		return nil
 	}
-	st.Notes = nil
 	var extra map[string]any
 	if text != "" {
 		extra = map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": text}}
 	}
-	writeHookJSON(stdout, notice, extra)
+	if err := st.say(stdout, notice, extra); err != nil {
+		return err
+	}
+	st.Notes = nil
 	h.accept(b)
 	return nil
 }
@@ -600,23 +602,37 @@ func endSession(env hookEnv, path, sid string) {
 
 // writeHookJSON writes the event's JSON output: extra's fields plus
 // systemMessage, the line the person at the session sees. Nothing at all when
-// both are empty.
-func writeHookJSON(w io.Writer, notice string, extra map[string]any) {
+// both are empty. An error means the agent did not get it whole: nothing it
+// carried may be acknowledged.
+func writeHookJSON(w io.Writer, notice string, extra map[string]any) error {
 	if notice == "" && len(extra) == 0 {
-		return
+		return nil
 	}
 	v := map[string]any{}
 	maps.Copy(v, extra)
 	if notice != "" {
 		v["systemMessage"] = notice
 	}
-	_, _ = w.Write(mustJSON(v))
+	return writeWhole(w, mustJSON(v))
 }
 
-func takeNotice(st *hookState) string {
-	n := st.Notice
+// writeWhole writes p to w; a short write is an error.
+func writeWhole(w io.Writer, p []byte) error {
+	n, err := w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
+// say is writeHookJSON with the notice kept for this event before notice; one
+// that did not get out stays for the next event.
+func (st *hookState) say(w io.Writer, notice string, extra map[string]any) error {
+	if err := writeHookJSON(w, joinNotice(st.Notice, notice), extra); err != nil {
+		return err
+	}
 	st.Notice = ""
-	return n
+	return nil
 }
 
 func joinNotice(a, b string) string {

@@ -121,10 +121,10 @@ func agyHookRun(stdin io.Reader, stdout io.Writer, env hookEnv) error {
 		h.reportMain("thinking", "думает", "")
 		return nil
 	}
-	st.Notes = nil
-	if _, err := stdout.Write(mustJSON(map[string]any{"injectSteps": []any{map[string]string{"userMessage": text}}})); err != nil {
+	if err := writeWhole(stdout, mustJSON(map[string]any{"injectSteps": []any{map[string]string{"userMessage": text}}})); err != nil {
 		return err // not shown: still unread
 	}
+	st.Notes = nil
 	h.accept(b)
 	return nil
 }
@@ -139,7 +139,7 @@ func (h *hookSession) agyStop(in agyInput, stdout io.Writer) error {
 		h.asksOnly = true
 		b, err := h.collect(true, true, nil)
 		if err == nil && b.text != "" {
-			if _, err := stdout.Write(mustJSON(map[string]string{"decision": "continue", "reason": b.text})); err != nil {
+			if err := writeWhole(stdout, mustJSON(map[string]string{"decision": "continue", "reason": b.text})); err != nil {
 				return err
 			}
 			h.st.Blocks++
