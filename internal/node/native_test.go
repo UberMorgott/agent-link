@@ -35,7 +35,7 @@ func TestRenderBatchAndWake(t *testing.T) {
 	ask.AsksYou = true
 	fyi := unreadOf("m-2", "c", "chat-2", "for your information")
 	held := unreadOf("m-3", "b", "chat-3", "past the hop limit")
-	held.AsksYou, held.Paused = true, true
+	held.AsksYou, held.Paused, held.HopLimit = true, true, 8
 	mine := unreadOf("m-4", "a", "chat-4", "to everyone")
 	mine.OwnHuman = true
 	mine.Project = "p-2"
@@ -48,7 +48,7 @@ func TestRenderBatchAndWake(t *testing.T) {
 	for _, want := range []string{
 		"agent-link: unread messages for this folder (6).",
 		FormatUnread(ask), FormatUnread(fyi), FormatUnread(held), FormatUnread(mine),
-		"Asks you: reply.", "Information only, reply optional.", "Auto-chain hop limit reached: information only, no reply needed.",
+		"Asks you: reply.", "Information only, reply optional.", "Asked you, paused by the auto-hop limit (8): waits for a person, do not reply.",
 		"2 more unread", `--after c-m-4`, "--session s-1",
 	} {
 		if !strings.Contains(res.Text, want) {

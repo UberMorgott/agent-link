@@ -108,6 +108,8 @@ type UnreadMessage struct {
 	AsksYou bool `json:"asks_you,omitempty"`
 	// Paused: past the hop limit (Node.held); shown as information on the next human turn.
 	Paused bool `json:"paused,omitempty"`
+	// HopLimit is the limit a Paused one is past.
+	HopLimit int `json:"hop_limit,omitempty"`
 	// WakeToken (UnreadPage.Woken only): the token of the wake prompt that
 	// carried the message (WakeMarker); only a prompt with it acknowledges it.
 	WakeToken string `json:"wake_token,omitempty"`
@@ -279,7 +281,9 @@ func (n *Node) unreadHeld(folder, session, after string, limit int, held heldPic
 		}
 		um := UnreadMessage{ChatMessage: n.chatMessage(u.chat, u.rec), ReceivedAt: u.rec.ReceivedAt}
 		um.AsksYou = !um.OwnHuman && um.Asks(n.cfg.Node)
-		um.Paused = um.AsksYou && n.held(um.Message)
+		if um.Paused = um.AsksYou && n.held(um.Message); um.Paused {
+			um.HopLimit = n.maxDepth()
+		}
 		um.ForAgent, um.ForAgentType = n.originAgent(u.rec.Message)
 		if held == heldOnly && !um.Paused {
 			continue
