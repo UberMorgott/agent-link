@@ -265,21 +265,31 @@ func (a *App) changed(pid string, more ...string) {
 
 // decode reads a JSON body; a bad one answers 400 bad_request.
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v); err != nil {
+	if readJSON(w, r, v) != nil {
 		writeCodedError(w, http.StatusBadRequest, "bad_request")
 		return false
 	}
 	return true
 }
 
+func readJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v)
+}
+
 // failed answers err with its code (errorCode); an error with none is
 // logged and answered 500 internal.
 func (a *App) failed(w http.ResponseWriter, what string, err error) {
-	status, code := errorCode(err)
+	status, code := a.failure(what, err)
+	writeCodedError(w, status, code)
+}
+
+// failure is errorCode of err, logged when it has none.
+func (a *App) failure(what string, err error) (status int, code string) {
+	status, code = errorCode(err)
 	if status == http.StatusInternalServerError {
 		a.log.Error(what, "err", err)
 	}
-	writeCodedError(w, status, code)
+	return status, code
 }
 
 // errorCode is the one map of app and node errors to an API status and code.

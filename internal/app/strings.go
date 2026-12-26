@@ -693,13 +693,9 @@ func stringsAttr() string {
 func Text(key string, vars map[string]string) string { return msg(key, vars) }
 
 // msg returns the text for key with {name} placeholders filled from vars, the
-// server-side twin of fmt() in the page scripts. A key of agentErrors is an
-// agent's text.
+// server-side twin of fmt() in the page scripts.
 func msg(key string, vars map[string]string) string {
 	s, ok := uiStrings[key]
-	if !ok {
-		s, ok = agentErrors[key]
-	}
 	if !ok {
 		return uiStrings["error.internal"]
 	}

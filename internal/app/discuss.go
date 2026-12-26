@@ -58,7 +58,7 @@ type discussRequest struct {
 // folder has a separate one), else the chat the request names (localchats.go).
 func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	var req discussRequest
-	if !decode(w, r, &req) {
+	if !decodeAgent(w, r, &req) {
 		return
 	}
 	req.UntilDone = req.UntilDone || r.URL.Path == "/discuss/until-done"
@@ -70,7 +70,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		// A caller that knows no folder (Gemini's MCP server) asks from its
 		// session's.
 		if req.Folder = a.sessionFolder(req.SessionID); req.Folder == "" {
-			writeCodedError(w, http.StatusBadRequest, "session_folder")
+			writeAgentError(w, http.StatusBadRequest, "session_folder")
 			return
 		}
 	}
@@ -86,13 +86,13 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		!known || (req.Source != "" && !knownSource) ||
 		(req.SessionID == "") != (req.Source == "") || picks > 1 || !settings.ValidAlias(req.Topic) ||
 		(req.Shared && (req.Chat != "" || req.Temporary || req.UntilDone)) || !validAgentRef(req.AgentID, req.AgentType) {
-		writeCodedError(w, http.StatusBadRequest, "bad_request")
+		writeAgentError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
 	req.Source = source
 	st, err := os.Stat(dir)
 	if err != nil || !st.IsDir() {
-		writeCodedError(w, http.StatusBadRequest, "dir")
+		writeAgentError(w, http.StatusBadRequest, "dir")
 		return
 	}
 	// git is asked before the lock: a linked worktree joins its main
@@ -126,20 +126,20 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Unlock()
 	if errors.Is(err, errUnknownLocalChat) {
-		writeCodedError(w, http.StatusNotFound, "not_found")
+		writeAgentError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	if err != nil {
-		a.failed(w, "discuss project", err)
+		a.agentFailed(w, "discuss project", err)
 		return
 	}
 	if c == nil {
-		writeCodedError(w, http.StatusServiceUnavailable, "not_running")
+		writeAgentError(w, http.StatusServiceUnavailable, "not_running")
 		return
 	}
 	chat, err := c.n.NewProjectChat(nil)
 	if err != nil {
-		a.failed(w, "discuss chat", err)
+		a.agentFailed(w, "discuss chat", err)
 		return
 	}
 	// An external interactive session keeps its folder hook in the network
@@ -159,10 +159,10 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		mu.Unlock()
 		if several, ok := errors.AsType[*node.SeveralJoinedError](err); ok {
-			writeSeveralJoined(w, several.Labels)
+			writeAgentError(w, http.StatusConflict, "discuss_several", "{labels}", strings.Join(several.Labels, ", "))
 			return
 		}
-		a.failed(w, "discuss agent", err)
+		a.agentFailed(w, "discuss agent", err)
 		return
 	}
 	added := false
@@ -175,10 +175,10 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 
 			if errors.Is(addErr, node.ErrSeatLimit) {
 				// Every seat of the provider is the caller or waits in its chain.
-				writeCodedError(w, http.StatusConflict, "discuss_no_seat")
+				writeAgentError(w, http.StatusConflict, "discuss_no_seat")
 				return
 			}
-			a.failed(w, "discuss agent", addErr)
+			a.agentFailed(w, "discuss agent", addErr)
 			return
 		}
 		seat, added = view.ID, true
@@ -192,7 +192,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		mu.Unlock()
-		a.failed(w, "discuss message", err)
+		a.agentFailed(w, "discuss message", err)
 		return
 	}
 	queued := discussQueued(c.n, seat)
@@ -233,14 +233,6 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		Note string `json:"note,omitempty"`
 	}{pid, chat.ID, message.ID, seat, queued, view.Scope, view.Topic, view.ExpiresAt, message.HoldReason,
 		message.HoldReason != "", joinNotes(cmp.Or(holdNote(message.HoldReason), c.n.SeatUnreachable(seat)), c.n.LanguageNote(message))})
-}
-
-// writeSeveralJoined refuses a discuss with an agent that several open sessions
-// of the chat are: the caller picks one of labels.
-func writeSeveralJoined(w http.ResponseWriter, labels []string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusConflict)
-	_ = json.NewEncoder(w).Encode(apiError{Error: msg("error.discuss_several", map[string]string{"labels": strings.Join(labels, ", ")}), Code: "discuss_several"})
 }
 
 // joinNotes is the notes that are not empty, as one.
@@ -287,11 +279,11 @@ func (a *App) finishDiscuss(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Chat string `json:"chat"`
 	}
-	if !decode(w, r, &req) {
+	if !decodeAgent(w, r, &req) {
 		return
 	}
 	if strings.TrimSpace(req.Chat) == "" {
-		writeCodedError(w, http.StatusBadRequest, "bad_request")
+		writeAgentError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
 	a.mu.Lock()
@@ -302,23 +294,23 @@ func (a *App) finishDiscuss(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if b.Chat == nil || !b.Chat.UntilDone {
-			writeCodedError(w, http.StatusConflict, "discuss_not_explicit")
+			writeAgentError(w, http.StatusConflict, "discuss_not_explicit")
 			return
 		}
 		info, err := c.n.Chat(req.Chat)
 		if err != nil {
-			a.failed(w, "finish discussion", err)
+			a.agentFailed(w, "finish discussion", err)
 			return
 		}
 		if info.Closed {
-			writeCodedError(w, http.StatusConflict, "chat_closed")
+			writeAgentError(w, http.StatusConflict, "chat_closed")
 			return
 		}
 		if !b.Chat.FinishRequested {
 			lc := *b.Chat
 			lc.FinishRequested = true
 			if err := a.saveLocalChatLocked(i, lc); err != nil {
-				a.failed(w, "finish discussion", err)
+				a.agentFailed(w, "finish discussion", err)
 				return
 			}
 		}
@@ -326,10 +318,10 @@ func (a *App) finishDiscuss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.legacy != nil && a.legacy.n.OwnsChat(req.Chat) {
-		writeCodedError(w, http.StatusConflict, "discuss_not_explicit")
+		writeAgentError(w, http.StatusConflict, "discuss_not_explicit")
 		return
 	}
-	writeCodedError(w, http.StatusNotFound, "not_found")
+	writeAgentError(w, http.StatusNotFound, "not_found")
 }
 
 // discussReply waits for the asked seat's direct answer to one discuss message.
@@ -360,7 +352,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 	}
 	ask, ok, err := discussAsk(c.n, chat, id)
 	if err != nil {
-		a.failed(w, "discuss history", err)
+		a.agentFailed(w, "discuss history", err)
 		return
 	}
 	if !ok || ask.Kind != "" {
@@ -374,7 +366,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 	// Waiting again for a question an earlier wait gave up on: its reply is
 	// delivered as usual from now on (node.ResumeAsk).
 	if err := c.n.ResumeAsk(id); err != nil {
-		a.failed(w, "discuss resume", err)
+		a.agentFailed(w, "discuss resume", err)
 		return
 	}
 	a.changed(pid)
@@ -414,7 +406,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 		c = current
 		reply, found, scanErr := discussAnswer(c.n, chat, id, seat, &cursor)
 		if scanErr != nil {
-			a.failed(w, "discuss reply", scanErr)
+			a.agentFailed(w, "discuss reply", scanErr)
 			return
 		}
 		if found {
@@ -441,7 +433,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 			// A cancelled request (above) or a failed one abandons nothing.
 			answered, err := c.n.AbandonAsk(chat, id, seat)
 			if err != nil {
-				a.failed(w, "discuss abandon", err)
+				a.agentFailed(w, "discuss abandon", err)
 				return
 			}
 			if answered {
@@ -449,7 +441,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 					a.discussReplied(w, c.n, chat, reply, clientAck)
 					return
 				} else if err != nil {
-					a.failed(w, "discuss reply", err)
+					a.agentFailed(w, "discuss reply", err)
 					return
 				}
 			}
@@ -482,9 +474,10 @@ func (a *App) discussReplied(w http.ResponseWriter, n *node.Node, chat string, r
 func writeDiscussHeld(w http.ResponseWriter, st node.SeatAskState, note string) {
 	text := "the agent could not answer: " + cmp.Or(st.Error, "no error given")
 	if !st.RetryAt.IsZero() {
-		text += "; next try " + humantime.Format(st.RetryAt)
+		text += "; next try " + humantime.Format(st.RetryAt) + "; the question waits for it or a person"
+	} else {
+		text += "; no automatic retry left: the question waits for a person"
 	}
-	text += "; the question waits for its retry or a person"
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusConflict)
 	_ = json.NewEncoder(w).Encode(struct {
