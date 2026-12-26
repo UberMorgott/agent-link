@@ -2007,7 +2007,7 @@ const reasonNoReply = "seat_no_reply"
 func (n *Node) answerSeatAsks(seat string, msgs []UnreadMessage, answer string) (missing []string) {
 	answer = strings.TrimSpace(answer)
 	for _, m := range msgs {
-		if !m.AsksYou || m.Kind != "" || n.seatReplied(m.ChatID, seat, m.ID) {
+		if !m.AsksYou || m.Kind != "" || n.chats.seatReplied(n.cfg.Node, seat, m.ID) {
 			continue
 		}
 		if answer == "" {
@@ -2041,7 +2041,7 @@ func (n *Node) ackReplied(seat string) {
 	st.mu.Unlock()
 	var done []string
 	for _, p := range pend {
-		if rec, ok := n.chats.message(p.ID); ok && p.Ask && n.seatReplied(rec.Message.ChatID, seat, p.ID) {
+		if p.Ask && n.chats.seatReplied(n.cfg.Node, seat, p.ID) {
 			done = append(done, p.ID)
 		}
 	}
@@ -2049,25 +2049,6 @@ func (n *Node) ackReplied(seat string) {
 		n.log.Info("asks a seat replied to already are done", "seat", seat, "messages", done)
 		n.seatAck("", seat, done)
 	}
-}
-
-// seatReplied reports whether seat of this node replied to message id in chat
-// (the reply a discuss waits for).
-func (n *Node) seatReplied(chat, seat, id string) bool {
-	s, ok := n.chats.snapshot(chat)
-	if !ok {
-		return false
-	}
-	for _, rec := range slices.Backward(s.msgs) {
-		r := rec.Message
-		if r.ID == id {
-			return false
-		}
-		if r.Kind == "" && r.ReplyTo == id && r.From == n.cfg.Node && r.Agent != nil && r.Agent.Seat == seat {
-			return true
-		}
-	}
-	return false
 }
 
 // setHandling records msgs as the messages the node's running turn of seat

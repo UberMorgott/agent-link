@@ -175,3 +175,76 @@ func TestSeatRepliedBeforeRestartAcked(t *testing.T) {
 		}
 	}
 }
+
+// The owner clears the chat, more than once, between an ask and the seat's own
+// reply, which lands in the open chat: the ask is done all the same, whether
+// the turn succeeds (no second answer), fails or dies with the node.
+func TestSeatReplyAfterClearCounts(t *testing.T) {
+	for _, end := range []string{"success", "failure", "restart"} {
+		t.Run(end, func(t *testing.T) {
+			p, data, dir, l := newTestProject(t), t.TempDir(), t.TempDir(), &seatLauncher{}
+			a := seatNodeOf(t, p, data, dir, l)
+			claude, codex := addSeats(t, a)
+			m := askSeat(t, a, newChat(t, a), codex.ID, "ask")
+			open := askSeat(t, a, m.ChatID, codex.ID, "ask another seat replies to")
+			clearAndReply := func() {
+				for range 2 {
+					if _, err := a.ArchiveChat(""); err != nil {
+						t.Error(err)
+					}
+				}
+				for id, seat := range map[string]string{m.ID: codex.ID, open.ID: claude.ID} {
+					r, err := a.SendRequest(SendRequest{ChatID: m.ChatID, ReplyTo: id, Body: "own reply", AuthorKind: AuthorAgent, Seat: seat})
+					if err != nil || r.ChatID == m.ChatID {
+						t.Errorf("reply %+v %v", r, err)
+					}
+				}
+				if _, err := a.ArchiveChat(""); err != nil {
+					t.Error(err)
+				}
+			}
+			n := a
+			if end == "restart" {
+				owner, now := seatOwner(codex.ID), time.Now()
+				if ok, err := a.leases.take(m.ID, codex.ID, owner, ViaSeat, "", now.Add(time.Hour), now); !ok || err != nil {
+					t.Fatal(ok, err)
+				}
+				if _, err := a.leases.start(owner, "", "", []string{m.ID}, now); err != nil {
+					t.Fatal(err)
+				}
+				clearAndReply()
+				a.stop()
+				n = newProjectNodeAt(t, "morgott", p, data, listen(t), nil)
+			} else {
+				var fail error
+				if end == "failure" {
+					fail = errors.New("boom")
+				}
+				l.set(fail, func(spec LaunchSpec) {
+					clearAndReply()
+					if fail == nil {
+						spec.Answer("final text")
+					}
+				})
+				seatPass(t, a, l, time.Now())
+			}
+			if got := pendingIDs(seatByLabel(t, n, "Codex")); !slices.Equal(got, []string{open.ID}) {
+				t.Fatalf("pending %v, want %s", got, open.ID)
+			}
+			if v, _ := n.leases.get(leaseKey(codex.ID, m.ID)); v.State != LeaseAcked {
+				t.Fatalf("lease %+v", v)
+			}
+			var got []string
+			for _, s := range n.chats.all() {
+				for _, r := range s.msgs {
+					if r.Message.ReplyTo == m.ID {
+						got = append(got, r.Message.Body)
+					}
+				}
+			}
+			if !slices.Equal(got, []string{"own reply"}) {
+				t.Fatalf("replies %q", got)
+			}
+		})
+	}
+}
