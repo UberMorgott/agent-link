@@ -983,10 +983,8 @@ type SeatAskState struct {
 // SeatAsk reports the state of seat's pending message id (SeatAskState); the
 // zero state while the seat may still answer it before deadline.
 func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
-	failed := false
-	if l, ok := n.leases.get(leaseKey(seat, id)); ok {
-		failed = l.Failed
-	}
+	l, _ := n.leases.get(leaseKey(seat, id))
+	failed := l.Failed
 	st := n.seats
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -1002,9 +1000,9 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 		out.RetryAt = s.RetryAt
 	}
 	// A turn that gave no reply (ErrNoReply) is told at once: its retry may
-	// give none either.
+	// give none either. Not to an ask that still waits for a turn of its own.
 	out.Stuck = failed || s.needsHuman() || s.RetryAt.After(deadline) || usageLimited(out.Error) ||
-		strings.Contains(out.Error, ErrNoReply.Error())
+		(l.Reason == reasonNoReply && strings.Contains(out.Error, ErrNoReply.Error()))
 	return out
 }
 
@@ -1187,12 +1185,15 @@ func (n *Node) seatUnread(sid string, filter bool, area string, actionable bool)
 		st.mu.Unlock()
 		return nil, nil
 	}
-	seat, pend := s.ID, slices.Clone(s.Pending)
+	seat, pend, running := s.ID, slices.Clone(s.Pending), st.run[s.ID] != nil && !st.queued[s.ID]
 	st.mu.Unlock()
 	for _, p := range pend {
 		um, chatArea, ok := n.seatMessage(seat, p)
 		if !ok || (filter && n.localArea(chatArea) != area) || (actionable && um.Paused) {
 			continue
+		}
+		if running && um.AsksYou {
+			continue // it gets a turn and an answer of its own (seatBatch)
 		}
 		token, woke, turn := st.held(seat, p.ID)
 		switch {
@@ -1816,17 +1817,58 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, err error, stopped boo
 	}
 }
 
-// runSeatTurn claims seat's pending messages and runs its turn with them; it
-// reports whether the turn ran (false: nothing to run it for).
-func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, intro, open bool) bool {
-	folder := n.folders.work
-	// A paused message (past MaxAutoDepth) waits for a person, never in a turn.
-	var msgs []UnreadMessage
+// seatBatch is what the next turn of seat is for: messages of one chat, in
+// their order, at most one of them an ask, as the turn gives one final answer
+// (answerSeatAsks). The oldest message picks the chat, so none starves; what
+// follows a second ask waits with it. An ask whose last turn gave no reply goes
+// after the others. Left out: a paused message (past MaxAutoDepth: it waits for
+// a person) and one the turn cannot take now (claimed, or its lease failed or
+// another owner's), so it holds up no other.
+func (n *Node) seatBatch(seat Seat) []UnreadMessage {
+	st, now := n.seats, time.Now()
+	var list, unanswered []UnreadMessage
 	for _, p := range seat.Pending {
-		if um, _, ok := n.seatMessage(seat.ID, p); ok && !um.Paused {
-			msgs = append(msgs, um)
+		um, _, ok := n.seatMessage(seat.ID, p)
+		if !ok || um.Paused {
+			continue
+		}
+		key := seatKey(seat.ID, p.ID)
+		st.mu.Lock()
+		mk, held := st.marks[key]
+		st.mu.Unlock()
+		if held && mk.holds(now, true) {
+			continue
+		}
+		free, again := n.leases.free(key, seatOwner(seat.ID), now)
+		switch {
+		case !free:
+		case again:
+			unanswered = append(unanswered, um)
+		default:
+			list = append(list, um)
 		}
 	}
+	var out []UnreadMessage
+	asked := false
+	for _, m := range append(list, unanswered...) {
+		if len(out) > 0 && m.ChatID != out[0].ChatID {
+			continue
+		}
+		if m.AsksYou && asked {
+			break
+		}
+		asked = asked || m.AsksYou
+		out = append(out, m)
+	}
+	return out
+}
+
+// runSeatTurn claims seat's next messages (seatBatch) and runs its turn with
+// them; the rest wait for the turn after it (seatsDue). It reports whether the
+// turn ran (false: nothing to run it for).
+func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, intro, open bool) bool {
+	folder := n.folders.work
+	msgs := n.seatBatch(seat)
 	ready := len(msgs)
 	if len(msgs) > 0 {
 		msgs = msgs[:FitUnread(msgs)]
@@ -1935,7 +1977,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	}
 	switch {
 	case len(missing) > 0:
-		n.revokeLeases(owner, missing, "seat_no_reply", false)
+		n.revokeLeases(owner, missing, reasonNoReply, false)
 	case err != nil && len(msgs) > 0:
 		n.revokeLeases(owner, ids(msgs), "seat_turn_failed", false)
 	}
@@ -1950,6 +1992,9 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 // pending, the turn counts as failed (seatRetry) and a discuss waiting for it
 // learns why (SeatAsk).
 var ErrNoReply = errors.New("the agent's turn ended without a reply")
+
+// reasonNoReply ends the lease of an ask its seat's turn did not reply to.
+const reasonNoReply = "seat_no_reply"
 
 // answerSeatAsks posts answer, the final answer of seat's turn, as the seat's
 // reply to each of msgs that asked it and has no reply of the seat yet (one it

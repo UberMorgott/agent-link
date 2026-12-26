@@ -317,9 +317,7 @@ func (b *leaseBook) take(id, seat, owner, via, token string, deadline, now time.
 		switch {
 		case l.Owner == owner:
 			// The same owner again (a new wake of it): no failure of it.
-		case l.Hold || contentVia(l.Via) || (!l.Deadline.IsZero() && now.Before(l.Deadline)):
-			// Another owner's, still held: a wake that put the message into a
-			// session's queue or inbox is never reassigned by time alone.
+		case l.kept(now):
 			return false, nil
 		default:
 			b.revokeLocked(l, "deadline", now)
@@ -340,6 +338,26 @@ func (b *leaseBook) take(id, seat, owner, via, token string, deadline, now time.
 	}
 	l.State, l.Owner, l.Via, l.Token, l.Deadline, l.NextAt, l.Hold, l.Shown, l.At = LeaseLeased, owner, via, token, deadline, time.Time{}, false, time.Time{}, now
 	return true, b.touchLocked(l)
+}
+
+// kept reports whether the active lease l is still its owner's at now: a wake
+// that put the message into a session's queue or inbox is never reassigned by
+// time alone.
+func (l *Lease) kept(now time.Time) bool {
+	return l.Hold || contentVia(l.Via) || (!l.Deadline.IsZero() && now.Before(l.Deadline))
+}
+
+// free reports whether an automatic lease of key by owner would be taken now
+// (take), and whether the last one ended without a reply (reasonNoReply).
+func (b *leaseBook) free(key, owner string, now time.Time) (ok, unanswered bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l := b.m[key]
+	if l == nil {
+		return true, false
+	}
+	other := (l.State == LeaseLeased || l.State == LeaseRunning) && l.Owner != owner && l.kept(now)
+	return !l.Failed && l.State != LeaseAcked && !other, l.Reason == reasonNoReply
 }
 
 // pointerQueued reports whether l is a message a pointer wake was queued for
