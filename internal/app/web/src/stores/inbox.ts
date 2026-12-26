@@ -208,8 +208,13 @@ export const useInboxStore = defineStore('inbox', () => {
   const replyPicks = ref<string[]>([]) // for the reply being written
   const askable = computed(() => (isShared(projects.byID(project.value)) ? projects.seats[project.value] || [] : []))
   // replySeat: the seat whose message is answered; the node always asks it
-  // (SendRequest), so it cannot be left out.
-  const replySeat = computed(() => askable.value.find((s) => s.id === replyTo.value?.agent?.seat)?.id || '')
+  // (SendRequest), so it cannot be left out. That holds before the seats are
+  // known too; a seat no longer among them is asked nothing.
+  const replySeat = computed(() => {
+    const seat = isShared(projects.byID(project.value)) && replyTo.value?.agent?.seat || ''
+    const known = projects.seats[project.value]
+    return !known || known.some((s) => s.id === seat) ? seat : ''
+  })
   const askSeats = computed(() => {
     const chosen = replyTo.value ? replyPicks.value : picks.value
     return askable.value.map((s) => s.id).filter((id) => id === replySeat.value || chosen.includes(id))
@@ -301,7 +306,11 @@ export const useInboxStore = defineStore('inbox', () => {
         if (here) openChat(pid, next)
         return
       }
-      if (here) await loadChat(id, false)
+      if (here) {
+        await loadChat(id, false)
+        // The person's own message is shown even when they were reading history.
+        if (openKey() === key) intend('reset')
+      }
     } catch (error) { sendResult.value = (error as Error).message }
     finally { sending.value = false }
   }

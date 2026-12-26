@@ -374,11 +374,11 @@ function leave() {
               :class="s.status === 'active' || s.status === 'running' || s.status === 'idle' ? 'on' : 'away'"
             />
             <span class="flex min-w-0 flex-1 flex-col">
-              <strong class="text-sm text-highlighted">{{ s.label }}</strong>
-              <span class="text-xs break-all text-muted">{{ [s.statusText, s.pendingText].filter(Boolean).join(' · ') }}</span>
+              <strong class="text-sm wrap-anywhere text-highlighted">{{ s.label }}</strong>
+              <span class="text-xs wrap-anywhere text-muted">{{ [s.statusText, s.pendingText].filter(Boolean).join(' · ') }}</span>
               <span
                 v-if="s.error"
-                class="text-xs break-all text-error"
+                class="text-xs wrap-anywhere text-error"
               >{{ s.error }}</span>
             </span>
             <UButton

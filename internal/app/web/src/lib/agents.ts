@@ -16,7 +16,7 @@ export const AGENT_STATUS_VERSION = '0.6.42'
 // agent's own, and waiting for its subagents or for a free slot.
 export const BUSY_STATES = ['thinking', 'edit', 'command', 'read', 'waiting', 'subagents', 'queued']
 // States of an agent open but doing nothing (a yellow dot).
-const IDLE_STATES = ['idle', 'paused', 'needs_human']
+const IDLE_STATES = ['idle', 'paused']
 // States with no time worth showing (it would be a pause's or an old turn's).
 const TIMELESS = ['paused', 'stopped', 'off', 'needs_human']
 
@@ -45,6 +45,21 @@ export function seatStatusText(seat: SeatView): string {
   return seat.joined ? t('project.agents.joined') + ' · ' + status : status
 }
 
+// SEAT_STATE is a seat's status as an agent's state (AgentStatus.state).
+const SEAT_STATE: Record<string, string> = {
+  running: 'thinking', active: 'thinking', idle: 'idle', closed: 'off', stopped: 'stopped', busy: 'idle', needs_human: 'needs_human', paused: 'paused',
+}
+export function seatState(seat: SeatView): string { return SEAT_STATE[seat.status] || 'idle' }
+
+// seatWaits: a question to the seat stays queued until a person acts.
+export function seatWaits(seat: SeatView): boolean { return seat.status === 'stopped' || (!!seat.joined && seat.status === 'closed') }
+
+// seatProblem says in two words why a seat may not answer, "" when it will.
+export function seatProblem(seat: SeatView): string {
+  if (seat.joined && seat.status === 'closed') return t('inbox.agents.unreachable')
+  return ['needs_human', 'stopped', 'paused'].includes(seat.status) ? t('inbox.agents.doing.' + seat.status) : ''
+}
+
 // agentName: a seat by its label, a session by its provider; this computer's
 // as «Мой …», another member's with the member's name first.
 export function agentName(agent: AgentStatus, member: string, self: boolean): string {
@@ -61,9 +76,11 @@ export function agentStateText(agent: AgentStatus): string {
   return verb + ' · ' + (agent.state === 'subagents' ? String(subs) : counted(SUBAGENTS, subs))
 }
 
-// The row's dot, one of three: running (green: at work, or its subagents
-// are), idle (yellow: open but doing nothing), off (grey: no session open).
+// The row's dot: needs_human (it stands until a person acts), running (green:
+// at work, or its subagents are), idle (yellow: open but doing nothing), off
+// (grey: no session open).
 export function agentDot(state: string): string {
+  if (state === 'needs_human') return state
   if (BUSY_STATES.includes(state)) return 'running'
   if (IDLE_STATES.includes(state)) return 'idle'
   return 'off'
@@ -79,9 +96,11 @@ export function activityDot(cls: string): string {
 // under one name, shown by the most active of them.
 export interface AgentGroup { name: string; agent: AgentStatus; sessions: number }
 
-// rank orders states by how active they are: the main agent at work first,
-// then waiting for its subagents or a slot, then open and idle, then off.
+// rank orders states: one that needs a person first, then by how active they
+// are: the main agent at work, waiting for its subagents or a slot, open and
+// idle, off.
 function rank(state: string): number {
+  if (state === 'needs_human') return 5
   if (state === 'subagents' || state === 'queued') return 3
   if (BUSY_STATES.includes(state)) return 4
   return IDLE_STATES.includes(state) ? 1 : 0
@@ -161,10 +180,12 @@ export function olderPeerNote(name: string): string {
   return fmt('inbox.agents.old_peer', { name, v: AGENT_STATUS_VERSION })
 }
 
-// The toolbar dot: the worst state of all rows — grey (off) when any agent
-// has no session open, else yellow (idle) when any is idle, else green.
+// The toolbar dot: the worst state of all rows — needs_human when any agent
+// needs a person, grey (off) when any has no session open, else yellow (idle)
+// when any is idle, else green.
 export function worstState(dots: string[]): string {
   if (!dots.length) return 'none'
+  if (dots.includes('needs_human')) return 'needs_human'
   if (dots.includes('off')) return 'off'
   if (dots.includes('idle')) return 'idle'
   return 'working'

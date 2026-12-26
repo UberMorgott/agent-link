@@ -539,6 +539,9 @@ describe('the open chat', () => {
     Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
     Object.defineProperty(list, 'clientHeight', { configurable: true, value: 100 })
     Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 20500 })
+    const scrollTo = (v: number) => { top = v; list.dispatchEvent(new Event('scroll')) }
+    scrollTo(20400)
+    scrollTo(45)
     chats[group]!.items[20] = { ...chats[group]!.items[20]!, body: 'edited' }
     await inbox.loadChat(group, false)
     await settle()
@@ -547,7 +550,7 @@ describe('the open chat', () => {
     expect(document.activeElement).toBe(body)
     expect(body.selectionStart).toBe(3)
     expect(top).toBe(45)
-    top = 20400
+    scrollTo(20400)
     chats[group]!.items.push({ id: 'm205', seq: 207, from: 'bob', direction: 'in', body: 'new', created_at: iso(base + 300000) })
     await inbox.loadChat(group, false)
     await settle()

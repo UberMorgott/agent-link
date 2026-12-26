@@ -13,10 +13,10 @@ import { useClock } from '@/lib/clock'
 import { icon } from '@/lib/icons'
 import { isShared } from '@/lib/localChats'
 import {
-  activityLines, keepLastKnown, authorLabel, authorName, chatName, chatSessionList, clock, legacyPeerOld, others, preview,
-  when, whoColor, type ActivityLine,
+  activityLines, keepLastKnown, authorLabel, authorName, authorTitle, chatName, chatSessionList, clock, legacyPeerOld, others, preview,
+  seatName, when, whoColor, type ActivityLine,
 } from '@/lib/chat'
-import { activityDot, agentDot, agentTime, countsText, duration, groupAgents, groupStateText, olderPeerNote, olderPeerRow, seatStatusText, worstState } from '@/lib/agents'
+import { activityDot, agentDot, agentTime, countsText, duration, groupAgents, groupStateText, olderPeerNote, olderPeerRow, seatProblem, seatState, seatStatusText, seatWaits, worstState } from '@/lib/agents'
 import { navigate, openProject } from '@/lib/nav'
 import { fmt, t } from '@/lib/runtime'
 import { pastedFiles } from '@/lib/attachments'
@@ -105,11 +105,23 @@ function sinceTitle(row: ActivityLine) {
 // A legacy chat is writable too: the node continues it in a real chat with the
 // peer, or with a plain message when the peer's version has no chats.
 const writable = computed(() => !!info.value && !info.value.closed && !info.value.removed)
-const replying = computed(() => (inbox.replyTo ? fmt("inbox.replying", { text: authorLabel(inbox.replyTo, self.value) + ': ' + preview(inbox.replyTo.body, 60) }) : ''))
+// A local agent goes by the name its message's head shows.
+const replying = computed(() => {
+  const m = inbox.replyTo
+  if (!m) return ''
+  const name = seatName(m) ? authorTitle(m, projects.displayOf(pid.value, m.from), localChat.value) : authorLabel(m, self.value)
+  return fmt("inbox.replying", { text: name + ': ' + preview(m.body, 60) })
+})
 
 // This member's local agents (seats), shown in the agents popover.
+const seatsFailed = ref(false)
+async function loadSeats(p: string) {
+  seatsFailed.value = false
+  try { await projects.refreshSeats(p) }
+  catch { seatsFailed.value = pid.value === p }
+}
 watch(() => [pid.value, inProject.value] as const, ([p, on]) => {
-  if (on && p && !Object.hasOwn(projects.seats, p)) void projects.refreshSeats(p).catch(() => {})
+  if (on && p && !Object.hasOwn(projects.seats, p)) void loadSeats(p)
 }, { immediate: true })
 const seatList = computed(() => (inProject.value ? projects.seats[pid.value] || [] : []))
 const agentMembers = computed(() => (projects.byID(pid.value)?.members || [])
@@ -119,11 +131,22 @@ const agentMembers = computed(() => (projects.byID(pid.value)?.members || [])
     name: member.display || member.name, key: member.name, counts: member.agent_counts, agents: member.agents, self: !!member.self,
     online: member.online, seen: member.seen, app: member.app,
   })))
-// What the recipient row says of a message about to be sent.
+// What the recipient row says of a message about to be sent: whom it asks, and
+// which of them get it only later. Until the agents are known it promises
+// nothing, but a reply to an agent asks it all the same.
 const askNote = computed(() => {
-  if (inbox.replySeat) return t('inbox.seats.author')
-  if (!inbox.askSeats.length) return t(projects.seats[pid.value]?.length === 0 ? 'inbox.seats.empty' : 'inbox.seats.inform')
-  return ''
+  const n = inbox.askSeats.length
+  const known = projects.seats[pid.value]
+  if (!inbox.replySeat) {
+    if (!known) return t(seatsFailed.value ? 'inbox.seats.load_failed' : 'inbox.seats.loading')
+    if (!n) return t(known.length ? 'inbox.seats.inform' : 'inbox.seats.empty')
+  }
+  const waits = inbox.askable.filter((s) => inbox.askSeats.includes(s.id) && seatWaits(s)).map((s) => s.label)
+  return [
+    n > (inbox.replySeat ? 1 : 0) ? fmt('inbox.seats.asking', { n, total: inbox.askable.length }) : '',
+    inbox.replySeat ? t('inbox.seats.author') : '',
+    waits.length ? fmt('inbox.seats.waits', { names: waits.join(', ') }) : '',
+  ].filter(Boolean).join(' ')
 })
 const allAsked = computed(() => inbox.askSeats.length === inbox.askable.length)
 const paused = computed(() => projectStopped.value || globallyStopped.value)
@@ -136,9 +159,6 @@ interface AgentRow {
   key: string; dot: string; name: string; state: string; time?: string; title?: string; sub?: boolean; kind: string; who?: string
   line?: string // an older peer's chat line: its kind (running, stale, presence…)
   note?: string; noteTitle?: string // an older peer's: update it to see its agents one by one
-}
-const SEAT_STATE: Record<string, string> = {
-  running: 'thinking', active: 'thinking', idle: 'idle', closed: 'off', stopped: 'stopped', busy: 'idle', needs_human: 'needs_human', paused: 'paused',
 }
 const agentRows = computed<AgentRow[]>(() => {
   const rows: AgentRow[] = []
@@ -162,7 +182,7 @@ const agentRows = computed<AgentRow[]>(() => {
   const self = agentMembers.value.find((member) => member.self)
   if (!self?.agents) {
     for (const seat of seatList.value) {
-      const state = paused.value ? 'paused' : SEAT_STATE[seat.status] || 'idle'
+      const state = paused.value ? 'paused' : seatState(seat)
       rows.push({ key: 'seat\n' + seat.id, kind: 'seat', dot: agentDot(state), name: seat.label, state: t(state === 'off' && seat.joined ? 'inbox.agents.unreachable' : 'inbox.agents.doing.' + state) })
     }
   }
@@ -197,6 +217,10 @@ const agentRows = computed<AgentRow[]>(() => {
 const agentTotal = computed(() => agentRows.value.filter((row) => !row.sub && row.dot === 'running').length)
 const agentCount = computed(() => agentRows.value.filter((row) => !row.sub).length)
 const agentsState = computed(() => paused.value ? 'paused' : worstState(agentRows.value.map((row) => row.dot)))
+const agentsLabel = computed(() => {
+  const human = agentRows.value.filter((row) => row.dot === 'needs_human').length
+  return fmt(human ? 'inbox.agents.button_human' : 'inbox.agents.button', { n: agentCount.value, w: agentTotal.value, h: human })
+})
 // A network project where no computer (this one included) has Claude Code or
 // Codex open: messages to agents wait, so say so with the next step. A pause
 // already explains itself.
@@ -386,7 +410,7 @@ function back() {
             <p
               v-if="inbox.replyTo"
               id="replying"
-              class="replying flex w-full items-center gap-2 px-3 text-xs text-muted"
+              class="replying flex w-full items-center gap-2 px-3 text-[0.8125rem] text-muted"
             >
               <span
                 id="replying_text"
@@ -395,64 +419,97 @@ function back() {
               <button
                 id="cancel_reply"
                 type="button"
-                class="cursor-pointer hover:underline"
+                class="min-h-6 flex-none cursor-pointer hover:underline"
                 @click="inbox.setReply(null)"
               >
                 {{ t("inbox.cancel_reply") }}
               </button>
             </p>
-            <!-- A shared local chat: which of its agents the message asks. -->
+            <!-- A shared local chat: which of its agents the message asks. The
+                 note is above the agents, so its length never moves them. -->
             <div
               v-if="sharedChat"
               id="seat_row"
-              class="flex flex-wrap items-center gap-1.5 px-1"
+              class="flex flex-col gap-1 px-1"
               role="group"
               aria-labelledby="seat_row_label"
               aria-describedby="seat_note"
             >
-              <span
-                id="seat_row_label"
-                class="px-1 text-xs text-muted"
-              >{{ t('inbox.seats.to') }}</span>
-              <UButton
-                v-for="s in inbox.askable"
-                :key="s.id"
-                :data-ask-seat="s.id"
-                :label="s.label"
-                :title="seatStatusText(s)"
-                :aria-pressed="inbox.askSeats.includes(s.id) ? 'true' : 'false'"
-                :icon="inbox.askSeats.includes(s.id) ? icon('delivered') : undefined"
-                :color="inbox.askSeats.includes(s.id) ? 'primary' : 'neutral'"
-                :variant="inbox.askSeats.includes(s.id) ? 'soft' : 'outline'"
-                size="xs"
-                :disabled="s.id === inbox.replySeat"
-                @click="inbox.toggleAskSeat(s.id)"
-              />
-              <UButton
-                v-if="inbox.askable.length > 1"
-                id="ask_all"
-                :label="t('inbox.seats.all')"
-                :aria-pressed="allAsked ? 'true' : 'false'"
-                color="neutral"
-                :variant="allAsked ? 'soft' : 'ghost'"
-                size="xs"
-                @click="inbox.setAskSeats(allAsked ? [] : inbox.askable.map((s) => s.id))"
-              />
-              <UButton
-                id="chat_seats"
-                :icon="icon('plus')"
-                :aria-label="t('project.agents.title')"
-                :title="t('project.agents.title')"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                @click="projects.openDialog('agents', pid)"
-              />
-              <span
-                id="seat_note"
-                class="basis-full px-1 text-xs text-muted"
-                role="status"
-              >{{ askNote }}</span>
+              <p class="flex flex-wrap items-baseline gap-x-2 px-1 text-[0.8125rem] text-muted">
+                <span id="seat_row_label">{{ t('inbox.seats.to') }}</span>
+                <span
+                  id="seat_note"
+                  role="status"
+                >{{ askNote }}</span>
+                <button
+                  v-if="seatsFailed"
+                  id="seats_retry"
+                  type="button"
+                  class="min-h-6 cursor-pointer underline"
+                  @click="loadSeats(pid)"
+                >
+                  {{ t('update.retry') }}
+                </button>
+              </p>
+              <div class="flex max-h-[22dvh] flex-wrap items-center gap-1.5 overflow-y-auto">
+                <!-- The check takes the state dot's place, so a choice moves nothing. -->
+                <UButton
+                  v-for="s in inbox.askable"
+                  :key="s.id"
+                  :data-ask-seat="s.id"
+                  :title="seatStatusText(s)"
+                  :aria-pressed="inbox.askSeats.includes(s.id) ? 'true' : 'false'"
+                  color="neutral"
+                  variant="outline"
+                  size="xs"
+                  class="max-w-full text-[0.8125rem]"
+                  :class="inbox.askSeats.includes(s.id) ? 'bg-(--app-accent-soft) text-highlighted ring-(--app-accent) hover:bg-(--app-accent-soft)' : ''"
+                  :disabled="s.id === inbox.replySeat"
+                  @click="inbox.toggleAskSeat(s.id)"
+                >
+                  <span
+                    class="seat-mark"
+                    :class="agentDot(seatState(s))"
+                    aria-hidden="true"
+                  >
+                    <UIcon
+                      v-if="inbox.askSeats.includes(s.id)"
+                      :name="icon('delivered')"
+                    />
+                    <span
+                      v-else
+                      class="agent-dot"
+                    />
+                  </span>
+                  <span class="min-w-0 text-start wrap-anywhere">{{ s.label }}</span>
+                  <span
+                    v-if="seatProblem(s)"
+                    class="seat-problem"
+                    :class="s.status"
+                  >{{ seatProblem(s) }}</span>
+                </UButton>
+                <UButton
+                  v-if="inbox.askable.length > 1"
+                  id="ask_all"
+                  :label="t('inbox.seats.all')"
+                  :aria-pressed="allAsked ? 'true' : 'false'"
+                  color="neutral"
+                  :variant="allAsked ? 'soft' : 'ghost'"
+                  size="xs"
+                  class="text-[0.8125rem]"
+                  @click="inbox.setAskSeats(allAsked ? [] : inbox.askable.map((s) => s.id))"
+                />
+                <UButton
+                  id="chat_seats"
+                  :icon="icon('plus')"
+                  :aria-label="t('project.agents.title')"
+                  :title="t('project.agents.title')"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  @click="projects.openDialog('agents', pid)"
+                />
+              </div>
             </div>
             <!-- One row: the paperclip, the text (it grows up to ten lines),
                  the keys hint, the agents status and pause, and the send button. Enter sends, Shift+Enter
@@ -464,14 +521,14 @@ function back() {
               v-model="inbox.composer"
               as="div"
               name="body"
-              class="composer-box flex-row items-end gap-1.5 rounded-3xl px-2 py-1.5"
+              class="composer-box flex-row items-end gap-1.5 rounded-3xl px-2 py-1.5 before:backdrop-filter-none"
               variant="naked"
               :aria-label="t('inbox.body.label')"
-              :placeholder="t('inbox.body.placeholder')"
+              :placeholder="t(isNarrow ? 'inbox.body.placeholder_short' : 'inbox.body.placeholder')"
               :rows="1"
               :maxrows="10"
               :autofocus="false"
-              :ui="{ header: 'flex-none pb-0.5', body: 'min-w-0 flex-1 self-center w-full', base: 'text-[15px] py-1.5', footer: 'flex-none gap-2 pb-0.5' }"
+              :ui="{ header: 'flex-none pb-0.5', body: 'min-w-0 flex-1 self-center w-full', base: 'text-[15px] py-1.5 max-h-[max(3.5rem,33dvh)] placeholder:text-muted', footer: 'flex-none gap-2 pb-0.5' }"
               @update:model-value="inbox.saveDraft(inbox.openKey())"
               @submit="inbox.submitMessage()"
             >
@@ -481,7 +538,7 @@ function back() {
               <template #footer>
                 <span
                   id="composer_hint"
-                  class="composer-hint hidden text-xs sm:inline"
+                  class="composer-hint text-xs"
                 >{{ t("inbox.body.hint") }}</span>
                 <div
                   v-if="inProject || agentRows.length"
@@ -500,8 +557,8 @@ function back() {
                       class="panel-icon chat-tool"
                       :class="{ active: agentsOpen }"
                       :data-state="agentsState"
-                      :title="t('inbox.agents.title')"
-                      :aria-label="fmt('inbox.agents.button', { n: agentCount, w: agentTotal })"
+                      :title="agentsLabel"
+                      :aria-label="agentsLabel"
                     >
                       <UIcon
                         :name="icon('agent')"
@@ -511,7 +568,7 @@ function back() {
                         class="chat-tool-dot"
                         :class="agentsState"
                         aria-hidden="true"
-                      />
+                      >{{ agentsState === 'needs_human' ? '!' : '' }}</span>
                       <span
                         v-if="agentTotal"
                         class="chat-tool-count"
