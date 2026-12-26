@@ -26,6 +26,7 @@ type fakeAPI struct {
 	pin      node.PinSessionRequest
 	discuss  map[string]any
 	join     map[string]string
+	ackAs    string // the session of the last ack
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
@@ -88,6 +89,9 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 			_ = json.NewDecoder(r.Body).Decode(&f.pin)
 			_ = json.NewEncoder(w).Encode(node.PinnedSession{SessionID: f.pin.SessionID, Provider: node.ProviderCodex})
 		case strings.HasSuffix(r.URL.Path, "/ack"):
+			var req node.AckRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			f.ackAs = req.SessionID
 			_ = json.NewEncoder(w).Encode([]node.AckResult{{ID: "m1", Found: true}, {ID: "m2", Found: true}})
 		case r.URL.Path == "/wait" && r.URL.Query().Get("timeout") == "2s":
 			w.WriteHeader(http.StatusNoContent)

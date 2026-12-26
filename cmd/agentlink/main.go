@@ -632,17 +632,9 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 // names sessions of several agents and none is proven to be the caller, it
 // fails rather than speak for another session.
 func joinRequest(ctx context.Context, askKey string) (map[string]string, error) {
-	session, source := agentSessionCtx(ctx)
-	if list := shellSessions(); len(list) > 1 && callClient(ctx) == "" && callSession(ctx) == "" && os.Getenv(envSeat) == "" {
-		own, ok := provenSession(list)
-		if !ok {
-			names := make([]string, len(list))
-			for i, s := range list {
-				names[i] = s.client
-			}
-			return nil, fmt.Errorf("the environment names sessions of several agents (%s) and which of them runs this command cannot be told: use that agent's own agent-link tool (MCP) instead", strings.Join(names, ", "))
-		}
-		session, source = own.id, own.client
+	session, source, err := provenCaller(ctx)
+	if err != nil {
+		return nil, err
 	}
 	agent := ""
 	switch c := agyCaller(ctx); source {
@@ -800,6 +792,37 @@ func provenSession(list []shellSession) (shellSession, bool) {
 		return shellSession{}, false
 	}
 	return list[i], true
+}
+
+// provenCaller is agentSessionCtx, but where the environment names sessions of
+// several agents it is the proven one (provenSession), and an error for none.
+func provenCaller(ctx context.Context) (id, client string, err error) {
+	id, client = agentSessionCtx(ctx)
+	list := shellSessions()
+	if len(list) < 2 || callClient(ctx) != "" || callSession(ctx) != "" || os.Getenv(envSeat) != "" {
+		return id, client, nil
+	}
+	own, ok := provenSession(list)
+	if !ok {
+		names := make([]string, len(list))
+		for i, s := range list {
+			names[i] = s.client
+		}
+		return "", "", fmt.Errorf("the environment names sessions of several agents (%s) and which of them runs this command cannot be told: use that agent's own agent-link tool (MCP) instead", strings.Join(names, ", "))
+	}
+	return own.id, own.client, nil
+}
+
+// callerSession is the session a send or an ack in ctx speaks for: the proven
+// caller's where a Gemini conversation makes it ambiguous (provenCaller), else
+// agentSessionCtx's, as the shells of Claude Code and Codex always had it.
+func callerSession(ctx context.Context) (id string, err error) {
+	if agyShell().Conversation == "" {
+		id, _ = agentSessionCtx(ctx)
+		return id, nil
+	}
+	id, _, err = provenCaller(ctx)
+	return id, err
 }
 
 // callSessionKey is the context key of the Codex thread that makes an MCP
@@ -971,7 +994,10 @@ func send(ctx context.Context, cfg config.Config, a sendArgs, stdout, stderr io.
 func sendMessage(ctx context.Context, cfg config.Config, a sendArgs, ask []string) (node.Message, error) {
 	var agent, agentType string
 	if a.session == "" {
-		a.session, _ = agentSessionCtx(ctx)
+		var err error
+		if a.session, err = callerSession(ctx); err != nil {
+			return node.Message{}, err
+		}
 		agent, agentType = callOrigin(ctx, a.askKey, a.body, a.bodyFile) // the session's own subagent, if one sends
 	}
 	r := node.SendRequest{To: a.to, Body: a.body, ReplyTo: a.replyTo, ChatID: a.chat, Area: a.area, SessionID: a.session, AgentID: agent, AgentType: agentType, Ask: ask,

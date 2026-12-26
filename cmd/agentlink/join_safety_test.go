@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/UberMorgott/agent-link/internal/node"
 )
 
 // shortWriter takes half of what it is given and reports no error.
@@ -111,4 +113,48 @@ func TestAckOfClaudeSubagentStamped(t *testing.T) {
 			t.Fatalf("%s: agent %q", key, agent)
 		}
 	}
+}
+
+// send and ack speak for a session only when it is the caller's: with a Gemini
+// conversation in an inherited environment it must be proven. The shells of
+// Claude Code and Codex alone speak as before.
+func TestSendAndAckInheritedSession(t *testing.T) {
+	f := newFakeAPI(t)
+	cleanAgentEnv(t)
+	cs := mcpClient(t, f.api) // a client that does not say which agent it is
+	t.Setenv(envClaudeSession, "claude-1")
+	old := callingAgent
+	t.Cleanup(func() { callingAgent = old })
+	check := func(what, client, want string) {
+		t.Helper()
+		callingAgent = func() string { return client }
+		f.send, f.ackAs, f.reqs = node.SendRequest{}, "", nil
+		var out, errw bytes.Buffer
+		code := run([]string{"send", "--to", "b", "--body", "x", "--config", f.cfg}, &out, &errw)
+		_, sendErr := callTool(t, cs, "send", map[string]any{"to": "b", "body": "x"})
+		text, ackErr := callTool(t, cs, "ack", map[string]any{"ids": []string{"m1"}})
+		if want == "" {
+			if code == 0 || !sendErr || !ackErr || len(f.reqs) != 0 || !strings.Contains(errw.String(), "claude, agy") {
+				t.Fatalf("%s: exit %d, %s, ack %s, requests %q", what, code, errw.String(), text, f.reqs)
+			}
+			return
+		}
+		if code != 0 || sendErr || ackErr || f.send.SessionID != want || f.ackAs != want {
+			t.Fatalf("%s: exit %d %s, sent as %q, acked as %q, want %q", what, code, errw.String(), f.send.SessionID, f.ackAs, want)
+		}
+	}
+	check("Claude Code alone", "", "claude-1")
+	t.Setenv(envCodexThread, "codex-1")
+	check("Claude Code and Codex", "", "claude-1")
+	t.Setenv(envCodexThread, "")
+	t.Setenv(envAntigravityConversation, "conv")
+	t.Setenv(envAntigravityRoot, "conv")
+	check("Gemini's shell", hookAgy, "conv")
+	check("Claude Code under Gemini", hookClaude, "claude-1")
+	check("nobody proven", "", "")
+	if text, isErr := callTool(t, cs, "ack", map[string]any{"ids": []string{"m1"}, "session": "mine"}); isErr || f.ackAs != "mine" {
+		t.Fatalf("a session named: %s, acked as %q", text, f.ackAs)
+	}
+	t.Setenv(envClaudeSession, "")
+	check("Gemini alone", "", "conv")
 }

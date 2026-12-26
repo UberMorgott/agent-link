@@ -212,7 +212,10 @@ func newMCPTools(cfg config.Config, fresh func() string) *mcpTools {
 		}
 		session := in.Session
 		if session == "" {
-			session, _ = agentSessionCtx(ctx)
+			var err error
+			if session, err = callerSession(ctx); err != nil {
+				return nil, err
+			}
 		}
 		key, _ := mcpAskKey("ack", args)
 		agent, _ := callOrigin(ctx, key, "", "")
