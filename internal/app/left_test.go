@@ -290,7 +290,8 @@ func TestMoveToLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	kept["orphan joined again"] = move(pid, leftUnknown) // its seat would prove it local
-	if raw, err := os.ReadFile(outside); err != nil || string(raw) != settings.ProjectScopeNetwork {
+	raw, err := os.ReadFile(outside) // #nosec G304 -- a test file
+	if err != nil || string(raw) != settings.ProjectScopeNetwork {
 		t.Fatalf("a note was written to: %q, %v", raw, err)
 	}
 	if s := sweepAt(t, a, now, now.Add(leftKeptFor+time.Hour)); s != (leftSweep{shared: 1, unsure: 3}) {
