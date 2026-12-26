@@ -482,7 +482,7 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 		d.Reason = "не удалось проверить, не открыт ли сеанс в другом окне — получит, когда это станет ясно"
 	case busy:
 		d.Reason = "сеанс открыт в приложении агента"
-	case c.Fails > 0:
+	case !c.RetryAt.IsZero():
 		d.Reason = "запуск не удался, будет повтор"
 	default:
 		d.Reason = "ждёт запуска агента"

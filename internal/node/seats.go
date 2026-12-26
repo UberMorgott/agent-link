@@ -37,7 +37,8 @@ import (
 //     written since the node's last turn of it, seatOccupied) is not resumed:
 //     two writers of one session. Its messages wait for its hooks (SeatBusy).
 //   - A failed turn is tried again after seatRetry; after the last it waits
-//     for a person (SeatNeedsHuman: a new message or Start).
+//     for a person (SeatNeedsHuman: a new message or Start). An ask its turns
+//     give no reply to spends its own tries only (maxLeaseAttempts).
 //   - Agents asking each other form an automatic chain like any other
 //     (inheritChain; a seat's message continues the one it was asked by):
 //     past MaxAutoDepth a request waits for a person (Paused), so two seats
@@ -86,7 +87,8 @@ type Seat struct {
 	// its turn gave no reply to goes to the end (endTurn).
 	Pending []SeatPending `json:"pending,omitempty"`
 	// LastTurn is when the node's last turn of it ended (seatOccupied); Fails
-	// its failed turns in a row, RetryAt when the next is tried (seatRetry).
+	// its failed turns in a row, one that ran but gave no reply (ErrNoReply)
+	// not counted; RetryAt when the next is tried after either (seatRetry).
 	LastTurn time.Time `json:"last_turn,omitempty"`
 	Fails    int       `json:"fails,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitempty"`
@@ -990,7 +992,7 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.getLocked(seat)
-	if s == nil || st.run[s.ID] != nil || s.Fails == 0 && !failed {
+	if s == nil || st.run[s.ID] != nil || s.RetryAt.IsZero() && !failed {
 		return SeatAskState{}
 	}
 	out := SeatAskState{Error: st.errs[s.ID]}
@@ -1419,7 +1421,7 @@ func (n *Node) seatsDue(ctx context.Context, now time.Time) {
 	var due []Seat
 	for _, s := range st.seats {
 		if s.Joined || s.Stopped || st.deferred[s.ID] || st.run[s.ID] != nil || (len(s.Pending) == 0 && (s.SessionID != "" || s.Dormant)) || (s.SessionID != "" && live[s.SessionID]) ||
-			s.needsHuman() || (s.Fails > 0 && now.Before(s.RetryAt)) {
+			s.needsHuman() || now.Before(s.RetryAt) {
 			continue
 		}
 		c := *s
@@ -1786,7 +1788,8 @@ func (n *Node) claimTurn(ctx context.Context, seat string, msgs []UnreadMessage,
 // endTurn records the end of the node's turn of seat: its messages msgs leave
 // the turn's claim (acknowledged by the caller when it succeeded), and a
 // failure (err, not a stop) counts toward seatRetry. The asks missing a reply
-// go behind what waits now, and ahead of what comes later.
+// go behind what waits now, and ahead of what comes later; their tries are
+// bounded each by its lease (maxLeaseAttempts), not by the seat's failures.
 func (n *Node) endTurn(seat string, msgs []UnreadMessage, missing []string, err error, stopped bool) {
 	st := n.seats
 	st.mu.Lock()
@@ -1812,6 +1815,9 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, missing []string, err 
 		switch {
 		case err == nil:
 			s.Fails, s.RetryAt = 0, time.Time{}
+		case len(missing) > 0: // the provider works; at most one ask per turn (seatBatch)
+			l, _ := n.leases.get(leaseKey(seat, missing[0]))
+			s.Fails, s.RetryAt = 0, time.Now().UTC().Add(seatRetry[min(max(l.Attempts, 1), len(seatRetry))-1])
 		case !stopped:
 			s.Fails++
 			if !s.needsHuman() {
@@ -1995,8 +2001,8 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 
 // ErrNoReply: a seat's turn succeeded but gave no reply to a message that
 // asked it (no agentlink send reply, no final answer): the message stays
-// pending, the turn counts as failed (seatRetry) and a discuss waiting for it
-// learns why (SeatAsk).
+// pending, is tried again (endTurn) and a discuss waiting for it learns why
+// (SeatAsk).
 var ErrNoReply = errors.New("the agent's turn ended without a reply")
 
 // reasonNoReply ends the lease of an ask its seat's turn did not reply to.

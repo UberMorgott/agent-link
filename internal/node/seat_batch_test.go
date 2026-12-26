@@ -149,6 +149,62 @@ func TestSeatUnansweredAskRetriedAmongNew(t *testing.T) {
 	}
 }
 
+// Asks without a reply spend their own tries, not the seat's: a good ask
+// queued behind more of them than seatRetry has tries still runs, then each of
+// them until its lease is spent; only then does the seat wait for a person. A
+// provider failure among them is the seat's first.
+func TestSeatUnansweredAsksTripNoBreaker(t *testing.T) {
+	l := &seatLauncher{}
+	a := seatNode(t, t.TempDir(), t.TempDir(), l)
+	_, codex := addSeats(t, a)
+	chat := newChat(t, a)
+	var mutes []string
+	for i := range len(seatRetry) + 1 {
+		mutes = append(mutes, askSeat(t, a, chat, codex.ID, fmt.Sprintf("ask-mute-%d", i)).ID)
+	}
+	good := askSeat(t, a, chat, codex.ID, "ask-good")
+	during := func(spec LaunchSpec) {
+		if strings.Contains(spec.Prompt, "ask-good") {
+			spec.Answer("good answer")
+			return
+		}
+		spec.Answer("")
+	}
+	l.set(nil, during)
+	next := func() { seatPass(t, a, l, seatByLabel(t, a, "Codex").RetryAt.Add(time.Second)) }
+	for i := range mutes {
+		next()
+		s := seatByLabel(t, a, "Codex")
+		if d := s.RetryAt.Sub(s.LastTurn); s.Status == SeatNeedsHuman || d < seatRetry[0]-time.Second || d > seatRetry[0]+time.Second {
+			t.Fatalf("after unanswered ask %d: retry after %v, %+v", i+1, d, s)
+		}
+	}
+	l.set(errors.New("boom"), nil)
+	next()
+	if s := seatByLabel(t, a, "Codex"); s.Fails != 1 || s.Status == SeatNeedsHuman {
+		t.Fatalf("after the first provider failure %+v", s)
+	}
+	l.set(nil, during)
+	next()
+	if got := replies(t, a, chat, good.ID); len(got) != 1 || got[0].Body != "good answer" {
+		t.Fatalf("replies %+v", got)
+	}
+	for range (maxLeaseAttempts - 1) * len(mutes) {
+		if s := seatByLabel(t, a, "Codex"); s.Status == SeatNeedsHuman {
+			t.Fatalf("waits for a person too early: %+v", s)
+		}
+		next()
+	}
+	if s := seatByLabel(t, a, "Codex"); s.Status != SeatNeedsHuman || len(s.Pending) != len(mutes) {
+		t.Fatalf("with every ask spent %+v", s)
+	}
+	for _, id := range mutes {
+		if v, _ := a.leases.get(leaseKey(codex.ID, id)); !v.Failed || v.Attempts != maxLeaseAttempts {
+			t.Fatalf("lease %+v", v)
+		}
+	}
+}
+
 // A seat that sent its reply before its launcher failed is not run again for
 // that ask, however its turn ended.
 func TestSeatRepliedBeforeFailureNotRetried(t *testing.T) {
