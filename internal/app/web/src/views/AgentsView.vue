@@ -2,17 +2,17 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import UIcon from '@nuxt/ui/components/Icon.vue'
 import USkeleton from '@nuxt/ui/components/Skeleton.vue'
-import { when } from '@/lib/chat'
+import { seatStatusText } from '@/lib/agents'
+import { providerName, when } from '@/lib/chat'
 import { icon } from '@/lib/icons'
 import { chatLabel, groupLocalChats, liveState, useGraceClock } from '@/lib/localChats'
 import { t } from '@/lib/runtime'
 import { useInboxStore } from '@/stores/inbox'
 import { useProjectsStore } from '@/stores/projects'
 
-// «Мои нейросети»: the local Claude Code <-> Codex chats, a read-only viewer.
-// The agents talk among themselves; a person opens a chat to read it and
-// changes nothing here. A chat shows while it is in use (lib/localChats), as
-// in the sidebar. Network project chats never appear here.
+// «Мои нейросети»: the local chats of Claude Code, Codex and Gemini.
+// A person writes in the shared ones and only reads the private ones. Which
+// show: lib/localChats, as in the sidebar. Network project chats never appear here.
 const projects = useProjectsStore()
 const inbox = useInboxStore()
 const pending = ref(false)
@@ -148,8 +148,8 @@ function open(pid: string) {
                       v-for="seat in row.seats"
                       :key="seat.id"
                       class="rounded-full bg-elevated px-2 py-0.5 text-xs text-muted"
-                      :title="t('project.agents.status.' + seat.status)"
-                    >{{ seat.label || t('settings.handler.' + seat.provider) }} · {{ t('project.agents.status.' + seat.status) }}</span>
+                      :title="seatStatusText(seat)"
+                    >{{ seat.label || providerName(seat.provider) }} · {{ seatStatusText(seat) }}</span>
                   </span>
                 </span>
                 <UIcon

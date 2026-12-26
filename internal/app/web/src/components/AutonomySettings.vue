@@ -19,14 +19,14 @@ const projects = useProjectsStore()
 const MODES: AutonomyMode[] = ['off', 'asked', 'full']
 
 // A project's menu shows its own project; the settings page shows the local
-// folders' chats of «Мои нейросети» (read-only there, so set here), and a
+// folders' chats of «Мои нейросети» (they have no menu, so set here), and a
 // temporary or topic chat only while stopped, to resume it: else it
 // follows its folder's.
 const list = computed(() => (projects.list || []).filter((p) => !p.legacy && p.autonomy &&
   (props.project ? p.id === props.project
     : p.scope === 'local' && (!p.local_chat || !!p.autonomy.stopped))))
 
-// The pause of a local chat's agents: its chat has no composer, so it is here.
+// The pause of a local chat's agents: a private chat has no composer, so it is here.
 async function setStopped(p: ProjectView, on: boolean) {
   busy[p.id] = true
   notes[p.id] = ''

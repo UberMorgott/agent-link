@@ -11,11 +11,12 @@ import ComposerAttachments from '@/components/ComposerAttachments.vue'
 import { isNarrow, useLayout } from '@/layout/composables/layout'
 import { useClock } from '@/lib/clock'
 import { icon } from '@/lib/icons'
+import { isShared } from '@/lib/localChats'
 import {
   activityLines, keepLastKnown, authorLabel, authorName, chatName, chatSessionList, clock, legacyPeerOld, others, preview,
   when, whoColor, type ActivityLine,
 } from '@/lib/chat'
-import { activityDot, agentDot, agentTime, countsText, duration, groupAgents, groupStateText, olderPeerNote, olderPeerRow, worstState } from '@/lib/agents'
+import { activityDot, agentDot, agentTime, countsText, duration, groupAgents, groupStateText, olderPeerNote, olderPeerRow, seatStatusText, worstState } from '@/lib/agents'
 import { navigate, openProject } from '@/lib/nav'
 import { fmt, t } from '@/lib/runtime'
 import { pastedFiles } from '@/lib/attachments'
@@ -47,6 +48,8 @@ const self = computed(() => app.self)
 // only the agents toolbar: their status and the project's pause.
 const inProject = computed(() => !!info.value && !info.value.legacy && pid.value !== 'legacy')
 const localChat = computed(() => inProject.value && projects.byID(pid.value)?.scope === 'local')
+// The agents' private local chat: a person only reads it.
+const sharedChat = computed(() => localChat.value && isShared(projects.byID(pid.value)))
 const projectStopped = computed(() => !!projects.byID(pid.value)?.autonomy?.stopped)
 const globallyStopped = computed(() => !!app.status?.stop_all)
 const pauseBusy = ref(false)
@@ -116,6 +119,13 @@ const agentMembers = computed(() => (projects.byID(pid.value)?.members || [])
     name: member.display || member.name, key: member.name, counts: member.agent_counts, agents: member.agents, self: !!member.self,
     online: member.online, seen: member.seen, app: member.app,
   })))
+// What the recipient row says of a message about to be sent.
+const askNote = computed(() => {
+  if (inbox.replySeat) return t('inbox.seats.author')
+  if (!inbox.askSeats.length) return t(projects.seats[pid.value]?.length === 0 ? 'inbox.seats.empty' : 'inbox.seats.inform')
+  return ''
+})
+const allAsked = computed(() => inbox.askSeats.length === inbox.askable.length)
 const paused = computed(() => projectStopped.value || globallyStopped.value)
 
 // The agents popover: one row per agent — whose it is, what it does now and
@@ -132,6 +142,8 @@ const SEAT_STATE: Record<string, string> = {
 }
 const agentRows = computed<AgentRow[]>(() => {
   const rows: AgentRow[] = []
+  // A joined session out of contact is never started by a question.
+  const joined = new Set(seatList.value.filter((s) => s.joined).map((s) => s.label))
   const covered = new Set<string>()
   const who = (name: string) => whoColor(name, projects.colorOf(pid.value, name))
   for (const member of [...agentMembers.value].sort((a, b) => Number(b.self) - Number(a.self))) {
@@ -143,7 +155,7 @@ const agentRows = computed<AgentRow[]>(() => {
       const { time, title } = agentTime(g.agent, now.value)
       rows.push({
         key: 'agent\n' + member.key + '\n' + g.name, kind: 'agent', dot: agentDot(g.agent.state), name: g.name,
-        state: groupStateText(g), time, title, who: member.self ? undefined : who(member.key),
+        state: g.agent.state === 'off' && joined.has(g.agent.seat || '') ? t('inbox.agents.unreachable') : groupStateText(g), time, title, who: member.self ? undefined : who(member.key),
       })
     }
   }
@@ -151,7 +163,7 @@ const agentRows = computed<AgentRow[]>(() => {
   if (!self?.agents) {
     for (const seat of seatList.value) {
       const state = paused.value ? 'paused' : SEAT_STATE[seat.status] || 'idle'
-      rows.push({ key: 'seat\n' + seat.id, kind: 'seat', dot: agentDot(state), name: seat.label, state: t('inbox.agents.doing.' + state) })
+      rows.push({ key: 'seat\n' + seat.id, kind: 'seat', dot: agentDot(state), name: seat.label, state: t(state === 'off' && seat.joined ? 'inbox.agents.unreachable' : 'inbox.agents.doing.' + state) })
     }
   }
   // A job line (its key starts with the member) is an agent at work; the
@@ -337,10 +349,10 @@ function back() {
 
         <ChatTimeline />
         <div class="chat-column flex flex-none flex-col gap-2 pb-4">
-          <!-- A local Claude/Codex chat is the agents' own: a person reads it,
+          <!-- A private local chat is the agents' own: a person reads it,
                nothing more (no composer, no pause, no reply). -->
           <p
-            v-if="localChat"
+            v-if="localChat && !sharedChat"
             id="chat_readonly"
             class="chat-note flex items-center gap-2 rounded-xl bg-elevated px-4 py-3 text-sm text-muted"
             role="note"
@@ -389,6 +401,59 @@ function back() {
                 {{ t("inbox.cancel_reply") }}
               </button>
             </p>
+            <!-- A shared local chat: which of its agents the message asks. -->
+            <div
+              v-if="sharedChat"
+              id="seat_row"
+              class="flex flex-wrap items-center gap-1.5 px-1"
+              role="group"
+              aria-labelledby="seat_row_label"
+              aria-describedby="seat_note"
+            >
+              <span
+                id="seat_row_label"
+                class="px-1 text-xs text-muted"
+              >{{ t('inbox.seats.to') }}</span>
+              <UButton
+                v-for="s in inbox.askable"
+                :key="s.id"
+                :data-ask-seat="s.id"
+                :label="s.label"
+                :title="seatStatusText(s)"
+                :aria-pressed="inbox.askSeats.includes(s.id) ? 'true' : 'false'"
+                :icon="inbox.askSeats.includes(s.id) ? icon('delivered') : undefined"
+                :color="inbox.askSeats.includes(s.id) ? 'primary' : 'neutral'"
+                :variant="inbox.askSeats.includes(s.id) ? 'soft' : 'outline'"
+                size="xs"
+                :disabled="s.id === inbox.replySeat"
+                @click="inbox.toggleAskSeat(s.id)"
+              />
+              <UButton
+                v-if="inbox.askable.length > 1"
+                id="ask_all"
+                :label="t('inbox.seats.all')"
+                :aria-pressed="allAsked ? 'true' : 'false'"
+                color="neutral"
+                :variant="allAsked ? 'soft' : 'ghost'"
+                size="xs"
+                @click="inbox.setAskSeats(allAsked ? [] : inbox.askable.map((s) => s.id))"
+              />
+              <UButton
+                id="chat_seats"
+                :icon="icon('plus')"
+                :aria-label="t('project.agents.title')"
+                :title="t('project.agents.title')"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                @click="projects.openDialog('agents', pid)"
+              />
+              <span
+                id="seat_note"
+                class="basis-full px-1 text-xs text-muted"
+                role="status"
+              >{{ askNote }}</span>
+            </div>
             <!-- One row: the paperclip, the text (it grows up to ten lines),
                  the keys hint, the agents status and pause, and the send button. Enter sends, Shift+Enter
                  starts a new line; an IME composition and a blank message

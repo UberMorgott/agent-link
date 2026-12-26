@@ -43,8 +43,8 @@ function row(p: ProjectView) {
 }
 const tree = computed(() => (projects.list || []).filter((p) => p.scope !== 'local').map(row))
 
-// Local chats by project, each only while its agents are at work and for a
-// grace after (lib/localChats); the clock moves on when a grace ends.
+// Local chats by project: shared ones always, private ones only while at work
+// and for a grace after (lib/localChats); the clock moves on when a grace ends.
 const now = useGraceClock(() => projects.list || [])
 function localRow(p: ProjectView, group: string): LocalChatRow {
   const lc = p.local_chat

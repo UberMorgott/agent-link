@@ -139,21 +139,36 @@ export interface ChatMessage {
   // ask_seats: the seats of the author's node it asks.
   agent?: AgentRef
   ask_seats?: string[]
+  seat_delivery?: SeatDelivery[]
 }
 
 export interface AgentRef {
   seat?: string
   label?: string
   provider?: string
+  // model, effort: what its turn ran with, when the agent reported them.
+  model?: string
+  effort?: string
+}
+
+// SeatDelivery: how a message of a local chat reached one of its addressees;
+// delivered only on confirmed receipt.
+export interface SeatDelivery {
+  seat: string
+  label: string
+  state: 'queued' | 'delivered' | 'failed'
+  reason?: string
 }
 
 // SeatView is one local agent (seat) of this member in a project
 // (GET projects/{pid}/seats): status active | idle | running | closed | stopped.
 export interface SeatView {
   id: string
-  provider: 'claude' | 'codex'
+  provider: 'claude' | 'codex' | 'agy'
   label: string
   session_id?: string
+  // joined: an open session that joined the chat itself; the app never runs it.
+  joined?: boolean
   status: string
   error?: string
   pending?: { id: string; ask?: boolean }[]
@@ -281,10 +296,10 @@ export interface LocalChatOwner {
   session: string
   agent?: string
   agent_type?: string
-  provider?: string // claude | codex
+  provider?: string // claude | codex | agy
 }
 
-// LocalChatView (internal/app/localchats.go): a local Claude/Codex chat.
+// LocalChatView (internal/app/localchats.go): a local agents' chat.
 // live: a caller waits or a turn runs or is queued; live_ended_at: when it last
 // stopped being live (absent while live, or never live). retired: its
 // owner ended and only an unread reply holds it (never live, never listed in

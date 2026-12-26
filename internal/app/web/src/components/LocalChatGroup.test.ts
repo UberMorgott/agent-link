@@ -18,12 +18,12 @@ function chat(id: string, of: string, lc: Partial<LocalChatView>): ProjectView {
 }
 
 describe('local chats grouping', () => {
-  it('keeps every local chat only while live or within the grace after it, or while kept', () => {
+  it('always keeps a shared chat, a temporary one only while live, within the grace after it, or while kept', () => {
     const ago = (ms: number) => new Date(NOW - ms).toISOString()
     const list = [
       project('SITE', 'Сайт', { live: true }),
       project('IDLE', 'Старый', { live: false, live_ended_at: ago(10 * 60_000) }),
-      project('KEPT', 'Непрочитанный', { live: false, live_ended_at: ago(10 * 60_000) }),
+      chat('kept', 'SITE', { live: false, live_ended_at: ago(10 * 60_000) }),
       project('BUSY', 'Занятой', { live: true, waiting: true }),
       chat('live', 'SITE', { live: true }),
       // Its owner session is open, but nothing runs: not live, and never was.
@@ -34,13 +34,13 @@ describe('local chats grouping', () => {
       chat('loose', '', { scope: 'folderless_temporary', live: true }),
       chat('retired', 'SITE', { live: false, retired: true, live_ended_at: ago(5_000) }),
     ]
-    const keep = (p: ProjectView) => p.id === 'KEPT'
+    const keep = (p: ProjectView) => p.id === 'kept'
     const groups = groupLocalChats(list, NOW, keep)
-    // An idle folder's project chat leaves like any other; an unread (kept) one and a busy one stay.
-    expect(groups.map((g) => g.key)).toEqual(['BUSY', 'KEPT', 'SITE', NO_PROJECT])
-    expect(groups[2]!.items.map((p) => p.id).sort()).toEqual(['SITE', 'just_ended', 'live'])
+    // An idle folder's project chat and an idle shared topic stay; a private chat leaves.
+    expect(groups.map((g) => g.key)).toEqual(['BUSY', 'SITE', 'IDLE', NO_PROJECT])
+    expect(groups[1]!.items.map((p) => p.id).sort()).toEqual(['SITE', 'just_ended', 'kept', 'live', 'topic'])
     // After the grace the chat that just ended leaves too.
-    expect(groupLocalChats(list, NOW + 30_000, keep).find((g) => g.key === 'SITE')!.items.map((p) => p.id)).toEqual(['SITE', 'live'])
+    expect(groupLocalChats(list, NOW + 30_000, keep).find((g) => g.key === 'SITE')!.items.map((p) => p.id).sort()).toEqual(['SITE', 'kept', 'live', 'topic'])
   })
 
   it('names what is at work: a waiting caller, a running turn, or nothing', () => {
@@ -99,8 +99,8 @@ describe('local chats sidebar', () => {
     expect(tree.querySelector('[data-group="SHOP_LOCAL"]')).toBeNull()
     expect(tree.querySelector(':scope > [data-project="SHOP_LOCAL"]')).not.toBeNull()
     expect(tree.querySelector('[data-project="c3"]')).toBeNull()
-    // An idle folder's project chat is not listed; a person reads along, so no row has a menu.
-    expect(tree.querySelector('[data-project="IDLE_LOCAL"]')).toBeNull()
+    // An idle folder's project chat is listed too; no row has a menu.
+    expect(tree.querySelector('[data-project="IDLE_LOCAL"]')).not.toBeNull()
     expect(tree.querySelector('.project-more')).toBeNull()
 
     // The chat comes back once someone is in it again.

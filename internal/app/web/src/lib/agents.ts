@@ -4,9 +4,9 @@
 // counts alone: one row per member then («2 агента Codex · на связи») with a
 // note to update it.
 
-import { clock } from '@/lib/chat'
+import { clock, providerName as knownProvider } from '@/lib/chat'
 import { fmt, t } from '@/lib/runtime'
-import type { AgentCounts, AgentStatus } from '@/types'
+import type { AgentCounts, AgentStatus, SeatView } from '@/types'
 
 // AGENT_STATUS_VERSION: the first app release whose node reports its agents one
 // by one (node.CapAgentStatus, agent-status-v1); an older peer sends counts alone.
@@ -35,9 +35,14 @@ export function counted(forms: Forms, n: number, vars: Record<string, string | n
 }
 
 export function providerName(provider: string): string {
-  if (provider === 'claude') return 'Claude'
-  if (provider === 'codex') return 'Codex'
-  return provider || t('inbox.activity.other')
+  return knownProvider(provider) || t('inbox.activity.other')
+}
+
+// seatStatusText: a seat's status; a joined one is a person's open session,
+// which the app never starts, so without contact its messages wait.
+export function seatStatusText(seat: SeatView): string {
+  const status = t('project.agents.status.' + (seat.joined && seat.status === 'closed' ? 'away' : seat.status))
+  return seat.joined ? t('project.agents.joined') + ' · ' + status : status
 }
 
 // agentName: a seat by its label, a session by its provider; this computer's
