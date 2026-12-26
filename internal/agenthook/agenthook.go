@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -147,9 +148,19 @@ func Handlers(client, exe, ev string) []Handler {
 	return out
 }
 
+// ownName are the file names agentlink was released under (selfupdate.AssetName,
+// agentlink-tray), also with a version, and the copies a browser or Explorer
+// makes of them ("agentlink (1).exe", "agentlink - Copy.exe").
+var ownName = regexp.MustCompile(`(?i)^agentlink(-tray|-(windows|linux|darwin)-(amd64|arm64))?([-_ ]?v?\d+\.\d+\.\d+)?` +
+	`( [-—] (copy|копия))?( ?\(\d+\))?(\.exe|\.cmd)?$`)
+
+// shellWord is one word of a shell command; double quotes hold spaces in it.
+var shellWord = regexp.MustCompile(`(?:"[^"]*"|[^\s"])+`)
+
 // isAgentlink reports whether a hook handler runs `agentlink hook client`, as
-// Handlers writes it or the plugin's launcher does: exactly that program and
-// those arguments. own is the path of an agentlink a person may have renamed.
+// Handlers writes it or the plugin's launcher does (through cmd): exactly that
+// program and those arguments. own is the path of an agentlink a person may
+// have renamed.
 func isAgentlink(handler json.RawMessage, client, own string) bool {
 	var h struct {
 		Command string   `json:"command"`
@@ -158,22 +169,24 @@ func isAgentlink(handler json.RawMessage, client, own string) bool {
 	if json.Unmarshal(handler, &h) != nil {
 		return false
 	}
-	exe, args := h.Command, h.Args
-	if len(args) == 0 { // a shell command: a path with spaces is quoted (Entry)
-		var rest string
-		if quoted, ok := strings.CutPrefix(exe, `"`); ok {
-			exe, rest, _ = strings.Cut(quoted, `"`)
-		} else {
-			exe, rest, _ = strings.Cut(exe, " ")
+	words := append([]string{h.Command}, h.Args...)
+	if len(h.Args) == 0 { // a shell command: a path with spaces is quoted (Entry)
+		words = shellWord.FindAllString(h.Command, -1)
+		for i, w := range words {
+			words[i] = strings.ReplaceAll(w, `"`, "")
 		}
-		args = strings.Fields(rest)
 	}
-	if !slices.Equal(args, []string{"hook", client}) && !slices.Equal(args, []string{"hook", client, WaitArg}) {
+	if len(words) > 0 && slices.Contains([]string{"cmd", "cmd.exe"}, strings.ToLower(words[0])) {
+		words = words[1:]
+		for len(words) > 0 && slices.Contains([]string{"/d", "/c", "call"}, strings.ToLower(words[0])) {
+			words = words[1:]
+		}
+	}
+	if len(words) == 0 || !slices.Equal(words[1:], []string{"hook", client}) && !slices.Equal(words[1:], []string{"hook", client, WaitArg}) {
 		return false
 	}
-	return slices.ContainsFunc([]string{"agentlink", "agentlink.exe", "agentlink.cmd", baseName(own)}, func(name string) bool {
-		return strings.EqualFold(baseName(exe), name)
-	})
+	name := baseName(words[0])
+	return ownName.MatchString(name) || strings.EqualFold(name, baseName(own))
 }
 
 // baseName is the file name of path, whichever slashes it has.

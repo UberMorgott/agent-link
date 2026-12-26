@@ -256,21 +256,34 @@ func TestExcludeFromGit(t *testing.T) {
 func TestOwnHandlersOnly(t *testing.T) {
 	for _, client := range []string{Claude, Codex, Agy} {
 		for handler, own := range map[string]bool{
-			`{"command":"C:/a b/agentlink.exe","args":["hook","CLIENT"]}`:                true,
-			`{"command":"C:\\x\\AgentLink.exe","args":["hook","CLIENT","--wait"]}`:       true,
-			`{"command":"C:/x/agentlink.exe hook CLIENT"}`:                               true,
-			`{"command":"\"C:/a b/agentlink.exe\" hook CLIENT"}`:                         true,
-			`{"command":"\"${PLUGIN_ROOT}/bin/agentlink\" hook CLIENT"}`:                 true,
-			`{"command":"\"${PLUGIN_ROOT}/bin/agentlink.cmd\" hook CLIENT"}`:             true,
-			`{"command":"\"C:/a b/agentlink (1).exe\" hook CLIENT"}`:                     true, // the installed program's own name
-			`{"command":"C:/x/agentlink-monitor.exe hook CLIENT"}`:                       false,
-			`{"command":"C:/x/agentlink-monitor.exe","args":["hook","CLIENT"]}`:          false,
-			`{"command":"C:/agentlink/other.exe hook CLIENT"}`:                           false,
-			`{"command":"C:/x/agentlink.exe hook CLIENT-extra"}`:                         false,
-			`{"command":"C:/x/agentlink.exe hook CLIENT && mine.exe"}`:                   false,
-			`{"command":"C:/x/agentlink.exe","args":["webhook","CLIENT"]}`:               false,
-			`{"command":"node log.js C:/x/agentlink.exe hook CLIENT"}`:                   false,
-			`{"command":"C:/x/agentlink.exe","args":["hook","CLIENT","--event","mine"]}`: false,
+			`{"command":"C:/a b/agentlink.exe","args":["hook","CLIENT"]}`:                                      true,
+			`{"command":"C:\\x\\AgentLink.exe","args":["hook","CLIENT","--wait"]}`:                             true,
+			`{"command":"C:/x/agentlink.exe hook CLIENT"}`:                                                     true,
+			`{"command":"\"C:/a b/agentlink.exe\" hook CLIENT"}`:                                               true,
+			`{"command":"\"${PLUGIN_ROOT}/bin/agentlink\" hook CLIENT"}`:                                       true,
+			`{"command":"\"${PLUGIN_ROOT}/bin/agentlink.cmd\" hook CLIENT"}`:                                   true,
+			`{"command":"\"C:/a b/agentlink (1).exe\" hook CLIENT"}`:                                           true, // the installed program's own name
+			`{"command":"\"C:/a b/agentlink (12).exe\" hook CLIENT"}`:                                          true, // a browser's copies
+			`{"command":"C:/x/agentlink(2).exe hook CLIENT"}`:                                                  true,
+			`{"command":"C:/x/agentlink - Copy (2).exe","args":["hook","CLIENT"]}`:                             true, // Explorer's
+			`{"command":"C:/x/agentlink — копия.exe","args":["hook","CLIENT","--wait"]}`:                       true,
+			`{"command":"C:/x/agentlink-tray.exe hook CLIENT"}`:                                                true, // older releases, other platforms
+			`{"command":"/opt/agentlink-linux-arm64 hook CLIENT"}`:                                             true,
+			`{"command":"C:/x/agentlink-v0.6.87.exe hook CLIENT"}`:                                             true,
+			`{"command":"C:/O'Brien/agentlink.exe hook CLIENT"}`:                                               true,
+			`{"command":"cmd","args":["/d","/c","${CLAUDE_PLUGIN_ROOT}\\bin\\agentlink.cmd","hook","CLIENT"]}`: true, // the plugin's
+			`{"command":"cmd.exe /d /c call \"${PLUGIN_ROOT}/bin/agentlink.cmd\" hook CLIENT"}`:                true,
+			`{"command":"cmd /c mine.cmd C:/x/agentlink.exe hook CLIENT"}`:                                     false,
+			`{"command":"C:/x/agentlink (1)-monitor.exe","args":["hook","CLIENT"]}`:                            false,
+			`{"command":"C:/x/myagentlink.exe hook CLIENT"}`:                                                   false,
+			`{"command":"C:/x/agentlink-monitor.exe hook CLIENT"}`:                                             false,
+			`{"command":"C:/x/agentlink-monitor.exe","args":["hook","CLIENT"]}`:                                false,
+			`{"command":"C:/agentlink/other.exe hook CLIENT"}`:                                                 false,
+			`{"command":"C:/x/agentlink.exe hook CLIENT-extra"}`:                                               false,
+			`{"command":"C:/x/agentlink.exe hook CLIENT && mine.exe"}`:                                         false,
+			`{"command":"C:/x/agentlink.exe","args":["webhook","CLIENT"]}`:                                     false,
+			`{"command":"node log.js C:/x/agentlink.exe hook CLIENT"}`:                                         false,
+			`{"command":"C:/x/agentlink.exe","args":["hook","CLIENT","--event","mine"]}`:                       false,
 		} {
 			raw := strings.ReplaceAll(handler, "CLIENT", client)
 			if got := isAgentlink(json.RawMessage(raw), client, `C:\a b\agentlink (1).exe`); got != own {
@@ -301,11 +314,19 @@ func TestInstallKeepsLookalikes(t *testing.T) {
 		if _, err := Install(path, client, `C:\y\agentlink.exe`); err != nil {
 			t.Fatal(err)
 		}
+		if data, _ := os.ReadFile(filepath.Clean(path)); strings.Contains(string(data), "agentlink (1).exe") || !strings.Contains(string(data), "C:/y/agentlink.exe") {
+			t.Fatalf("%s: the handler of the old name stays:\n%s", client, data)
+		}
+		if _, err := Install(path, client, `C:\y\agentlink (1).exe`); err != nil { // Remove, run by another name, takes it too
+			t.Fatal(err)
+		}
 		if _, err := Remove(path, client); err != nil {
 			t.Fatal(err)
 		}
 		if data, _ := os.ReadFile(filepath.Clean(path)); strings.Count(string(data), "agentlink-monitor.exe hook "+client) != 1 {
 			t.Fatalf("%s: a foreign handler was removed:\n%s", client, data)
+		} else if strings.Contains(string(data), "C:/y/agentlink") {
+			t.Fatalf("%s: agentlink's own handler outlives a remove:\n%s", client, data)
 		}
 	}
 }
