@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/UberMorgott/agent-link/internal/testenv"
 	"go.uber.org/goleak"
 )
 
 func TestMain(m *testing.M) {
 	clearAgentEnv()
-	goleak.VerifyTestMain(m)
+	goleak.VerifyTestMain(m, goleak.Cleanup(testenv.Isolate()))
 }
 
 // clearAgentEnv keeps the tests hermetic: the agent session that runs go test
