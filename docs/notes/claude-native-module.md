@@ -48,7 +48,7 @@ Everything below describes a session with the switch on.
 | Ack | first chunk of a `turn.step` of the carrying turn → `POST /ack` | |
 | Not read | `turn.complete` aborted/error/refusal, a dropped prompt → `POST /release` | `Release`: lease back in retry, claim dropped |
 | Activity | `tool.call` → `POST /sessions/{id}/doing {tool}`, `POST /chats/{id}/activity {tool, input}` | reads the state (`DoingOf`), words the line (`ToolActivity`) |
-| Tools | the nine of `agentlink mcp`, list generated into `hooks/tools.gen.ts` (`TestNativeToolsMatchMCP`) | |
+| Tools | those of `agentlink mcp`, list generated into `hooks/tools.gen.ts` (`TestNativeToolsMatchMCP`) | |
 
 The module words nothing the model reads: every text comes from `POST /render`.
 State that must outlive the module's copy (the engine may replace it mid-session)

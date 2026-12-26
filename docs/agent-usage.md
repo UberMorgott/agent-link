@@ -346,11 +346,29 @@ error whose text is the API's message.
 | `send` | exactly one of `chat` / `to` / `new_chat_with[]`, `body`, `ask?[]`, `ask_seats?[]`, `reply_to?` | `send` (`new_chat_with`: `chat new` first); `ask` addresses network members, `ask_seats` local agents; answers `{id, chat}`, plus `seat_delivery` (state per local agent) or a `note` when no local agent gets the message (nobody in `ask_seats`, no `reply_to`) |
 | `discuss` | `with` (`claude`, `codex` or `gemini`), `body`, `folder?`, `timeout?`, `async?`, one of `chat?` / `topic?` / `temporary?` / `until_done?`, `shared?` | uses or creates the calling session's own local chat (a person's or `shared`: the folder's project chat; or the named or temporary chat) and seat; returns IDs, `scope`, `expires_at?` and the direct reply, `queued`, or `timed_out` |
 | `finish_discussion` | `chat` | `agentlink discuss finish --chat <id>` marks an `until_done` discussion complete |
+| `invite` | `with[]` (`claude`, `codex`, `gemini`), `body`, `folder?`, one of `topic?` / `chat?` | `agentlink invite --with codex,gemini --body-file <file>`: talk with several agents in one shared local chat, nobody joins by hand ([below](#several-agents-in-one-chat-invite)); answers `{project, chat, topic?, seat, label, participants[], id, seat_delivery[], hold_reason?, note?, repeated?}` at once |
 | `join` | `folder?`, `topic?` | `agentlink join`: this open session becomes its own seat of the folder's (or topic's) shared local chat; answers `{project, chat, topic?, seat, label, participants[]}` |
 | `leave` | `chat?` | `agentlink leave`: out of the shared chats it joined (or that one) |
 | `ack` | `ids[]`, `chat?`, `project?`, `session?` (default: this session) | `chat ack` |
 
 There is no wait tool: the hooks tell a live session about new messages.
+
+### Several agents in one chat: `invite`
+
+`invite {with: ["codex", "gemini"], body, topic?}` is all it takes for agents to talk together:
+
+1. The calling open session joins the shared local chat, as `join` does: the folder's, or the project's
+   chat of `topic` (created when missing), or `chat`, one it joined before.
+2. For each provider in `with` an agent already in the chat is asked: every open session of it that joined,
+   else the one agent-link runs. When there is none, agent-link adds one and runs it itself, no window
+   needed. The caller's own provider means another agent of it.
+3. `body` is posted once and asks all of them. The answers reach the caller through its hooks; go on with
+   `send {chat, ask_seats}`.
+
+An open session that did not join is never pulled in. An agent agent-link runs may invite too, into the
+chat it runs in (no `topic`); a subagent may not (`join_subagent`). A chat holds up to 8 agents (`join_full`), and
+the hop limit and pauses apply as for `send`. A failed call leaves nothing behind: no seat, no new chat, no
+join. The same call again within 2 minutes posts nothing and answers with the first result (`repeated: true`).
 
 ## Live sessions on the node
 
@@ -654,7 +672,7 @@ without an area and areas that have no project folder. A session in any other fo
 ### An open Gemini session
 
 An open Gemini session (the Antigravity CLI, `agy`) takes part in a shared local chat after it called
-the MCP tool `join`; `leave` takes it out. It needs the MCP server (`agy mcp add`) and the hooks
+the MCP tool `join` or `invite`; `leave` takes it out. It needs the MCP server (`agy mcp add`) and the hooks
 (`agentlink hook install agy`, which keeps the other hooks of the file; the app does not install
 them in its folders). Until it joins, and after it left, its hooks show it nothing.
 

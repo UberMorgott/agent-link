@@ -366,8 +366,8 @@ type SendResult struct {
 // message, so one that names nobody stays in the history.
 const noteNobody = "ни один агент это сообщение не получит, оно осталось только в истории чата; чтобы его получили, укажите ask_seats (имена или \"all\") или reply_to"
 
-// sendResult describes m, just sent by this node.
-func (n *Node) sendResult(m Message) SendResult {
+// SendResult describes m, just sent by this node, as POST /send answers.
+func (n *Node) SendResult(m Message) SendResult {
 	res := SendResult{Message: m}
 	if m.ChatID == "" || n.cfg.DisableSeats {
 		return res

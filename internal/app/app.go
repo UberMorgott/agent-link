@@ -153,6 +153,8 @@ type App struct {
 	// openAgy is the last registration of each open Gemini session, joined or
 	// not (join.go).
 	openAgy map[string]openAgySession
+	// invites are the latest invite calls (inviteOnce).
+	invites map[inviteKey]*inviteCall
 	// liveCheck: a checkLive is pending (liveChanged).
 	liveCheck atomic.Bool
 }

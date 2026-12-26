@@ -206,6 +206,7 @@ func (a *App) controlAPI() http.Handler {
 	mux.HandleFunc("GET /discuss/reply", a.discussReply)
 	mux.HandleFunc("POST /join", a.join)
 	mux.HandleFunc("POST /leave", a.leaveChat)
+	mux.HandleFunc("POST /invite", a.invite)
 	mux.HandleFunc("POST /send", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Project  string   `json:"project"`

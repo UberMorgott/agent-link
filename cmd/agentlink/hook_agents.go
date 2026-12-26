@@ -75,7 +75,7 @@ type askStamp struct {
 const cliAskKey = "cli"
 
 // cliKey is the key of a shell call of verb without a body to match (join,
-// leave, chat ack: a subagent must not act as its session).
+// leave, invite, chat ack: a subagent must not act as its session).
 func cliKey(verb string) string { return cliAskKey + ":" + verb }
 
 // trackAgent keeps hookState.Live for event of subagent id (type typ): a
@@ -114,14 +114,14 @@ func liveAgentIDs(st hookState) []string {
 }
 
 // askKey is the stamp key of a tool call that asks through agent-link: the
-// agentlink MCP server's send, discuss, join, leave or ack tool (by its input), or
+// agentlink MCP server's send, discuss, join, leave, invite or ack tool (by its input), or
 // a shell command running agentlink with one of them (cliAskKey or cliKey, with
 // its command line).
 func askKey(tool string, input json.RawMessage) (key, cmd string, ok bool) {
 	if strings.HasPrefix(tool, "mcp__") {
 		i := strings.LastIndex(tool, "__")
 		name, server := tool[i+2:], tool[len("mcp__"):i]
-		if !slices.Contains([]string{"send", "discuss", "join", "leave", "ack"}, name) || !strings.HasSuffix(server, mcpServerName) {
+		if !slices.Contains([]string{"send", "discuss", "join", "leave", "invite", "ack"}, name) || !strings.HasSuffix(server, mcpServerName) {
 			return "", "", false
 		}
 		h, ok := inputHash(input)
@@ -145,7 +145,7 @@ func askKey(tool string, input json.RawMessage) (key, cmd string, ok bool) {
 	if len(in.Command) > askStampCmdMax {
 		in.Command = in.Command[:askStampCmdMax]
 	}
-	if verb == "join" || verb == "leave" || verb == "ack" {
+	if verb == "join" || verb == "leave" || verb == "invite" || verb == "ack" {
 		return cliKey(verb), in.Command, true
 	}
 	return cliAskKey, in.Command, true

@@ -87,12 +87,20 @@ function duration(s: string): number | undefined {
   return total
 }
 
-/** main.joinRequest: who joins or leaves a shared chat. */
+/** main.joinRequest: who joins or leaves a shared chat, or invites into it. */
 const speaker = (c: Caller): Record<string, string> => ({
   session_id: c.sessionId,
   source: c.sessionId === '' ? '' : 'claude',
   seat: c.seat,
   agent_id: c.agentId,
+})
+
+/** main.joinPlace: the speaker and the shared chat it names, by folder or topic. */
+const place = (c: Caller, e: Args): Record<string, string> => ({
+  ...speaker(c),
+  folder: str(e.folder) === '' ? '' : abs(c, str(e.folder)),
+  cwd: c.link.folder,
+  topic: str(e.topic),
 })
 
 async function send(n: NodeApi, c: Caller, e: Args): Promise<ToolAnswer> {
@@ -329,13 +337,10 @@ export async function serve(n: NodeApi, c: Caller, name: string, e: Args): Promi
     // An open session joins the shared local chat, or leaves it: the node refuses
     // a subagent, a seat's turn and a job (no session).
     case 'join':
+      return passed(await n.call('POST', '/join', {}, place(c, e)), api)
+    case 'invite':
       return passed(
-        await n.call('POST', '/join', {}, {
-          ...speaker(c),
-          folder: str(e.folder) === '' ? '' : abs(c, str(e.folder)),
-          cwd: c.link.folder,
-          topic: str(e.topic),
-        }),
+        await n.call('POST', '/invite', {}, { ...place(c, e), with: list(e.with), body: str(e.body), chat: str(e.chat) }),
         api,
       )
     case 'leave':

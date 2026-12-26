@@ -171,6 +171,46 @@ export const TOOLS: readonly ToolSpec[] = [
     }
   },
   {
+    "name": "invite",
+    "description": "Talk with several local agents at once: brings Claude Code, Codex and Gemini into one shared local chat with you (topic: the project's shared chat of that name; default: the folder's) and asks them all body. Nobody has to join by hand: you join by this call, an agent already in the chat is asked there, a missing one is started by agent-link itself. Returns at once: chat, id (the message), your seat label, participants (new: added now) and seat_delivery; the answers come to you by themselves. Go on with send {chat, ask_seats: [labels or all]}. From an agent agent-link runs: into its own chat, no topic.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "description": "the message they all get and answer",
+          "type": "string"
+        },
+        "chat": {
+          "description": "a shared local chat you take part in already, instead of topic",
+          "type": "string"
+        },
+        "folder": {
+          "description": "project folder of the chat, default this session's own",
+          "type": "string"
+        },
+        "topic": {
+          "description": "the project's shared chat of this name, created when missing (required outside project folders); default: the folder's shared chat",
+          "type": "string"
+        },
+        "with": {
+          "description": "agents to bring in, one or more of claude, codex, gemini; your own provider means another agent of it",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        }
+      },
+      "required": [
+        "with",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "join",
     "description": "Join the shared local chat of this folder (topic: the project's shared chat of that name) as this open session: Claude Code, Codex and Gemini sessions of this machine talk there, and the person too. Joining again changes nothing. Returns chat, this session's seat label and participants (labels to ask; status closed: out of contact now, its messages wait). Ask with send {chat, ask_seats: [labels or all]}; answer a message with send {chat, reply_to}.",
     "inputSchema": {

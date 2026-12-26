@@ -1,6 +1,6 @@
 ---
 name: agent-link
-description: Talk to local Claude Code, Codex or Gemini in a local project chat, or to other developers in a separate network project chat. Use discuss for "discuss this project with Codex/Claude/Gemini", send for other members, and unread/history when a hook delivers messages.
+description: Talk to local Claude Code, Codex or Gemini in a local project chat, or to other developers in a separate network project chat. Use discuss for "discuss this project with Codex/Claude/Gemini", invite to talk with several of them in one chat, send for other members, and unread/history when a hook delivers messages.
 ---
 
 # agent-link
@@ -66,7 +66,15 @@ to start it.
 - For callers whose task end AgentLink cannot observe, including Antigravity, use `until_done: true`
   on the first `discuss` call for a private task. Save the returned `chat` ID with that task and
   pass `chat: <id>` on every follow-up, including after a pause of several days.
-- `join {folder?, topic?}`: this open session joins the folder's shared local chat (`topic`: the
+- `invite {with: ["codex", "gemini"], body, topic?, chat?, folder?}`: **to talk with several agents at
+  once, call this; nobody has to join by hand**, and never ask the user to open or join windows. You join the
+  folder's shared local chat (`topic`: the project's shared chat of that name, created when missing;
+  `chat`: one you joined already), an agent already there is asked, a missing one is started by
+  agent-link itself, and all of them get `body` in one message. Your own provider in `with` means another agent
+  of it. Returns at once `{chat, id, label, participants, seat_delivery}` (`new: true`: added now); the
+  answers come to you by themselves. Go on with `send {chat, ask_seats: [labels or "all"]}`. An agent
+  agent-link runs invites into its own chat (no `topic`); a subagent cannot invite.
+- `join {folder?, topic?}`: only to enter a chat without asking anyone. This open session joins the folder's shared local chat (`topic`: the
   project's shared chat of that name) as its own seat, beside other open Claude Code, Codex and Gemini
   sessions and the person. Returns `{chat, seat, label, participants}`. Ask with
   `send {chat, ask_seats: [labels or "all"]}`; answer with `send {chat, reply_to}`: a reply asks
@@ -119,6 +127,7 @@ agentlink discuss --with claude --prompt-file question.md --async # post, return
 agentlink discuss --with codex --temporary --body-file q.md # new temporary chat; later: --chat <id>; named: --topic <name>
 agentlink discuss --with codex --until-done --body-file q.md # private task; keep its chat ID
 agentlink discuss --with codex --chat <id> --body-file followup.md
+agentlink invite --with codex,gemini --topic plan --body-file q.md # bring several agents into one shared local chat and ask them all
 agentlink join [--topic <name>]                   # this session joins the shared local chat; agentlink leave takes it out
 agentlink discuss finish --chat <id>              # when the caller has finished the whole task
 agentlink send --chat <local-chat-id> --ask-seat Codex --body-file q.md # ask a local agent in its local chat

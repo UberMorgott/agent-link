@@ -140,7 +140,7 @@ func (a *App) Handler() http.Handler {
 	control := a.controlAPI()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if len(a.routeContexts()) == 0 && r.URL.Path != "/discuss" && r.URL.Path != "/discuss/until-done" &&
-			r.URL.Path != "/discuss/finish" && r.URL.Path != "/join" && r.URL.Path != "/native" &&
+			r.URL.Path != "/discuss/finish" && r.URL.Path != "/join" && r.URL.Path != "/invite" && r.URL.Path != "/native" &&
 			(r.Method != http.MethodPost || r.URL.Path != "/sessions") { // a Gemini session is kept for its join (registerAgy)
 			http.Error(w, notRunning, http.StatusServiceUnavailable)
 			return

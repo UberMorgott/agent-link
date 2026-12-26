@@ -46,6 +46,7 @@ const usage = `usage:
   agentlink send  --config <path> [--to <node|area:NAME>] [--area <name>] (--body-file <path|-> | --body <text>) [--reply-to <id>] [--ask <node,...>] [--project <id>]   (into the one open chat with them; no --to: the only peer; the area defaults to this folder's project)
   agentlink send  --config <path> --chat <id> (--body-file <path|-> | --body <text>) [--ask <node,...>] [--ask-seat <label>] [--reply-to <id>] [--project <id>]   (to every chat participant; --ask: who must answer; --ask-seat: a local agent of this node, repeatable)
   agentlink discuss --with <claude|codex|gemini> (--body-file <path|-> | --body <text>) [--folder <path>] [--chat <id> | --topic <name> | --temporary | --until-done] [--shared] [--timeout 10m] [--async] [--compact]   (message text: a file, never a shell argument with quotes; ask in this session's own local agent chat, separate from network chats; --shared: the folder's shared project chat; --async returns IDs immediately; exit 2 on timeout, 3 when held: no answer comes automatically)
+  agentlink invite --with <claude,codex,gemini> (--body-file <file> | --body <text>) [--topic <name> | --chat <id>] [--folder <path>]   (from an agent session: joins the folder's shared local chat (or the topic's), brings those agents in and asks them all; prints JSON at once, the answers come by hooks)
   agentlink join [--folder <path>] [--topic <name>]   (this open Claude Code, Codex or Gemini session joins the folder's shared local chat, or the project's shared chat of that topic, as its own seat; prints the chat, the seat label and who is there; ask them with send --chat <id> --ask-seat <label|all>)
   agentlink leave [--chat <id>]   (this session leaves the shared local chats it joined, or that one)
   agentlink discuss finish --chat <id>   (release a private discussion created with --until-done once its task is finished)
@@ -64,7 +65,7 @@ const usage = `usage:
   agentlink members --config <path> [--project <id>]   (one JSON line per member, this node first)
   agentlink seats [--project <id>]   (one JSON line per local agent (seat) of this node in the project; send --ask-seat <label> asks one)
   agentlink projects [--config <path>]   (one JSON line per project of the desktop app; online/total count the other members, members lists this node too)
-  agentlink mcp [--config <path>]   (stdio MCP server "agentlink" for an agent session: tools projects, members, seats, chats, history, unread, send, discuss, finish_discussion, join, leave, ack)
+  agentlink mcp [--config <path>]   (stdio MCP server "agentlink" for an agent session: tools projects, members, seats, chats, history, unread, send, discuss, finish_discussion, invite, join, leave, ack)
   agentlink add    --config <path> --addr <ip[:port]> [--project <id>]   (dial a member's address; it spreads to all members)
   agentlink remove --config <path> --name <node> [--project <id>]   (remove a member from the whole network)
   agentlink hook <claude|codex> [--event auto]   (run by an agent's hooks: hands the session the new messages for it and reports what it does)
@@ -309,6 +310,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		topic := fs.String("topic", "", "join the project's shared chat of this name instead of the folder's one")
 		cmd = func(c config.Config) (int, error) {
 			return 0, printJSON(stdout)(joinChat(ctx, c, *folder, *topic, cliKey("join")))
+		}
+	case "invite":
+		with := fs.String("with", "", "the agents to bring in, comma-separated: claude, codex, gemini")
+		body := fs.String("body", "", "message text (short, plain text only: a shell mangles quotes; prefer --body-file)")
+		bodyFile := fs.String("body-file", "", "read message text from this file (UTF-8 or UTF-16 with BOM; - reads stdin)")
+		topic := fs.String("topic", "", "in the project's shared chat of this name, created when missing, instead of the folder's one")
+		chat := fs.String("chat", "", "in this shared local chat, which the session joined already")
+		folder := fs.String("folder", "", "project folder of the chat (default: this session's folder)")
+		cmd = func(c config.Config) (int, error) {
+			text, err := messageText(*body, *bodyFile, "--body-file")
+			if err != nil {
+				return 1, err
+			}
+			return 0, printJSON(stdout)(inviteAgents(ctx, c, mcpInvite{With: strings.Split(*with, ","), Body: text, Topic: *topic, Chat: *chat, Folder: *folder}, cliKey("invite")))
 		}
 	case "leave":
 		chat := fs.String("chat", "", "leave only this chat (default: every one this session joined)")
@@ -626,12 +641,12 @@ func discussMessage(ctx context.Context, cfg config.Config, provider, body, fold
 	return result, nil
 }
 
-// joinRequest is what join and leave say of their caller: the open session, its
+// joinRequest is what join, leave and invite say of their caller: the open session, its
 // provider, the seat of a turn the node runs, and the subagent that calls (the
 // node refuses both: neither is the session itself). Where the environment
 // names sessions of several agents and none is proven to be the caller, it
 // fails rather than speak for another session.
-func joinRequest(ctx context.Context, askKey string) (map[string]string, error) {
+func joinRequest(ctx context.Context, askKey string) (map[string]any, error) {
 	session, source, err := provenCaller(ctx)
 	if err != nil {
 		return nil, err
@@ -645,12 +660,36 @@ func joinRequest(ctx context.Context, askKey string) (map[string]string, error) 
 	case hookClaude:
 		agent, _ = callOrigin(ctx, askKey, "", "")
 	}
-	return map[string]string{"session_id": session, "source": source, "seat": os.Getenv(envSeat), "agent_id": agent}, nil
+	return map[string]any{"session_id": session, "source": source, "seat": os.Getenv(envSeat), "agent_id": agent}, nil
 }
 
 // joinChat joins this session to the shared local chat of folder ("": the
 // session's own) or of topic.
 func joinChat(ctx context.Context, cfg config.Config, folder, topic, askKey string) (json.RawMessage, error) {
+	req, err := joinPlace(ctx, folder, topic, askKey)
+	if err != nil {
+		return nil, err
+	}
+	var out json.RawMessage
+	err = apiJSON(ctx, http.MethodPost, apiURL(cfg, "/join", nil), req, &out)
+	return out, err
+}
+
+// inviteAgents brings the agents in.With into the shared local chat of this
+// session (joinChat's, or in.Chat) and asks them in.Body there.
+func inviteAgents(ctx context.Context, cfg config.Config, in mcpInvite, askKey string) (json.RawMessage, error) {
+	req, err := joinPlace(ctx, in.Folder, in.Topic, askKey)
+	if err != nil {
+		return nil, err
+	}
+	req["with"], req["body"], req["chat"] = in.With, in.Body, in.Chat
+	var out json.RawMessage
+	err = apiJSON(ctx, http.MethodPost, apiURL(cfg, "/invite", nil), req, &out)
+	return out, err
+}
+
+// joinPlace is joinRequest with the chat it names: folder's or topic's.
+func joinPlace(ctx context.Context, folder, topic, askKey string) (map[string]any, error) {
 	req, err := joinRequest(ctx, askKey)
 	if err != nil {
 		return nil, err
@@ -666,9 +705,7 @@ func joinChat(ctx context.Context, cfg config.Config, folder, topic, askKey stri
 	if wd, err := os.Getwd(); err == nil && callClient(ctx) != hookAgy { // Gemini's MCP server runs in its plugin's folder
 		req["cwd"] = wd
 	}
-	var out json.RawMessage
-	err = apiJSON(ctx, http.MethodPost, apiURL(cfg, "/join", nil), req, &out)
-	return out, err
+	return req, nil
 }
 
 // leaveChat takes this session out of the shared local chats it joined (chat:
