@@ -23,6 +23,9 @@ type PluginCheck struct {
 	// Installed is the installed copy's version ("" for a copy older than the
 	// version in its Codex manifest); Want the version this executable expects.
 	Installed, Want string
+	// Local: Codex reads the marketplace from a folder each time and refuses to
+	// upgrade it, as only a Git one has a copy to refresh.
+	Local bool
 }
 
 // Stale reports an enabled plugin whose installed copy is not the expected one.
@@ -40,10 +43,11 @@ func (c PluginCheck) RefreshCommands() [][]string {
 			{"claude", "plugin", "update", c.ID},
 		}
 	case Codex:
-		return [][]string{
-			{"codex", "plugin", "marketplace", "upgrade", c.Marketplace},
-			{"codex", "plugin", "add", c.ID},
+		add := []string{"codex", "plugin", "add", c.ID}
+		if c.Local {
+			return [][]string{add}
 		}
+		return [][]string{{"codex", "plugin", "marketplace", "upgrade", c.Marketplace}, add}
 	}
 	return nil
 }
@@ -147,6 +151,9 @@ func (c *PluginCheck) checkCodex() {
 		Plugins map[string]struct {
 			Enabled bool `toml:"enabled"`
 		} `toml:"plugins"`
+		Marketplaces map[string]struct {
+			Source string `toml:"source_type"`
+		} `toml:"marketplaces"`
 	}
 	if _, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &cfg); err != nil {
 		return
@@ -162,7 +169,7 @@ func (c *PluginCheck) checkCodex() {
 		if !cfg.Plugins[id].Enabled || name != PluginName || market == "" || !IsDir(cache) {
 			continue
 		}
-		c.ID, c.Marketplace, c.Installed = id, market, ""
+		c.ID, c.Marketplace, c.Installed, c.Local = id, market, "", cfg.Marketplaces[market].Source == "local"
 		entries, _ := os.ReadDir(cache)
 		for _, e := range entries {
 			if !e.IsDir() {

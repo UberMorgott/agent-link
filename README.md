@@ -386,7 +386,7 @@ is on (off by default), so the installed skill, hooks and `.mcp.json` stay at th
 install (`~/.claude/plugins/known_marketplaces.json` shows `lastUpdated`). The desktop app checks
 at every start: when the installed copy's `.codex-plugin/plugin.json` version is not the one the
 running `agentlink` was built with, it runs these commands itself (Codex:
-`codex plugin marketplace upgrade <marketplace>` and `codex plugin add agent-link@<marketplace>`),
+`codex plugin marketplace upgrade <marketplace>`, for a Git one only, and `codex plugin add agent-link@<marketplace>`),
 never editing the plugin cache; a plugin still stale after that is named at the start of every
 session in a line for you (never the model) with the exact commands. By hand, then start a new
 session:

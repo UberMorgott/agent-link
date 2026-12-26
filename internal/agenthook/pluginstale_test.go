@@ -93,14 +93,19 @@ func TestCheckPluginCodex(t *testing.T) {
 	for name, tc := range map[string]struct {
 		copies []string
 		stale  bool
+		source string
+		notice string
 	}{
-		"current":         {[]string{want}, false},
-		"current and old": {[]string{"0.6.40+codex.aaaaaaaaaaaa", want}, false},
-		"old":             {[]string{"0.6.40+codex.aaaaaaaaaaaa"}, true},
+		"current":         {copies: []string{want}},
+		"current and old": {copies: []string{"0.6.40+codex.aaaaaaaaaaaa", want}},
+		"old": {copies: []string{"0.6.40+codex.aaaaaaaaaaaa"}, stale: true, source: "git",
+			notice: "Обновите: codex plugin marketplace upgrade mkt && codex plugin add agent-link@mkt,"},
+		"old, from a folder": {copies: []string{"0.6.40+codex.aaaaaaaaaaaa"}, stale: true, source: "local",
+			notice: "Обновите: codex plugin add agent-link@mkt,"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
-			cfg := "[plugins.\"agent-link@mkt\"]\nenabled = true\n"
+			cfg := "[marketplaces.mkt]\nsource_type = \"" + tc.source + "\"\n[plugins.\"agent-link@mkt\"]\nenabled = true\n"
 			if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(cfg), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +117,7 @@ func TestCheckPluginCodex(t *testing.T) {
 			if c.Stale() != tc.stale || c.ID != "agent-link@mkt" {
 				t.Fatalf("CheckPlugin = %+v", c)
 			}
-			if tc.stale && !strings.Contains(c.Notice(), "codex plugin marketplace upgrade mkt && codex plugin add agent-link@mkt") {
+			if tc.stale && !strings.Contains(c.Notice(), tc.notice) {
 				t.Fatalf("notice %q", c.Notice())
 			}
 		})
