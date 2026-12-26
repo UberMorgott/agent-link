@@ -264,13 +264,46 @@ func TestSessionOfAnyContextIsKept(t *testing.T) {
 
 // A person's session that joins with a closed seat's thread while Codex starts
 // for the archival keeps its thread: ownership is asked again at the request.
+// It stays theirs when they have left again by then.
 func TestJoinBeforeArchiveRequest(t *testing.T) {
+	for _, leaves := range []bool{false, true} {
+		t.Run("leaves="+strconv.FormatBool(leaves), func(t *testing.T) {
+			runner := &archiveRunner{}
+			h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = runner })
+			pid, seat := addCodexSeat(t, h)
+			me := map[string]any{"session_id": "codex-1", "source": "codex", "folder": repoDir(t)}
+			runner.starting = func() {
+				joinAs(t, h, me)
+				if !leaves {
+					return
+				}
+				if code, raw := h.do(t, http.MethodPost, "/leave", jsonOf(t, me), nil); code != http.StatusOK {
+					t.Errorf("leave: %d %s", code, raw)
+				}
+			}
+			n := h.app.projects[pid].n
+			if err := n.RemoveSeat(seat); err != nil {
+				t.Fatal(err)
+			}
+			if !n.WaitArchives(10 * time.Second) {
+				t.Fatal("an archival is still pending")
+			}
+			if archived, back := runner.moved(); len(archived)+len(back) != 0 {
+				t.Fatalf("archived %v, brought back %v", archived, back)
+			}
+		})
+	}
+}
+
+// No archival begins while a join is on its way to its seat; a join that failed
+// leaves the thread to the next one.
+func TestFailedJoinLeavesArchive(t *testing.T) {
 	runner := &archiveRunner{}
 	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = runner })
 	pid, seat := addCodexSeat(t, h)
-	dir := repoDir(t)
-	runner.starting = func() {
-		joinAs(t, h, map[string]any{"session_id": "codex-1", "source": "codex", "folder": dir})
+	release, err := h.app.takeThread(t.Context(), "codex-1")
+	if err != nil {
+		t.Fatal(err)
 	}
 	n := h.app.projects[pid].n
 	if err := n.RemoveSeat(seat); err != nil {
@@ -279,19 +312,11 @@ func TestJoinBeforeArchiveRequest(t *testing.T) {
 	if !n.WaitArchives(10 * time.Second) {
 		t.Fatal("an archival is still pending")
 	}
-	if archived, back := runner.moved(); len(archived)+len(back) != 0 {
-		t.Fatalf("archived %v, brought back %v", archived, back)
-	}
-	// Nor does an archival begin while a join is on its way to its seat.
-	release, err := h.app.takeThread(t.Context(), "codex-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := h.app.claimArchive("codex-2"); ok {
-		t.Fatal("a joining session's thread is archived")
+	if archived, _ := runner.moved(); len(archived) != 0 {
+		t.Fatalf("a joining session's thread is archived: %v", archived)
 	}
 	release()
-	if release, ok := h.app.claimArchive("codex-2"); !ok {
+	if release, ok := h.app.claimArchive("codex-1"); !ok {
 		t.Fatal("a failed join keeps its thread for good")
 	} else {
 		release()

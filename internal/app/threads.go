@@ -187,12 +187,14 @@ func (c *threadClaims) wasArchived(id string) bool {
 
 // claimArchive is the node.ArchiveClaim of every archival of this app. A thread
 // a session joins with now is refused: should the join fail, the sweep takes it.
+// So is one no longer on record: a person joined with it, and it stays theirs
+// after they leave.
 func (a *App) claimArchive(id string) (release func(), ok bool) {
 	free, _ := a.claims.try(id)
 	if free == nil {
 		return nil, false
 	}
-	if a.seated(id) {
+	if own, err := a.threads.IDs(); err != nil || !own[id] || a.seated(id) {
 		free()
 		return nil, false
 	}
