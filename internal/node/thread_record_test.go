@@ -222,6 +222,9 @@ func TestThreadRecordTick(t *testing.T) {
 		if err != nil || !a.Counted.Equal(want) || !a.Archived.Equal(archived) || a.Keep != (c.stamp > 0) || !seated.Archived.IsZero() || !seated.Counted.IsZero() {
 			t.Fatalf("%s: %+v (%v), want %v", name, got, err, want)
 		}
+		if c.stamp > 0 && !r.Tick(at.Add(time.Hour)) {
+			t.Fatal("one stamp to come stops every later look")
+		}
 		if s := r.f.Swept.String() + r.f.Threads["a"].Counted.String(); strings.Contains(s, "m=") {
 			t.Fatalf("a monotonic reading hides a jump: %s", s)
 		}
