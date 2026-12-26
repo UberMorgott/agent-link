@@ -250,3 +250,62 @@ func TestExcludeFromGit(t *testing.T) {
 		t.Fatalf("exclude:\n%s", data)
 	}
 }
+
+// Only `agentlink hook <client>` itself is agentlink's, in every form it was
+// installed in; a program or arguments that merely look alike are the user's.
+func TestOwnHandlersOnly(t *testing.T) {
+	for _, client := range []string{Claude, Codex, Agy} {
+		for handler, own := range map[string]bool{
+			`{"command":"C:/a b/agentlink.exe","args":["hook","CLIENT"]}`:                true,
+			`{"command":"C:\\x\\AgentLink.exe","args":["hook","CLIENT","--wait"]}`:       true,
+			`{"command":"C:/x/agentlink.exe hook CLIENT"}`:                               true,
+			`{"command":"\"C:/a b/agentlink.exe\" hook CLIENT"}`:                         true,
+			`{"command":"\"${PLUGIN_ROOT}/bin/agentlink\" hook CLIENT"}`:                 true,
+			`{"command":"\"${PLUGIN_ROOT}/bin/agentlink.cmd\" hook CLIENT"}`:             true,
+			`{"command":"\"C:/a b/agentlink (1).exe\" hook CLIENT"}`:                     true, // the installed program's own name
+			`{"command":"C:/x/agentlink-monitor.exe hook CLIENT"}`:                       false,
+			`{"command":"C:/x/agentlink-monitor.exe","args":["hook","CLIENT"]}`:          false,
+			`{"command":"C:/agentlink/other.exe hook CLIENT"}`:                           false,
+			`{"command":"C:/x/agentlink.exe hook CLIENT-extra"}`:                         false,
+			`{"command":"C:/x/agentlink.exe hook CLIENT && mine.exe"}`:                   false,
+			`{"command":"C:/x/agentlink.exe","args":["webhook","CLIENT"]}`:               false,
+			`{"command":"node log.js C:/x/agentlink.exe hook CLIENT"}`:                   false,
+			`{"command":"C:/x/agentlink.exe","args":["hook","CLIENT","--event","mine"]}`: false,
+		} {
+			raw := strings.ReplaceAll(handler, "CLIENT", client)
+			if got := isAgentlink(json.RawMessage(raw), client, `C:\a b\agentlink (1).exe`); got != own {
+				t.Errorf("%s: %s is agentlink's: %v", client, raw, got)
+			}
+		}
+	}
+}
+
+// Another program's handler that looks alike survives an install and a remove,
+// and a renamed executable replaces its own entry instead of adding one.
+func TestInstallKeepsLookalikes(t *testing.T) {
+	for _, client := range []string{Claude, Codex, Agy} {
+		path := filepath.Join(t.TempDir(), "hooks.json")
+		foreign := `{"type":"command","command":"C:/x/agentlink-monitor.exe hook ` + client + `"}`
+		text := `{"hooks":{"Stop":[{"hooks":[` + foreign + `]}]}}`
+		if client == Agy {
+			text = `{"agent-link":{"Stop":[` + foreign + `]}}`
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2 {
+			if changed, err := Install(path, client, `C:\y\agentlink (1).exe`); err != nil || changed != (i == 0) {
+				t.Fatalf("%s: install %d: %v %v", client, i, changed, err)
+			}
+		}
+		if _, err := Install(path, client, `C:\y\agentlink.exe`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Remove(path, client); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(filepath.Clean(path)); strings.Count(string(data), "agentlink-monitor.exe hook "+client) != 1 {
+			t.Fatalf("%s: a foreign handler was removed:\n%s", client, data)
+		}
+	}
+}

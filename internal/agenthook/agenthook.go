@@ -147,8 +147,10 @@ func Handlers(client, exe, ev string) []Handler {
 	return out
 }
 
-// isAgentlink reports whether a hook handler runs `agentlink hook client`.
-func isAgentlink(handler json.RawMessage, client string) bool {
+// isAgentlink reports whether a hook handler runs `agentlink hook client`, as
+// Handlers writes it or the plugin's launcher does: exactly that program and
+// those arguments. own is the path of an agentlink a person may have renamed.
+func isAgentlink(handler json.RawMessage, client, own string) bool {
 	var h struct {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
@@ -156,14 +158,31 @@ func isAgentlink(handler json.RawMessage, client string) bool {
 	if json.Unmarshal(handler, &h) != nil {
 		return false
 	}
-	line := strings.ToLower(h.Command + " " + strings.Join(h.Args, " "))
-	return strings.Contains(line, "agentlink") && strings.Contains(line, "hook "+client)
+	exe, args := h.Command, h.Args
+	if len(args) == 0 { // a shell command: a path with spaces is quoted (Entry)
+		rest := ""
+		if quoted, ok := strings.CutPrefix(exe, `"`); ok {
+			exe, rest, _ = strings.Cut(quoted, `"`)
+		} else {
+			exe, rest, _ = strings.Cut(exe, " ")
+		}
+		args = strings.Fields(rest)
+	}
+	if !slices.Equal(args, []string{"hook", client}) && !slices.Equal(args, []string{"hook", client, WaitArg}) {
+		return false
+	}
+	return slices.ContainsFunc([]string{"agentlink", "agentlink.exe", "agentlink.cmd", baseName(own)}, func(name string) bool {
+		return strings.EqualFold(baseName(exe), name)
+	})
 }
+
+// baseName is the file name of path, whichever slashes it has.
+func baseName(path string) string { return path[strings.LastIndexAny(path, `/\`)+1:] }
 
 // withoutAgentlink is matcher group g without its agentlink handlers of
 // client (had: it held some); nil when none of its handlers is left. The
-// group keeps its other keys and handlers as they were.
-func withoutAgentlink(g json.RawMessage, client string) (rest json.RawMessage, had bool) {
+// group keeps its other keys and handlers as they were. own: isAgentlink.
+func withoutAgentlink(g json.RawMessage, client, own string) (rest json.RawMessage, had bool) {
 	obj, err := decodeObject(g)
 	if err != nil {
 		return g, false
@@ -173,7 +192,7 @@ func withoutAgentlink(g json.RawMessage, client string) (rest json.RawMessage, h
 	if json.Unmarshal(raw, &handlers) != nil {
 		return g, false
 	}
-	kept := slices.DeleteFunc(slices.Clone(handlers), func(h json.RawMessage) bool { return isAgentlink(h, client) })
+	kept := slices.DeleteFunc(slices.Clone(handlers), func(h json.RawMessage) bool { return isAgentlink(h, client, own) })
 	if len(kept) == len(handlers) {
 		return g, false
 	}
@@ -192,7 +211,7 @@ func withoutAgentlink(g json.RawMessage, client string) (rest json.RawMessage, h
 // whether the file changed.
 func Install(path, client, exe string) (bool, error) {
 	if client == Agy {
-		return editAgy(path, []json.RawMessage{bytes.TrimSpace(mustJSON(Entry(client, exe)))})
+		return editAgy(path, exe, []json.RawMessage{bytes.TrimSpace(mustJSON(Entry(client, exe)))})
 	}
 	return edit(path, EventsFor(client), func(ev string, groups []json.RawMessage) []json.RawMessage {
 		group := struct {
@@ -205,7 +224,7 @@ func Install(path, client, exe string) (bool, error) {
 		want := json.RawMessage(bytes.TrimSpace(mustJSON(group)))
 		out, placed := make([]json.RawMessage, 0, len(groups)+1), false
 		for _, g := range groups {
-			rest, had := withoutAgentlink(g, client)
+			rest, had := withoutAgentlink(g, client, exe)
 			switch {
 			case !had:
 				out = append(out, g)
@@ -229,13 +248,17 @@ func Remove(path, client string) (bool, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
+	own, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
 	if client == Agy {
-		return editAgy(path, nil)
+		return editAgy(path, own, nil)
 	}
 	return edit(path, EventsFor(client), func(_ string, groups []json.RawMessage) []json.RawMessage {
 		var out []json.RawMessage
 		for _, g := range groups {
-			if rest, _ := withoutAgentlink(g, client); rest != nil {
+			if rest, _ := withoutAgentlink(g, client, own); rest != nil {
 				out = append(out, rest)
 			}
 		}
@@ -249,8 +272,9 @@ const agyHookName = "agent-link"
 
 // editAgy puts want in place of the agentlink handlers of every event in
 // agentlink's entry of the agy hooks file at path; an entry left empty goes.
-// The other entries, and what else a person put into this one, stay.
-func editAgy(path string, want []json.RawMessage) (bool, error) {
+// The other entries, and what else a person put into this one, stay. own:
+// isAgentlink.
+func editAgy(path, own string, want []json.RawMessage) (bool, error) {
 	return editFile(path, func(top *object) error {
 		raw, ok := top.get(agyHookName)
 		if !ok {
@@ -267,7 +291,7 @@ func editAgy(path string, want []json.RawMessage) (bool, error) {
 					return fmt.Errorf("%s.%s: %w", agyHookName, ev, err)
 				}
 			}
-			list = append(slices.DeleteFunc(list, func(h json.RawMessage) bool { return isAgentlink(h, Agy) }), want...)
+			list = append(slices.DeleteFunc(list, func(h json.RawMessage) bool { return isAgentlink(h, Agy, own) }), want...)
 			if len(list) > 0 {
 				entry.set(ev, mustJSON(list))
 			} else {
