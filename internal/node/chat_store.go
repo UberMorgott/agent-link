@@ -209,6 +209,25 @@ func (cs *chatStore) repliedBy(id string) map[string]time.Time {
 	return maps.Clone(cs.replies[id])
 }
 
+// seatReplied reports whether seat of node self replied to message id, in any
+// chat: a reply to a chat cleared since goes to the open one (openChatOf). The
+// chats are searched only when the reply index has a reply of self.
+func (cs *chatStore) seatReplied(self, seat, id string) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if _, ok := cs.replies[id][self]; !ok {
+		return false
+	}
+	for _, st := range cs.chats {
+		for i := range st.msgs {
+			if m := &st.msgs[i].Message; m.ReplyTo == id && m.From == self && isSeatReply(*m, id) && m.Agent.Seat == seat {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func newChatState() *chatState {
 	return &chatState{index: map[string]int{}, jobs: map[string]Message{}, done: map[string]bool{}, heard: map[string]time.Time{}}
 }

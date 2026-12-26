@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -266,5 +267,60 @@ func TestInformedSeatNotToldTwice(t *testing.T) {
 	}
 	if left := pendingIDs(seatByLabel(t, b, "Claude Code")); len(left) != 0 {
 		t.Fatalf("delivered twice: %v", left)
+	}
+}
+
+// Several seats are added all or none, and never in place of one to keep; a
+// call taken back gives the evicted seat its place again, on disk too.
+func TestAddSeatsAllOrNone(t *testing.T) {
+	data, dir := t.TempDir(), t.TempDir()
+	a := seatNode(t, data, dir, &seatLauncher{})
+	me := joinLive(t, a, ProviderClaude, "s-1", dir)
+	gone, err := a.JoinSeat(ProviderCodex, "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := SeatRequest{Provider: ProviderCodex, Defer: true}
+	if _, err := a.AddSeats(slices.Repeat([]SeatRequest{req}, maxSeats-2), nil); err != nil {
+		t.Fatal(err)
+	}
+	before := a.SeatSessions()
+	for what, try := range map[string]func() error{
+		"two for one place": func() error { _, err := a.AddSeats([]SeatRequest{req, req}, nil); return err },
+		"a kept seat":       func() error { _, err := a.AddSeats([]SeatRequest{req}, []string{gone.ID}); return err },
+	} {
+		if err := try(); !errors.Is(err, ErrSeatLimit) || a.JoinedSeat("gone") != gone.ID || len(a.Seats()) != maxSeats {
+			t.Fatalf("%s: %v, %+v", what, err, a.Seats())
+		}
+	}
+	ids, err := a.AddSeats([]SeatRequest{req}, []string{me.ID})
+	if err != nil || a.JoinedSeat("gone") != "" {
+		t.Fatalf("one place: %v, %+v", err, a.Seats())
+	}
+	if err := a.UndoSeat(ids[0]); err != nil || a.JoinedSeat("gone") != gone.ID || !slices.Equal(a.SeatSessions(), before) || a.Seats()[1].Label != gone.Label {
+		t.Fatalf("taken back: %v, %+v", err, a.Seats())
+	}
+	if raw, err := os.ReadFile(filepath.Join(data, "seats.json")); err != nil || !strings.Contains(string(raw), gone.ID) { //nolint:gosec // G304: the test's own folder
+		t.Fatalf("on disk: %s %v", raw, err)
+	}
+}
+
+// An idle Codex session that took none of its wakes waits for its person.
+func TestSpentWakesNeedAPerson(t *testing.T) {
+	dir := t.TempDir()
+	a := seatNode(t, t.TempDir(), dir, &seatLauncher{})
+	joinLive(t, a, ProviderCodex, "x-1", dir)
+	a.sess.mu.Lock()
+	s := a.sess.sessions["x-1"]
+	s.Wake, s.Idle = WakeQueue, true
+	a.sess.mu.Unlock()
+	if !a.AnswersAlone("x-1") {
+		t.Fatal("a session the queue wakes")
+	}
+	a.sess.mu.Lock()
+	s.Woken, s.Wakes, s.WokeAt = true, maxIdleWakes+maxStaleWakes, time.Now().Add(-queuedOwnerMax)
+	a.sess.mu.Unlock()
+	if a.AnswersAlone("x-1") {
+		t.Fatal("nothing wakes it any more")
 	}
 }

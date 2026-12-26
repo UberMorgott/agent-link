@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/UberMorgott/agent-link/internal/node"
 )
@@ -157,4 +158,34 @@ func TestSendAndAckInheritedSession(t *testing.T) {
 	}
 	t.Setenv(envClaudeSession, "")
 	check("Gemini alone", "", "conv")
+}
+
+// Two agents of a session running the same command at once: neither passes for
+// the session. Once one ended, the other is known.
+func TestJoinAmbiguousSubagentRefused(t *testing.T) {
+	f := newFakeAPI(t)
+	cleanAgentEnv(t)
+	c := newHookCase(t)
+	dir, err := hookStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.env.dir, c.now = dir, time.Now().Add(-time.Minute)
+	t.Setenv(envClaudeSession, c.sid)
+	c.run(hookClaude, evSessionStart)
+	for _, args := range [][]string{{"invite", "--with", "codex", "--body", "q"}, {"join"}, {"leave"}} {
+		call := `,"tool_name":"Bash","tool_input":{"command":"agentlink ` + strings.Join(args, " ") + `"}`
+		c.run(hookClaude, evPreTool, `,"agent_id":"a1","agent_type":"Explore"`+call)
+		c.run(hookClaude, evPreTool, `,"agent_id":"a2","agent_type":"Plan"`+call)
+		f.join, f.invite = nil, nil
+		var out, errw bytes.Buffer
+		if code := run(append(args, "--config", f.cfg), &out, &errw); code == 0 || f.join != nil || f.invite != nil || !strings.Contains(errw.String(), errAskAmbiguous.Error()) {
+			t.Fatalf("%s: %d %s, sent %+v %+v", args[0], code, errw.String(), f.join, f.invite)
+		}
+		c.run(hookClaude, evPostToolFail, `,"agent_id":"a1","agent_type":"Explore"`+call)
+		f.run(args...)
+		if f.join["agent_id"] != "a2" && f.invite["agent_id"] != "a2" {
+			t.Fatalf("%s of a2: %+v %+v", args[0], f.join, f.invite)
+		}
+	}
 }

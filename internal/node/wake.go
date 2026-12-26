@@ -520,7 +520,7 @@ func (n *Node) observeQueueStart(ctx context.Context, s Session, token string, i
 		}
 		select {
 		case <-tick.C:
-			if !n.queueLeaseActive(s.SessionID, token, ids) && !n.queueLateStart(s, token, ids, time.Now()) {
+			if !n.queueLeaseActive(s.SessionID, token) && !n.queueLateStart(s, token, time.Now()) {
 				return
 			}
 		case <-ctx.Done():
@@ -559,14 +559,13 @@ func (n *Node) resumeQueueObservers(ctx context.Context) {
 	n.log.Info("queued wakes observed again", "wakes", len(byWake))
 }
 
-// queueLateStart reports whether the prompt of the queue wake token, whose
-// leases of ids failed unproven (queued_stale), may still start: the thread
-// of s is in a turn by its rollout.
-func (n *Node) queueLateStart(s Session, token string, ids []string, now time.Time) bool {
+// queueLateStart reports whether the prompt of the queue wake token, a lease
+// of which failed unproven (queued_stale), may still start: the thread of s is
+// in a turn by its rollout.
+func (n *Node) queueLateStart(s Session, token string, now time.Time) bool {
 	stale := false
-	for _, id := range ids {
-		l, ok := n.leases.get(id)
-		if ok && l.Owner == s.SessionID && l.Token == token && l.State == LeaseFailed && l.Reason == "queued_stale" {
+	for _, l := range n.leases.all() {
+		if l.Owner == s.SessionID && l.Token == token && l.State == LeaseFailed && l.Reason == "queued_stale" {
 			stale = true
 			break
 		}
@@ -644,10 +643,11 @@ func (n *Node) wakeProven(session string) {
 	}
 }
 
-func (n *Node) queueLeaseActive(owner, token string, ids []string) bool {
-	for _, id := range ids {
-		l, ok := n.leases.get(id)
-		if ok && l.Owner == owner && l.Token == token && (l.State == LeaseLeased || l.State == LeaseRunning) {
+// queueLeaseActive reports whether a lease of owner's wake token is open: by
+// owner and token, as a seat's message has a book key of its own (leaseKey).
+func (n *Node) queueLeaseActive(owner, token string) bool {
+	for _, l := range n.leases.all() {
+		if l.Owner == owner && l.Token == token && (l.State == LeaseLeased || l.State == LeaseRunning) {
 			return true
 		}
 	}

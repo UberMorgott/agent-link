@@ -18,7 +18,7 @@ func TestSendResultNamesReceivers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return a.sendResult(m)
+		return a.SendResult(m)
 	}
 	if got := send(SendRequest{SessionID: "s-1"}); got.Note != "" || len(got.SeatDelivery) != 0 {
 		t.Fatalf("alone in the chat: %+v", got)
@@ -37,7 +37,7 @@ func TestSendResultNamesReceivers(t *testing.T) {
 	}
 	deep := reply.Message
 	deep.AutoDepth = MaxAutoDepth + 1
-	if got := a.sendResult(deep); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Reason == HoldText(HoldAutoLimit) {
+	if got := a.SendResult(deep); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Reason == HoldText(HoldAutoLimit) {
 		t.Fatalf("the hop limit holds only what asks: %+v", got.SeatDelivery)
 	}
 	now := time.Now()
@@ -47,7 +47,7 @@ func TestSendResultNamesReceivers(t *testing.T) {
 	if _, err := a.Ack("", AckRequest{IDs: []string{reply.ID}, SessionID: "s-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.sendResult(reply.Message); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Label != one.Label || got.SeatDelivery[0].State != SeatDeliveryDelivered {
+	if got := a.SendResult(reply.Message); len(got.SeatDelivery) != 1 || got.SeatDelivery[0].Label != one.Label || got.SeatDelivery[0].State != SeatDeliveryDelivered {
 		t.Fatalf("read before the answer to the send: %+v", got.SeatDelivery)
 	}
 }

@@ -869,12 +869,13 @@ func (a *App) noteLiveLocked(now time.Time) bool {
 }
 
 // dropIfEmpty removes local binding pid when nothing is in it (no seat, no
-// message, nothing pending, no discuss caller waiting): what a failed discuss
+// message, no chat of it, nothing pending, no discuss caller waiting): what a failed discuss
 // created. A concurrent discuss that routed into it meanwhile keeps it.
 func (a *App) dropIfEmpty(pid string) {
 	a.mu.Lock()
 	i := a.bindingIndex(pid)
-	drop := i >= 0 && a.discussWaiters[pid] == 0 && !a.retiring[pid]
+	drop := i >= 0 && a.discussWaiters[pid] == 0 && !a.retiring[pid] &&
+		!slices.ContainsFunc(a.s.Bindings, func(b settings.ProjectBinding) bool { return b.Chat != nil && b.Chat.Project == pid })
 	if drop {
 		c := a.projects[pid]
 		st := localChatState(c, a.s.Bindings[i].Chat)

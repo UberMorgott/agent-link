@@ -523,6 +523,11 @@ and reaches the agent after resume. The MCP `discuss` tool offers the same flow 
 `{with, body, folder?, timeout?, async?}`. Image and review flag parity with the older `cx.ps1`
 wrapper is not implemented.
 
+To talk with several local agents at once, an agent calls the MCP tool `invite {with, body, topic?}`
+(`agentlink invite --with codex,gemini --body-file q.md`): it joins the shared local chat itself, brings
+the others in and asks them all; nobody has to join by hand
+([details](docs/agent-usage.md#several-agents-in-one-chat-invite)).
+
 Use `agentlink send --chat <network-chat-id> --ask <member> --body "<question>"` to ask a member
 on another computer in the shared chat. Use `agentlink discuss --with codex` or
 `agentlink discuss --with claude` (or `gemini`) to ask your
@@ -606,7 +611,7 @@ agentlink hook install codex      # ~/.codex/hooks.json; then trust the hook wit
 agentlink hook install agy        # Gemini: ~/.gemini/config/hooks.json; then restart its open sessions
 ```
 
-An open Gemini session (`agy`) gets messages only of the shared local chats it joined (MCP `join`).
+An open Gemini session (`agy`) gets messages only of the shared local chats it joined (MCP `join`, or its own `invite`).
 When idle it is woken only in a Herdr terminal, and only while its input line is empty; elsewhere its
 messages wait for the next prompt. See
 [docs/agent-usage.md](docs/agent-usage.md#an-open-gemini-session).

@@ -26,6 +26,7 @@ type fakeAPI struct {
 	pin      node.PinSessionRequest
 	discuss  map[string]any
 	join     map[string]string
+	invite   map[string]any
 	ackAs    string // the session of the last ack
 }
 
@@ -49,6 +50,10 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 			f.join = map[string]string{}
 			_ = json.NewDecoder(r.Body).Decode(&f.join)
 			_, _ = w.Write([]byte(`{"chat":"c1","label":"Gemini"}`))
+		case r.URL.Path == "/invite":
+			f.invite = map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&f.invite)
+			_, _ = w.Write([]byte(`{"chat":"c1","id":"m1"}`))
 		case r.URL.Path == "/discuss/finish":
 			var in struct {
 				Chat string `json:"chat"`

@@ -54,6 +54,28 @@ type joinParticipant struct {
 	Status   string `json:"status"`
 	Joined   bool   `json:"joined,omitempty"`
 	Self     bool   `json:"self,omitempty"`
+	New      bool   `json:"new,omitempty"` // added by this call (invite)
+}
+
+// chatPlace is a caller in a local chat: its seat of the chat of binding pid.
+type chatPlace struct {
+	pid, topic string
+	n          *node.Node
+	chat, seat string
+	dir        string // the folder it joined from, "" when it took part already
+}
+
+// view is the place as the API answers it, with everyone in the chat.
+func (p chatPlace) view() joinResult {
+	out := joinResult{Project: p.pid, Chat: p.chat, Topic: p.topic, Seat: p.seat}
+	for _, s := range p.n.Seats() {
+		if s.ID == p.seat {
+			out.Label = s.Label
+		}
+		out.Participants = append(out.Participants, joinParticipant{Seat: s.ID, Label: s.Label, Provider: s.Provider, Status: s.Status,
+			Joined: s.Joined, Self: s.ID == p.seat})
+	}
+	return out
 }
 
 // errTopicNeeded: a folder outside every project has no shared chat of its own.
@@ -82,6 +104,17 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) || !joinCaller(w, req.SessionID, req.Seat, req.AgentID) {
 		return
 	}
+	a.joinShared(w, r, req, func(p chatPlace) bool {
+		writeJSON(w, p.view())
+		return true
+	})
+}
+
+// joinShared joins the open session of req (joinCaller) to the shared local
+// chat and runs then there, which answers the request; a refused join is
+// answered here. When then reports false, what this call made goes again: the
+// session's seat and the chat.
+func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest, then func(chatPlace) bool) {
 	provider, known := node.ParseProvider(req.Source)
 	req.Topic = strings.TrimSpace(req.Topic)
 	if !known || !settings.ValidAlias(req.Topic) {
@@ -116,7 +149,7 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 	mu := a.ownerLock(req.SessionID)
 	mu.Lock()
 	defer mu.Unlock()
-	folder := cmp.Or(strings.TrimSpace(req.Folder), a.sessionFolder(req.SessionID), req.Cwd)
+	folder := a.joinFolder(req)
 	if folder == "" {
 		writeCodedError(w, http.StatusBadRequest, "session_folder")
 		return
@@ -127,24 +160,32 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tree := gitwt.Of(r.Context(), dir)
+	joined := false
 	a.mu.Lock()
-	pid, created, err := a.discussContextLocked(r.Context(), discussRequest{Topic: req.Topic, SessionID: req.SessionID, Source: provider,
-		Shared: true, join: true}, dir, tree)
+	before := slices.Clone(a.s.Bindings)
+	// Without the session: a refused join must not leave it in the chat (below).
+	pid, created, err := a.discussContextLocked(r.Context(), discussRequest{Topic: req.Topic, Shared: true, join: true}, dir, tree)
 	c := a.projects[pid]
+	if created {
+		// The folder's project, when this call made it for the topic's chat.
+		parent := ""
+		if lc := a.s.Bindings[a.bindingIndex(pid)].Chat; lc != nil && !slices.ContainsFunc(before, func(b settings.ProjectBinding) bool { return b.ID == lc.Project }) {
+			parent = lc.Project
+		}
+		// Before the hold's defer: it must be over by then (dropIfEmpty).
+		defer func() {
+			if !joined {
+				a.dropIfEmpty(pid)
+				a.dropIfEmpty(parent)
+			}
+		}()
+	}
 	if err == nil {
 		// Hold the binding until the session is in it (discuss).
 		a.discussWaitingLocked(pid, 1)
 		defer a.discussWaiting(pid, -1)
 	}
 	a.mu.Unlock()
-	joined := false
-	if created {
-		defer func() {
-			if !joined {
-				a.dropIfEmpty(pid)
-			}
-		}()
-	}
 	switch {
 	case errors.Is(err, errTopicNeeded):
 		writeCodedError(w, http.StatusBadRequest, "join_topic")
@@ -161,6 +202,8 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		a.failed(w, "join chat", err)
 		return
 	}
+	_, live := c.n.SessionLive(req.SessionID)
+	member := c.n.JoinedSeat(req.SessionID) != ""
 	dl := a.discussLock(pid)
 	dl.Lock()
 	seat, err := c.n.JoinSeat(provider, req.SessionID)
@@ -176,18 +219,38 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		a.failed(w, "join chat", err)
 		return
 	}
-	joined = true
 	if err := a.registerJoined(c.n, req.SessionID, provider, dir); err != nil {
 		// The seat stays: the session's next registration reaches it.
 		a.log.Warn("register a joined session", "session", req.SessionID, "project", pid, "err", err)
 	}
 	a.changed(pid)
-	out := joinResult{Project: pid, Chat: chat.ID, Topic: req.Topic, Seat: seat.ID, Label: seat.Label}
-	for _, s := range c.n.Seats() {
-		out.Participants = append(out.Participants, joinParticipant{Seat: s.ID, Label: s.Label, Provider: s.Provider, Status: s.Status,
-			Joined: s.Joined, Self: s.ID == seat.ID})
+	joined = then(chatPlace{pid: pid, topic: req.Topic, n: c.n, chat: chat.ID, seat: seat.ID, dir: dir})
+	if joined {
+		a.mu.Lock()
+		if i := a.bindingIndex(pid); i >= 0 {
+			if err := a.touchLocalChatLocked(i, req.SessionID); err != nil {
+				a.log.Warn("add session to local chat", "project", pid, "err", err)
+			}
+		}
+		a.mu.Unlock()
 	}
-	writeJSON(w, out)
+	if joined || member {
+		return
+	}
+	if err := c.n.UndoSeat(seat.ID); err != nil && !errors.Is(err, node.ErrUnknownSeat) {
+		a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)
+	}
+	if !live {
+		if err := c.n.EndSession(req.SessionID); err != nil && !errors.Is(err, node.ErrUnknownSession) {
+			a.log.Warn("take back a join", "session", req.SessionID, "project", pid, "err", err)
+		}
+	}
+	a.changed(pid)
+}
+
+// joinFolder is the folder req joins from: the one it names, else its session's.
+func (a *App) joinFolder(req joinRequest) string {
+	return cmp.Or(strings.TrimSpace(req.Folder), a.sessionFolder(req.SessionID), req.Cwd)
 }
 
 // managedSession reports whether session sid is a seat agent-link runs itself

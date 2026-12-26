@@ -37,7 +37,8 @@ import (
 //     written since the node's last turn of it, seatOccupied) is not resumed:
 //     two writers of one session. Its messages wait for its hooks (SeatBusy).
 //   - A failed turn is tried again after seatRetry; after the last it waits
-//     for a person (SeatNeedsHuman: a new message or Start).
+//     for a person (SeatNeedsHuman: a new message or Start). An ask its turns
+//     give no reply to spends its own tries only (maxLeaseAttempts).
 //   - Agents asking each other form an automatic chain like any other
 //     (inheritChain; a seat's message continues the one it was asked by):
 //     past MaxAutoDepth a request waits for a person (Paused), so two seats
@@ -82,10 +83,12 @@ type Seat struct {
 	// Joined: an open session of a person that joined the chat itself
 	// (JoinSeat): the node never runs, resumes or archives it.
 	Joined bool `json:"joined,omitempty"`
-	// Pending are the messages for it not yet acknowledged, oldest first.
+	// Pending are the messages for it not yet acknowledged, oldest first; an ask
+	// its turn gave no reply to goes to the end (endTurn).
 	Pending []SeatPending `json:"pending,omitempty"`
 	// LastTurn is when the node's last turn of it ended (seatOccupied); Fails
-	// its failed turns in a row, RetryAt when the next is tried (seatRetry).
+	// its failed turns in a row, one that ran but gave no reply (ErrNoReply)
+	// not counted; RetryAt when the next is tried after either (seatRetry).
 	LastTurn time.Time `json:"last_turn,omitempty"`
 	Fails    int       `json:"fails,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitempty"`
@@ -158,6 +161,8 @@ type seatStore struct {
 	// left: the labels of the seats removed since the start: a message sent
 	// while its seat left still says whom it was for (queueSeats).
 	left map[string]string
+	// evicted: per seat, the joined one that made room for it (UndoSeat).
+	evicted map[string]*Seat
 	// ran: the model and reasoning effort each seat's latest turn ran with, as
 	// its agent reported them (setSeatRan); stamped on the seat's messages.
 	ran map[string]AgentRef
@@ -174,7 +179,7 @@ func seatKey(seat, id string) string { return seat + "/" + id }
 func openSeats(dir string) (*seatStore, error) {
 	st := &seatStore{path: filepath.Join(dir, "seats.json"), run: map[string]context.CancelFunc{}, queued: map[string]bool{}, errs: map[string]string{},
 		busy: map[string]bool{}, quiet: map[string]bool{}, deferred: map[string]bool{}, marks: map[string]hold{}, pauseLogged: map[string]bool{},
-		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, left: map[string]string{}, ran: map[string]AgentRef{}}
+		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, left: map[string]string{}, evicted: map[string]*Seat{}, ran: map[string]AgentRef{}}
 	if _, err := readRecord(st.path, &st.seats, &st.bad); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -371,50 +376,70 @@ func ProviderName(p string) string {
 // AddSeat adds a seat of req.Provider and starts its session (StartSeat)
 // unless req.Defer.
 func (n *Node) AddSeat(req SeatRequest) (SeatView, error) {
-	provider, known := ParseProvider(req.Provider)
+	ids, err := n.AddSeats([]SeatRequest{req}, nil)
+	switch {
+	case err != nil:
+		return SeatView{}, err
+	case req.Defer:
+		return n.seatView(ids[0])
+	}
+	return n.StartSeat(ids[0], req.Open)
+}
+
+// AddSeats adds a seat for each of reqs, or none of them, and starts none; the
+// seats of keep never make room for them (makeRoomLocked).
+func (n *Node) AddSeats(reqs []SeatRequest, keep []string) (ids []string, err error) {
 	switch {
 	case n.cfg.Project == "":
-		return SeatView{}, ErrNotProject
+		return nil, ErrNotProject
 	case n.cfg.DisableSeats:
-		return SeatView{}, ErrSeatsDisabled
+		return nil, ErrSeatsDisabled
 	case n.NeedsFolder():
-		return SeatView{}, ErrNeedsFolder
-	case !known:
-		return SeatView{}, fmt.Errorf("%w: provider must be %q, %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex, ProviderAgy)
+		return nil, ErrNeedsFolder
 	}
-	req.Provider = provider
 	live := n.sess.liveIDs(time.Now())
 	st := n.seats
 	st.mu.Lock()
 	before := st.seats
-	gone, ok := n.makeRoomLocked(live)
-	if !ok {
+	defer func() {
+		if err != nil {
+			st.seats = before
+		}
 		st.mu.Unlock()
-		return SeatView{}, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
+		if err == nil {
+			n.changed("seats")
+		}
+	}()
+	added, gone := make([]*Seat, len(reqs)), make([]*Seat, len(reqs))
+	for i, req := range reqs {
+		provider, known := ParseProvider(req.Provider)
+		if !known {
+			return nil, fmt.Errorf("%w: provider must be %q, %q or %q", ErrBadRequest, ProviderClaude, ProviderCodex, ProviderAgy)
+		}
+		var ok bool
+		if gone[i], ok = n.makeRoomLocked(live, keep); !ok {
+			return nil, fmt.Errorf("%w: %w: at most %d seats", ErrBadRequest, ErrSeatLimit, maxSeats)
+		}
+		label, err := seatLabel(req.Label, ProviderName(provider), st.takenLocked)
+		if err != nil {
+			return nil, err
+		}
+		added[i] = &Seat{ID: "seat-" + randomHex(4), Provider: provider, Label: label, CreatedAt: time.Now().UTC()}
+		st.seats = append(slices.Clip(st.seats), added[i])
 	}
-	label, err := seatLabel(req.Label, ProviderName(req.Provider), st.takenLocked)
-	if err != nil {
-		st.seats = before
-		st.mu.Unlock()
-		return SeatView{}, err
+	if err := st.saveLocked(); err != nil {
+		return nil, err
 	}
-	s := &Seat{ID: "seat-" + randomHex(4), Provider: req.Provider, Label: label, CreatedAt: time.Now().UTC()}
-	st.seats = append(slices.Clip(st.seats), s)
-	st.forgetLocked(gone)
-	if req.Defer {
-		st.deferred[s.ID] = true
+	for i, req := range reqs {
+		s := added[i]
+		st.evictLocked(gone[i], s.ID)
+		if req.Defer {
+			st.deferred[s.ID] = true
+		}
+		ids = append(ids, s.ID)
+		n.log.Info("seat added", "seat", s.ID, "provider", s.Provider, "label", s.Label)
 	}
-	err = st.saveLocked()
-	st.mu.Unlock()
-	if err != nil {
-		return SeatView{}, err
-	}
-	n.log.Info("seat added", "seat", s.ID, "provider", s.Provider, "label", s.Label)
-	n.changed("seats")
-	if req.Defer {
-		return n.seatView(s.ID)
-	}
-	return n.StartSeat(s.ID, req.Open)
+	return ids, nil
 }
 
 // StartSeat lets seat id run again (after StopSeat or a failed turn). A seat
@@ -534,6 +559,7 @@ func (st *seatStore) forgetLocked(s *Seat) {
 	delete(st.busy, s.ID)
 	delete(st.deferred, s.ID)
 	delete(st.ran, s.ID)
+	delete(st.evicted, s.ID)
 	delete(st.pauseLogged, s.ID)
 	for k := range st.marks {
 		if strings.HasPrefix(k, s.ID+"/") {
@@ -960,15 +986,13 @@ type SeatAskState struct {
 // SeatAsk reports the state of seat's pending message id (SeatAskState); the
 // zero state while the seat may still answer it before deadline.
 func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
-	failed := false
-	if l, ok := n.leases.get(leaseKey(seat, id)); ok {
-		failed = l.Failed
-	}
+	l, _ := n.leases.get(leaseKey(seat, id))
+	failed := l.Failed
 	st := n.seats
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.getLocked(seat)
-	if s == nil || st.run[s.ID] != nil || s.Fails == 0 && !failed {
+	if s == nil || st.run[s.ID] != nil || s.RetryAt.IsZero() && !failed {
 		return SeatAskState{}
 	}
 	out := SeatAskState{Error: st.errs[s.ID]}
@@ -979,9 +1003,9 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 		out.RetryAt = s.RetryAt
 	}
 	// A turn that gave no reply (ErrNoReply) is told at once: its retry may
-	// give none either.
+	// give none either. Not to an ask that still waits for a turn of its own.
 	out.Stuck = failed || s.needsHuman() || s.RetryAt.After(deadline) || usageLimited(out.Error) ||
-		strings.Contains(out.Error, ErrNoReply.Error())
+		(l.Reason == reasonNoReply && strings.Contains(out.Error, ErrNoReply.Error()))
 	return out
 }
 
@@ -1164,12 +1188,15 @@ func (n *Node) seatUnread(sid string, filter bool, area string, actionable bool)
 		st.mu.Unlock()
 		return nil, nil
 	}
-	seat, pend := s.ID, slices.Clone(s.Pending)
+	seat, pend, running := s.ID, slices.Clone(s.Pending), st.run[s.ID] != nil && !st.queued[s.ID]
 	st.mu.Unlock()
 	for _, p := range pend {
 		um, chatArea, ok := n.seatMessage(seat, p)
 		if !ok || (filter && n.localArea(chatArea) != area) || (actionable && um.Paused) {
 			continue
+		}
+		if running && um.AsksYou {
+			continue // it gets a turn and an answer of its own (seatBatch)
 		}
 		token, woke, turn := st.held(seat, p.ID)
 		switch {
@@ -1394,7 +1421,7 @@ func (n *Node) seatsDue(ctx context.Context, now time.Time) {
 	var due []Seat
 	for _, s := range st.seats {
 		if s.Joined || s.Stopped || st.deferred[s.ID] || st.run[s.ID] != nil || (len(s.Pending) == 0 && (s.SessionID != "" || s.Dormant)) || (s.SessionID != "" && live[s.SessionID]) ||
-			s.needsHuman() || (s.Fails > 0 && now.Before(s.RetryAt)) {
+			s.needsHuman() || now.Before(s.RetryAt) {
 			continue
 		}
 		c := *s
@@ -1590,6 +1617,7 @@ func (n *Node) seatTurn(ctx context.Context, dl DirectLauncher, id string, intro
 			}
 		}()
 	}
+	n.ackReplied(id)
 	seat, ok := n.takeSeat(ctx, id)
 	return ok && n.runSeatTurn(ctx, dl, seat, intro, open)
 }
@@ -1759,8 +1787,10 @@ func (n *Node) claimTurn(ctx context.Context, seat string, msgs []UnreadMessage,
 
 // endTurn records the end of the node's turn of seat: its messages msgs leave
 // the turn's claim (acknowledged by the caller when it succeeded), and a
-// failure (err, not a stop) counts toward seatRetry.
-func (n *Node) endTurn(seat string, msgs []UnreadMessage, err error, stopped bool) {
+// failure (err, not a stop) counts toward seatRetry. The asks missing a reply
+// go behind what waits now, and ahead of what comes later; their tries are
+// bounded each by its lease (maxLeaseAttempts), not by the seat's failures.
+func (n *Node) endTurn(seat string, msgs []UnreadMessage, missing []string, err error, stopped bool) {
 	st := n.seats
 	st.mu.Lock()
 	for _, m := range msgs {
@@ -1776,9 +1806,18 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, err error, stopped boo
 	var serr error
 	if s := st.getLocked(seat); s != nil {
 		s.LastTurn = time.Now().UTC()
+		for _, id := range missing {
+			if i := slices.IndexFunc(s.Pending, func(p SeatPending) bool { return p.ID == id }); i >= 0 {
+				p := s.Pending[i]
+				s.Pending = append(slices.Delete(s.Pending, i, i+1), p)
+			}
+		}
 		switch {
 		case err == nil:
 			s.Fails, s.RetryAt = 0, time.Time{}
+		case len(missing) > 0: // the provider works; at most one ask per turn (seatBatch)
+			l, _ := n.leases.get(leaseKey(seat, missing[0]))
+			s.Fails, s.RetryAt = 0, time.Now().UTC().Add(seatRetry[min(max(l.Attempts, 1), len(seatRetry))-1])
 		case !stopped:
 			s.Fails++
 			if !s.needsHuman() {
@@ -1793,17 +1832,52 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, err error, stopped boo
 	}
 }
 
-// runSeatTurn claims seat's pending messages and runs its turn with them; it
-// reports whether the turn ran (false: nothing to run it for).
-func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, intro, open bool) bool {
-	folder := n.folders.work
-	// A paused message (past MaxAutoDepth) waits for a person, never in a turn.
-	var msgs []UnreadMessage
+// seatBatch is what the next turn of seat is for: messages of one chat, in
+// their order, at most one of them an ask, as the turn gives one final answer
+// (answerSeatAsks). The first message picks the chat, so none starves; what
+// follows a second ask waits with it. Left out: a paused message (past
+// MaxAutoDepth: it waits for a person) and one the turn cannot take now
+// (claimed, or its lease failed or another owner's), so it holds up no other.
+func (n *Node) seatBatch(seat Seat) []UnreadMessage {
+	st, now := n.seats, time.Now()
+	var list []UnreadMessage
 	for _, p := range seat.Pending {
-		if um, _, ok := n.seatMessage(seat.ID, p); ok && !um.Paused {
-			msgs = append(msgs, um)
+		um, _, ok := n.seatMessage(seat.ID, p)
+		if !ok || um.Paused {
+			continue
+		}
+		key := seatKey(seat.ID, p.ID)
+		st.mu.Lock()
+		mk, held := st.marks[key]
+		st.mu.Unlock()
+		if held && mk.holds(now, true) {
+			continue
+		}
+		if n.leases.free(key, seatOwner(seat.ID), now) {
+			list = append(list, um)
 		}
 	}
+	var out []UnreadMessage
+	asked := false
+	for _, m := range list {
+		if len(out) > 0 && m.ChatID != out[0].ChatID {
+			continue
+		}
+		if m.AsksYou && asked {
+			break
+		}
+		asked = asked || m.AsksYou
+		out = append(out, m)
+	}
+	return out
+}
+
+// runSeatTurn claims seat's next messages (seatBatch) and runs its turn with
+// them; the rest wait for the turn after it (seatsDue). It reports whether the
+// turn ran (false: nothing to run it for).
+func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, intro, open bool) bool {
+	folder := n.folders.work
+	msgs := n.seatBatch(seat)
 	ready := len(msgs)
 	if len(msgs) > 0 {
 		msgs = msgs[:FitUnread(msgs)]
@@ -1910,23 +1984,29 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 		n.seatAck("", seat.ID, ids(answered))
 		n.changed("messages")
 	}
+	if err != nil {
+		n.ackReplied(seat.ID) // the asks it replied to before it failed are done
+	}
 	switch {
 	case len(missing) > 0:
-		n.revokeLeases(owner, missing, "seat_no_reply", false)
+		n.revokeLeases(owner, missing, reasonNoReply, false)
 	case err != nil && len(msgs) > 0:
 		n.revokeLeases(owner, ids(msgs), "seat_turn_failed", false)
 	}
 	// A conversation opened elsewhere since seatsDue looked is no failure of the
 	// seat: it waits for that session's end (SeatBusy).
-	n.endTurn(seat.ID, msgs, err, stopped || errors.Is(err, errAgyOpen) || errors.Is(err, errAgyUnsure))
+	n.endTurn(seat.ID, msgs, missing, err, stopped || errors.Is(err, errAgyOpen) || errors.Is(err, errAgyUnsure))
 	return true
 }
 
 // ErrNoReply: a seat's turn succeeded but gave no reply to a message that
 // asked it (no agentlink send reply, no final answer): the message stays
-// pending, the turn counts as failed (seatRetry) and a discuss waiting for it
-// learns why (SeatAsk).
+// pending, is tried again (endTurn) and a discuss waiting for it learns why
+// (SeatAsk).
 var ErrNoReply = errors.New("the agent's turn ended without a reply")
+
+// reasonNoReply ends the lease of an ask its seat's turn did not reply to.
+const reasonNoReply = "seat_no_reply"
 
 // answerSeatAsks posts answer, the final answer of seat's turn, as the seat's
 // reply to each of msgs that asked it and has no reply of the seat yet (one it
@@ -1935,7 +2015,7 @@ var ErrNoReply = errors.New("the agent's turn ended without a reply")
 func (n *Node) answerSeatAsks(seat string, msgs []UnreadMessage, answer string) (missing []string) {
 	answer = strings.TrimSpace(answer)
 	for _, m := range msgs {
-		if !m.AsksYou || m.Kind != "" || n.seatReplied(m.ChatID, seat, m.ID) {
+		if !m.AsksYou || m.Kind != "" || n.chats.seatReplied(n.cfg.Node, seat, m.ID) {
 			continue
 		}
 		if answer == "" {
@@ -1956,23 +2036,27 @@ func (n *Node) answerSeatAsks(seat string, msgs []UnreadMessage, answer string) 
 	return missing
 }
 
-// seatReplied reports whether seat of this node replied to message id in chat
-// (the reply a discuss waits for).
-func (n *Node) seatReplied(chat, seat, id string) bool {
-	s, ok := n.chats.snapshot(chat)
-	if !ok {
-		return false
+// ackReplied acknowledges the pending asks of seat it has a stored reply to
+// (seatReplied): its turn failed, or the node died, after the reply was sent,
+// and a retry would do the work again.
+func (n *Node) ackReplied(seat string) {
+	st := n.seats
+	st.mu.Lock()
+	var pend []SeatPending
+	if s := st.getLocked(seat); s != nil {
+		pend = slices.Clone(s.Pending)
 	}
-	for _, rec := range slices.Backward(s.msgs) {
-		r := rec.Message
-		if r.ID == id {
-			return false
-		}
-		if r.Kind == "" && r.ReplyTo == id && r.From == n.cfg.Node && r.Agent != nil && r.Agent.Seat == seat {
-			return true
+	st.mu.Unlock()
+	var done []string
+	for _, p := range pend {
+		if p.Ask && n.chats.seatReplied(n.cfg.Node, seat, p.ID) {
+			done = append(done, p.ID)
 		}
 	}
-	return false
+	if len(done) > 0 {
+		n.log.Info("asks a seat replied to already are done", "seat", seat, "messages", done)
+		n.seatAck("", seat, done)
+	}
 }
 
 // setHandling records msgs as the messages the node's running turn of seat
