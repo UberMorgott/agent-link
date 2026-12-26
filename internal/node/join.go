@@ -107,7 +107,7 @@ func (n *Node) makeRoomLocked(live map[string]bool) (gone *Seat, ok bool) {
 		return nil, true
 	}
 	i := slices.IndexFunc(st.seats, func(s *Seat) bool {
-		return s.Joined && !s.Stopped && !live[s.SessionID] && len(s.Pending) == 0 && !n.waits.waiting(s.ID)
+		return s.Joined && !s.Stopped && !live[s.SessionID] && len(s.Pending) == 0 && !n.waits.waiting(s.SessionID)
 	})
 	if i < 0 {
 		return nil, false
@@ -151,10 +151,9 @@ func (n *Node) AdoptSession(from *Node, sid string) (bool, error) {
 	return true, err
 }
 
-// WaitBook is who waits for whom in discuss calls: per asking seat, the
-// questions whose answers its calls wait for. A joined seat has no node turn
-// that says so, and two seats that ask each other would wait until the timeout
-// (DiscussSeat). The nodes of one app share it (SetWaits): a wait outlives a
+// WaitBook is who waits in discuss calls: per asking session, the questions
+// whose answers its calls wait for. A joined seat has no node turn that says
+// so, and two that ask each other would wait until the timeout (DiscussSeat). The nodes of one app share it (SetWaits): a wait outlives a
 // restart of its node.
 type WaitBook struct {
 	mu sync.Mutex
@@ -164,7 +163,7 @@ type WaitBook struct {
 // replyWait is one waiting call: it lasts while a request for the answer is
 // open, and until until between two of them; end is when the caller gives up.
 type replyWait struct {
-	m          Message
+	id         string // the question
 	open       int
 	until, end time.Time
 }
@@ -181,67 +180,56 @@ func NewWaitBook() *WaitBook { return &WaitBook{m: map[string][]*replyWait{}} }
 // SetWaits shares book w with this node. It must be set before Serve or Run.
 func (n *Node) SetWaits(w *WaitBook) { n.waits = w }
 
-// getLocked is seat's wait for question m, made when missing.
-func (b *WaitBook) getLocked(seat string, m Message) *replyWait {
-	for _, w := range b.m[seat] {
-		if w.m.ID == m.ID {
+// getLocked is session's wait for question id, made when missing.
+func (b *WaitBook) getLocked(session, id string) *replyWait {
+	for _, w := range b.m[session] {
+		if w.id == id {
 			return w
 		}
 	}
-	w := &replyWait{m: m}
-	b.m[seat] = append(b.m[seat], w)
+	w := &replyWait{id: id}
+	b.m[session] = append(b.m[session], w)
 	return w
 }
 
 // pruneLocked drops the waits that ended.
 func (b *WaitBook) pruneLocked(now time.Time) {
-	for seat, list := range b.m {
+	for session, list := range b.m {
 		if list = slices.DeleteFunc(list, func(w *replyWait) bool { return !w.holds(now) }); len(list) == 0 {
-			delete(b.m, seat)
+			delete(b.m, session)
 		} else {
-			b.m[seat] = list
+			b.m[session] = list
 		}
 	}
 }
 
-// waiting reports whether a call of seat waits.
-func (b *WaitBook) waiting(seat string) bool {
-	return b.upstream(seat, "")
-}
-
-// upstream reports whether a call of seat waits in the automatic chain of root
-// ("": in any).
-func (b *WaitBook) upstream(seat, root string) bool {
+// waiting reports whether a call of session, or of a subagent of it, waits.
+func (b *WaitBook) waiting(session string) bool {
 	now := time.Now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.ContainsFunc(b.m[seat], func(w *replyWait) bool {
-		return w.holds(now) && (root == "" || inChain([]Message{w.m}, root))
-	})
+	return slices.ContainsFunc(b.m[session], func(w *replyWait) bool { return w.holds(now) })
 }
 
-// askerSeat is the seat whose session waits for the answer to m: its author,
-// or the joined seat of the session whose subagent wrote it.
-func (n *Node) askerSeat(m Message) string {
-	if m.Agent != nil && m.Agent.Seat != "" {
-		return m.Agent.Seat
-	}
+// askerSession is the session that wrote m, or whose subagent did: it waits for
+// the answer, in every chat it joined.
+func (n *Node) askerSession(m Message) string {
 	r, _ := n.chats.message(m.ID)
-	return n.JoinedSeat(r.Session)
+	return r.Session
 }
 
 // ExpectReply notes that the author of m, just sent, waits up to d for its
 // answer; its first request for it (WaitForReply) follows within waitGap.
 func (n *Node) ExpectReply(m Message, d time.Duration) {
-	seat, now := n.askerSeat(m), time.Now()
-	if seat == "" || d <= 0 {
+	session, now := n.askerSession(m), time.Now()
+	if session == "" || d <= 0 {
 		return
 	}
 	b := n.waits
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pruneLocked(now)
-	w := b.getLocked(seat, m)
+	w := b.getLocked(session, m.ID)
 	w.end = now.Add(d)
 	w.until = now.Add(min(d, waitGap))
 }
@@ -249,14 +237,14 @@ func (n *Node) ExpectReply(m Message, d time.Duration) {
 // WaitForReply notes that a request of the author of m waits for the answer to
 // m, until done: the wait is over then, unless KeepWaiting said otherwise.
 func (n *Node) WaitForReply(m Message) (done func()) {
-	seat := n.askerSeat(m)
-	if seat == "" {
+	session := n.askerSession(m)
+	if session == "" {
 		return func() {}
 	}
 	b := n.waits
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	w := b.getLocked(seat, m)
+	w := b.getLocked(session, m.ID)
 	w.open++
 	w.until = time.Time{}
 	return func() {
@@ -270,12 +258,12 @@ func (n *Node) WaitForReply(m Message) (done func()) {
 // KeepWaiting notes that the request waiting for the answer to m ends without
 // it: a caller whose own time (ExpectReply) is not over asks again.
 func (n *Node) KeepWaiting(m Message) {
-	seat := n.askerSeat(m)
+	session := n.askerSession(m)
 	b := n.waits
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, w := range b.m[seat] {
-		if w.m.ID != m.ID {
+	for _, w := range b.m[session] {
+		if w.id != m.ID {
 			continue
 		}
 		if w.until = time.Now().Add(waitGap); w.until.After(w.end) {
@@ -284,17 +272,17 @@ func (n *Node) KeepWaiting(m Message) {
 	}
 }
 
-// joinedForLocked picks the joined seat of provider a discuss of root's chain
-// asks, leaving out sender and the ones that wait upstream in that chain
-// (unless held: nothing answers by itself then). "" for none; several and
-// none named is a SeveralJoinedError.
-func (n *Node) joinedForLocked(provider, sender, root string, held bool) (string, error) {
+// joinedForLocked picks the joined seat of provider a discuss asks, leaving out
+// sender and the ones whose session waits for an answer itself, in whatever
+// chain or chat (unless held: nothing answers by itself then). "" for none;
+// several and none named is a SeveralJoinedError.
+func (n *Node) joinedForLocked(provider, sender string, held bool) (string, error) {
 	var ids, labels []string
 	for _, s := range n.seats.seats {
 		if !s.Joined || s.Provider != provider || s.ID == sender {
 			continue
 		}
-		if !held && root != "" && n.waits.upstream(s.ID, root) {
+		if !held && n.waits.waiting(s.SessionID) {
 			continue
 		}
 		ids, labels = append(ids, s.ID), append(labels, s.Label)

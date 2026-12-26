@@ -178,7 +178,7 @@ func TestWaitOutlivesItsNode(t *testing.T) {
 		t.Fatalf("the waiting session is asked back: %s", got)
 	}
 	book.mu.Lock()
-	book.m[claude.ID][0].until = time.Now().Add(-time.Second)
+	book.m[claude.SessionID][0].until = time.Now().Add(-time.Second)
 	book.mu.Unlock()
 	if got := pick(); got != claude.ID {
 		t.Fatalf("a wait nobody holds: %q", got)

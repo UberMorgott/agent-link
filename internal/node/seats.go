@@ -897,7 +897,7 @@ func (n *Node) DiscussSeat(provider, chat string, req SendRequest) (string, erro
 	st := n.seats
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if id, err := n.joinedForLocked(provider, sender, m.RootID, held); id != "" || err != nil {
+	if id, err := n.joinedForLocked(provider, sender, held); id != "" || err != nil {
 		return id, err
 	}
 	for _, s := range st.seats {

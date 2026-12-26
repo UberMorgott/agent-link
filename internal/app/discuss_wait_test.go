@@ -65,3 +65,41 @@ func TestDiscussWaitsFromTheQuestion(t *testing.T) {
 	}
 	back("A is between two requests", false)
 }
+
+// A session that waits is asked by nobody else either: not in the chain of a
+// person's message, not by the person, not in another chat it joined.
+func TestWaitingSessionIsNotAskedInAnyChain(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &seatRunner{} })
+	dir := repoDir(t)
+	me, other := map[string]any{"session_id": "s-1", "source": "claude", "folder": dir}, map[string]any{"session_id": "t-1", "source": "codex", "folder": dir}
+	a, b := joinAs(t, h, me), joinAs(t, h, other)
+	me["topic"], other["topic"] = "plan", "plan"
+	inTopic := joinAs(t, h, me)
+	joinAs(t, h, other)
+	ask := func(body map[string]any) discussResultAPI {
+		t.Helper()
+		body["folder"], body["body"], body["shared"] = dir, "q", true
+		code, raw := h.do(t, http.MethodPost, "/discuss", jsonOf(t, body), nil)
+		var got discussResultAPI
+		if err := json.Unmarshal([]byte(raw), &got); code != http.StatusOK || err != nil {
+			t.Fatalf("discuss: %d %s", code, raw)
+		}
+		return got
+	}
+	q := ask(map[string]any{"session_id": "s-1", "source": "claude", "provider": "codex", "wait": "5m"})
+	if q.Seat != b.Seat {
+		t.Fatalf("A asked %s, B is %s", q.Seat, b.Seat)
+	}
+	if code, raw := h.api(t, http.MethodPost, "projects/"+a.Project+"/send", map[string]any{"chat_id": a.Chat, "body": "hi", "ask_seats": []string{b.Seat}}, nil); code != http.StatusOK {
+		t.Fatalf("send: %d %s", code, raw)
+	}
+	for what, body := range map[string]map[string]any{
+		"B after a person's message": {"session_id": "t-1", "source": "codex", "provider": "claude"},
+		"the person":                 {"provider": "claude"},
+		"B in another chat":          {"session_id": "t-1", "source": "codex", "provider": "claude", "topic": "plan"},
+	} {
+		if got := ask(body); got.Seat == a.Seat || got.Seat == inTopic.Seat {
+			t.Errorf("%s asks the waiting session", what)
+		}
+	}
+}
