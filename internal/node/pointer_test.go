@@ -915,27 +915,27 @@ func TestRenderTexts(t *testing.T) {
 	b.ID, b.From, b.AuthorKind, b.Body, b.CreatedAt = "id2", "peer", "human", "fyi", at
 	msgs := []UnreadMessage{a, b}
 	const (
-		head1 = "From KPECTIK (agent), chat c1 (members: KPECTIK, me), id id1, {AT}:\nhello\nAsks you: reply.\n\n"
-		msg2  = "From peer (person), id id2, {AT}:\nfyi\nInformation only, reply optional.\n\n"
-		toC1  = "Reply: agentlink MCP tool send {chat: \"c1\", reply_to: \"id1\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --chat c1 --reply-to id1 --body-file <file>\n"
-		peer  = "Reply: agentlink MCP tool send {to: \"peer\", reply_to: \"id2\", body}; no MCP: \"C:\\apps\\agentlink.exe\" send --to peer --reply-to id2 --body-file <file>\nTo agents: compressed English."
+		head1 = "KPECTIK (agent), chat c1 [KPECTIK, me], id id1, {AT}:\nhello\nAsks you: reply.\n\n"
+		msg2  = "peer (person), id id2, {AT}:\nfyi\nInformation only, reply optional.\n\n"
+		toC1  = "Reply: MCP agentlink.send {chat: \"c1\", reply_to: \"id1\", body}; CLI (pwsh &): \"C:\\apps\\agentlink.exe\" send --chat c1 --reply-to id1 --body-file <file>\n"
+		peer  = "Reply: MCP agentlink.send {to: \"peer\", reply_to: \"id2\", body}; CLI (pwsh &): \"C:\\apps\\agentlink.exe\" send --to peer --reply-to id2 --body-file <file>\nTo agents: compressed English."
 		ps    = "\n\n(PowerShell: start these commands with &)"
-		wake  = "agent-link: new messages (2). The chat history keeps them all. [agent-link wake tok12345]\n\n"
+		wake  = "agent-link: 2 new [agent-link wake tok12345]\n\n"
 		rest  = "\n\n3 more unread come at the next event. Read now: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\" --after 0002 ; then mark read: \"C:\\apps\\agentlink.exe\" chat ack --ids <id,...> --session s" + ps
 	)
 	golden := map[string]string{
 		"inbox": wake + head1 + msg2 + toC1 + peer + "\n\n2 more unread: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,
 		"seat": wake + head1 + msg2 + "Reply to what asks you = your final message of this turn; agent-link posts it. " +
-			"Do not call send (MCP or CLI) for it (may post twice), only to ask another agent or for the optional reply below.\nOptional reply" + strings.TrimPrefix(peer, "Reply") + ps,
-		"render:":     "agent-link: unread messages for this folder (5). The chat history keeps them all.\n\n" + head1 + msg2 + toC1 + peer + rest,
-		"render:stop": "agent-link messages came while you worked. Read them, answer where asked, then finish.\n\n" + head1 + msg2 + toC1 + peer + rest,
+			"Do not call send (MCP or CLI) for it (may post twice), only to ask another agent or for the optional reply below.\nOptional reply" + strings.TrimPrefix(peer, "Reply"),
+		"render:":     "agent-link: 5 unread (saved in history).\n\n" + head1 + msg2 + toC1 + peer + rest,
+		"render:stop": "agent-link: new messages arrived; answer where asked, then finish.\n\n" + head1 + msg2 + toC1 + peer + rest,
 		"render:wake": wake + head1 + msg2 + toC1 + peer + "\n\n3 more unread: \"C:\\apps\\agentlink.exe\" chat unread --folder \"C:\\\\work\"" + ps,
 		"render:nudge": "agent-link: new agent-link messages (5) are already above in this conversation: they came at the end of the last turn, nobody has read them. " +
 			"Read them, answer where asked. [agent-link wake tok12345]",
 	}
 	got := map[string]string{
 		"inbox": WakePrompt(msgs, 2, `C:\work`, "tok12345"),
-		"seat":  wakePrompt(msgs, 0, `C:\work`, "tok12345", true),
+		"seat":  wakePrompt(msgs, 0, `C:\work`, "tok12345", true, false),
 	}
 	for _, mode := range []string{RenderBatch, RenderStop, RenderWake, RenderNudge} {
 		r, err := Render(RenderRequest{Messages: msgs, Total: 5, Mode: mode, Token: "tok12345", Folder: `C:\work`, SessionID: "s", Kept: true})

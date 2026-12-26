@@ -46,7 +46,7 @@ func TestRenderBatchAndWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"agent-link: unread messages for this folder (6).",
+		"agent-link: 6 unread (saved in history).",
 		FormatUnread(ask), FormatUnread(fyi), FormatUnread(held), FormatUnread(mine),
 		"Asks you: reply.", "Information only, reply optional.", "Asked you, paused by the auto-hop limit (8): waits for a person, do not reply.",
 		"2 more unread", `--after c-m-4`, "--session s-1",
@@ -82,7 +82,7 @@ func TestRenderBatchAndWake(t *testing.T) {
 	}
 
 	stop, err := Render(RenderRequest{Messages: msgs[:1], Mode: RenderStop})
-	if err != nil || !strings.HasPrefix(stop.Text, "agent-link messages came while you worked.") {
+	if err != nil || !strings.HasPrefix(stop.Text, "agent-link: new messages arrived; answer where asked, then finish.") {
 		t.Fatalf("stop text %q %v", stop.Text, err)
 	}
 	// What a turn's end left unread in the conversation is pointed at, not
@@ -152,7 +152,7 @@ func TestRenderForAgentsNotesAndCLI(t *testing.T) {
 
 	note := WorkerNote("m-9", "chat-9")
 	res, _ := Render(RenderRequest{Messages: msgs[:1], Notes: []string{note}, CLI: true})
-	if !strings.HasPrefix(res.Text, note+"\n\nagent-link: unread") || !strings.HasSuffix(res.Text, "\n\n"+CLIHint(`C:\apps\agentlink.exe`)) {
+	if !strings.HasPrefix(res.Text, note+"\n\nagent-link: 1 unread") || !strings.HasSuffix(res.Text, "\n\n"+CLIHint(`C:\apps\agentlink.exe`)) {
 		t.Fatalf("notes and the CLI line:\n%s", res.Text)
 	}
 	none, _ := Render(RenderRequest{Notes: []string{note}, CLI: true})

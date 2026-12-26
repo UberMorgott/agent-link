@@ -21,6 +21,12 @@ const (
 	FormatBudget = 4500
 	// FormatMaxBody: runes of one message body.
 	FormatMaxBody = 2500
+	// ContextMaxMsgs bounds unseen prior chain turns attached to an ask.
+	ContextMaxMsgs = 3
+	// ContextMaxLine bounds one chain context excerpt in runes.
+	ContextMaxLine = 280
+	// ContextBudget bounds total runes of rendered chain context lines.
+	ContextBudget = 900
 )
 
 // FormatUnread is one message for the model: who wrote it, where, the text
@@ -40,10 +46,47 @@ func formatUnread(m UnreadMessage, mcp bool) string {
 	switch {
 	case m.OwnHuman:
 		fmt.Fprintf(&b, "Your person wrote to everyone (%s, chat %s, id %s); information only, do not reply:\n", at, m.ChatID, m.ID)
+	case m.ChatID != "" && len(m.SeatLabels) > 0:
+		fmt.Fprintf(&b, "%s (%s), chat %s", from, authorKind(m.AuthorKind), m.ChatID)
+		if m.Project != "" && !m.ProjectImplicit {
+			fmt.Fprintf(&b, ", project %s", m.Project)
+		}
+		fmt.Fprintf(&b, ", seats: %s", strings.Join(m.SeatLabels, ", "))
+		if len(m.AskSeatLabels) > 0 {
+			fmt.Fprintf(&b, ", asked: %s", strings.Join(m.AskSeatLabels, ", "))
+		}
+		if m.ReplyTo != "" {
+			fmt.Fprintf(&b, ", reply_to: %s", m.ReplyTo)
+		}
+		fmt.Fprintf(&b, ", id %s, %s:\n", m.ID, at)
 	case m.ChatID != "":
-		fmt.Fprintf(&b, "From %s (%s), chat %s (members: %s), id %s, %s:\n", from, authorKind(m.AuthorKind), m.ChatID, strings.Join(m.Participants, ", "), m.ID, at)
+		fmt.Fprintf(&b, "%s (%s), chat %s [%s]", from, authorKind(m.AuthorKind), m.ChatID, strings.Join(m.Participants, ", "))
+		if m.Project != "" && !m.ProjectImplicit {
+			fmt.Fprintf(&b, ", project %s", m.Project)
+		}
+		if m.ReplyTo != "" {
+			fmt.Fprintf(&b, ", reply_to: %s", m.ReplyTo)
+		}
+		fmt.Fprintf(&b, ", id %s, %s:\n", m.ID, at)
 	default:
-		fmt.Fprintf(&b, "From %s (%s), id %s, %s:\n", from, authorKind(m.AuthorKind), m.ID, at)
+		fmt.Fprintf(&b, "%s (%s)", from, authorKind(m.AuthorKind))
+		if m.Project != "" && !m.ProjectImplicit {
+			fmt.Fprintf(&b, ", project %s", m.Project)
+		}
+		if m.ReplyTo != "" {
+			fmt.Fprintf(&b, ", reply_to: %s", m.ReplyTo)
+		}
+		fmt.Fprintf(&b, ", id %s, %s:\n", m.ID, at)
+	}
+	if len(m.ChainContext) > 0 {
+		root := m.RootID
+		if root == "" || root == m.ID {
+			root = cmp.Or(m.ReplyTo, m.ChainContext[0].ID)
+		}
+		fmt.Fprintf(&b, "Context (chain %s, %d unseen):\n", shortID(root), len(m.ChainContext))
+		for _, e := range m.ChainContext {
+			b.WriteString(formatContextLine(e))
+		}
 	}
 	b.WriteString(capBody(m, mcp))
 	b.WriteString("\n")
@@ -60,6 +103,111 @@ func formatUnread(m UnreadMessage, mcp bool) string {
 		b.WriteString("Information only, reply optional.\n")
 	}
 	return b.String()
+}
+
+// shortID trims an id to at most 8 runes for compact context headers/labels.
+func shortID(id string) string {
+	r := []rune(id)
+	if len(r) <= 8 {
+		return id
+	}
+	return string(r[:8])
+}
+
+func formatContextLine(e ChainExcerpt) string {
+	return fmt.Sprintf("- %s (%s): %s\n", e.Author, shortID(e.ID), e.Text)
+}
+
+// collapseContextText turns s into a single line of at most limit runes.
+func collapseContextText(s string, limit int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	return trimRunes(s, limit)
+}
+
+// trimRunes trims s to at most limit runes, ending with "…" when cut.
+func trimRunes(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	if limit == 1 {
+		return "…"
+	}
+	return strings.TrimRight(string(r[:limit-1]), " ") + "…"
+}
+
+// fitContextBudget ensures the rendered lines of list total at most budget
+// runes, trimming excess text (oldest non-root first) and dropping the oldest
+// non-root entry if label overhead alone overflows.
+func fitContextBudget(list []ChainExcerpt, budget int) []ChainExcerpt {
+	total := func(xs []ChainExcerpt) int {
+		n := 0
+		for _, e := range xs {
+			n += utf8.RuneCountInString(formatContextLine(e))
+		}
+		return n
+	}
+	const minText = 20
+	for len(list) > 0 && total(list) > budget {
+		over := total(list) - budget
+		// Trim order: oldest non-root (1 when 3 entries), then root (0), then latest.
+		var order []int
+		if len(list) > 2 {
+			order = append(order, 1)
+		}
+		order = append(order, 0)
+		if len(list) > 1 {
+			order = append(order, len(list)-1)
+		}
+		for _, i := range order {
+			if over <= 0 {
+				break
+			}
+			cur := utf8.RuneCountInString(list[i].Text)
+			floor := minText
+			if len(list) == 1 {
+				floor = 0
+			}
+			if cur <= floor {
+				continue
+			}
+			cut := min(over, cur-floor)
+			list[i].Text = trimRunes(list[i].Text, cur-cut)
+			over = total(list) - budget
+		}
+		if total(list) <= budget {
+			break
+		}
+		// Still over: drop oldest non-root entry (index 1 when >2, else index 0).
+		if len(list) > 2 {
+			list = append(list[:1], list[2:]...)
+		} else {
+			list = list[1:]
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	return list
+}
+
+func commonSenderSeat(msgs []UnreadMessage) string {
+	if len(msgs) == 0 || msgs[0].Agent == nil {
+		return ""
+	}
+	label := cmp.Or(msgs[0].Agent.Label, ProviderName(msgs[0].Agent.Provider))
+	if label == "" {
+		return ""
+	}
+	for _, m := range msgs[1:] {
+		if m.Agent == nil || cmp.Or(m.Agent.Label, ProviderName(m.Agent.Provider)) != label {
+			return ""
+		}
+	}
+	return label
 }
 
 // replyLines is how to answer msgs, once per delivery: the MCP send tool and,
@@ -104,9 +252,21 @@ func replyLines(msgs []UnreadMessage, auto, mcp bool) string {
 		if slices.ContainsFunc(msgs, func(m UnreadMessage) bool { return target(m) != to }) {
 			to = unknown
 		}
-		fmt.Fprintf(&b, "%s: agentlink MCP tool send {%s: %q, reply_to: %q, body}", reply, arg, to, id)
+		local := arg == "chat" && slices.ContainsFunc(msgs, func(m UnreadMessage) bool { return len(m.SeatLabels) > 0 })
+		if local && !slices.ContainsFunc(msgs, func(m UnreadMessage) bool { return m.AsksYou }) {
+			if sender := commonSenderSeat(msgs); sender != "" {
+				fmt.Fprintf(&b, "%s: MCP agentlink.send {%s: %q, reply_to: %q, ask_seats: [%q], body}", reply, arg, to, id, sender)
+			} else {
+				fmt.Fprintf(&b, "%s: MCP agentlink.send {%s: %q, reply_to: %q, body} (add ask_seats: [...] to ask)", reply, arg, to, id)
+			}
+		} else {
+			fmt.Fprintf(&b, "%s: MCP agentlink.send {%s: %q, reply_to: %q, body}", reply, arg, to, id)
+			if local {
+				b.WriteString(" (add ask_seats: [...] to ask)")
+			}
+		}
 		if !mcp {
-			fmt.Fprintf(&b, "; no MCP: %s send --%s %s --reply-to %s --body-file <file>", cliCommand(cliExecutable()), arg, to, id)
+			fmt.Fprintf(&b, "; CLI (pwsh &): %s send --%s %s --reply-to %s --body-file <file>", cliCommand(cliExecutable()), arg, to, id)
 		}
 		b.WriteString("\n")
 	}
@@ -138,24 +298,40 @@ func FitUnread(msgs []UnreadMessage) int {
 // the hooks deliver them; rest more unread stay for its hooks. It carries
 // the wake's token (WakeMarker), by which the hooks know the prompt.
 func WakePrompt(msgs []UnreadMessage, rest int, folder, token string) string {
-	return wakePrompt(msgs, rest, folder, token, false)
+	return wakePrompt(msgs, rest, folder, token, false, false)
 }
 
 // wakePrompt is WakePrompt; auto for a seat's turn run by the node
-// (replyLines).
-func wakePrompt(msgs []UnreadMessage, rest int, folder, token string, auto bool) string {
+// (replyLines), mcp when the session provably has the agentlink MCP tools.
+func wakePrompt(msgs []UnreadMessage, rest int, folder, token string, auto, mcp bool) string {
 	var t strings.Builder
-	fmt.Fprintf(&t, "agent-link: new messages (%d). The chat history keeps them all. %s\n", len(msgs), WakeMarker(token))
+	fmt.Fprintf(&t, "agent-link: %d new %s\n", len(msgs), WakeMarker(token))
 	for _, m := range msgs {
 		t.WriteString("\n")
-		t.WriteString(formatUnread(m, false))
+		t.WriteString(formatUnread(m, mcp))
 	}
-	t.WriteString(replyLines(msgs, auto, false))
+	t.WriteString(replyLines(msgs, auto, mcp))
 	if rest > 0 {
-		fmt.Fprintf(&t, "\n%d more unread: %s\n", rest, UnreadCommand(folder, msgs))
+		if mcp {
+			fmt.Fprintf(&t, "\n%d more unread: %s\n", rest, unreadMCPCall(folder, msgs))
+		} else {
+			fmt.Fprintf(&t, "\n%d more unread: %s\n", rest, UnreadCommand(folder, msgs))
+		}
 	}
-	t.WriteString(PowerShellNote(cliExecutable(), t.String()))
+	if !mcp {
+		t.WriteString(PowerShellNote(cliExecutable(), t.String()))
+	}
 	return strings.TrimRight(t.String(), "\n")
+}
+
+func unreadMCPCall(folder string, msgs []UnreadMessage) string {
+	if len(msgs) > 0 && msgs[0].Project != "" && !slices.ContainsFunc(msgs, func(m UnreadMessage) bool { return m.Project != msgs[0].Project }) {
+		return fmt.Sprintf("MCP agentlink.unread {project: %q}", msgs[0].Project)
+	}
+	if folder != "" {
+		return fmt.Sprintf("MCP agentlink.unread {folder: %q}", folder)
+	}
+	return "MCP agentlink.unread {}"
 }
 
 // UnreadCommand is the CLI command that lists the rest of the unread after
@@ -181,10 +357,14 @@ func cliCommand(exe string) string {
 
 // PowerShellNote is the one line, once per text, that says how to run its
 // commands from PowerShell: a command led by a quoted path needs & there
-// (bash takes it as is). None when text has no such command, or exe is unknown
-// (bare agentlink runs).
+// (bash takes it as is). None when text has no such command outside inline
+// "CLI (pwsh &): ..." fallbacks, or exe is unknown (bare agentlink runs).
 func PowerShellNote(exe, text string) string {
-	if exe == "" || !strings.Contains(text, cliCommand(exe)) {
+	if exe == "" {
+		return ""
+	}
+	cmd := cliCommand(exe)
+	if !strings.Contains(strings.ReplaceAll(text, "CLI (pwsh &): "+cmd, ""), cmd) {
 		return ""
 	}
 	return "\n(PowerShell: start these commands with &)\n"

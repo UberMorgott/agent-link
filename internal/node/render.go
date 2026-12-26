@@ -125,13 +125,13 @@ func Render(req RenderRequest) (RenderResult, error) {
 	switch {
 	case len(shown) == 0:
 	case req.Mode == RenderWake:
-		text = WakePrompt(shown, res.Rest, req.Folder, req.Token)
+		text = wakePrompt(shown, res.Rest, req.Folder, req.Token, false, req.MCP)
 	default:
 		var t strings.Builder
 		if req.Mode == RenderStop {
-			t.WriteString("agent-link messages came while you worked. Read them, answer where asked, then finish.\n")
+			t.WriteString("agent-link: new messages arrived; answer where asked, then finish.\n")
 		} else {
-			fmt.Fprintf(&t, "agent-link: unread messages for this folder (%d). The chat history keeps them all.\n", total)
+			fmt.Fprintf(&t, "agent-link: %d unread (saved in history).\n", total)
 		}
 		for _, m := range shown {
 			t.WriteString("\n")

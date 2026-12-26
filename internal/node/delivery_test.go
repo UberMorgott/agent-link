@@ -181,7 +181,7 @@ func TestWakeIdleClaudeInbox(t *testing.T) {
 	reg(true, testSocket, testToken)
 	a.wakeIdle(context.Background())
 	a.wakeIdle(context.Background())
-	if p.count() != 1 || !strings.HasPrefix(p.calls[0], testSocket+"|"+testToken+"|agent-link: new messages (1).") ||
+	if p.count() != 1 || !strings.HasPrefix(p.calls[0], testSocket+"|"+testToken+"|agent-link: 1 new ") ||
 		!strings.Contains(p.calls[0], "wake up") || !strings.Contains(p.calls[0], "id "+m.ID) {
 		t.Fatalf("posts %v", p.calls)
 	}

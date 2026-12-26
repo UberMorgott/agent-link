@@ -198,7 +198,7 @@ func TestReplyLinesOfSeatTurn(t *testing.T) {
 	ask, fyi := unreadOf("m-1", "b", "chat-1", "x"), unreadOf("m-2", "c", "chat-1", "y")
 	ask.AsksYou = true
 	const final = "\nReply to what asks you = your final message of this turn; agent-link posts it. Do not call send (MCP or CLI) for it (may post twice), only to ask another agent"
-	const optional = `Optional reply: agentlink MCP tool send {chat: "chat-1", reply_to: "m-2", body}; no MCP: "C:\apps\agentlink.exe" send --chat chat-1 --reply-to m-2 --body-file <file>` + "\n" + languageReminder + "\n"
+	const optional = `Optional reply: MCP agentlink.send {chat: "chat-1", reply_to: "m-2", body}; CLI (pwsh &): "C:\apps\agentlink.exe" send --chat chat-1 --reply-to m-2 --body-file <file>` + "\n" + languageReminder + "\n"
 	for name, c := range map[string]struct {
 		msgs []UnreadMessage
 		want string
@@ -213,23 +213,27 @@ func TestReplyLinesOfSeatTurn(t *testing.T) {
 	}
 }
 
-// How PowerShell starts the commands is said only when the text has one.
+// How PowerShell starts the commands is said only when the text has a CLI
+// command not already covered by an inline "CLI (pwsh &):" fallback.
 func TestPowerShellNoteOnlyWithCommands(t *testing.T) {
 	stubCLI(t)
 	const note = "(PowerShell:"
 	ask, own := unreadOf("m-1", "b", "chat-1", "x"), unreadOf("m-2", "a", "chat-1", "y")
 	ask.AsksYou, own.OwnHuman = true, true
-	if got := wakePrompt([]UnreadMessage{ask}, 0, `C:\work`, "tok12345", true); strings.Contains(got, note) {
+	if got := wakePrompt([]UnreadMessage{ask}, 0, `C:\work`, "tok12345", true, false); strings.Contains(got, note) {
 		t.Errorf("a seat's turn without commands: %q", got)
 	}
-	if got := wakePrompt([]UnreadMessage{ask}, 1, `C:\work`, "tok12345", true); !strings.Contains(got, note) {
+	if got := wakePrompt([]UnreadMessage{ask}, 1, `C:\work`, "tok12345", true, false); !strings.Contains(got, note) {
 		t.Errorf("a seat's turn with more unread: %q", got)
 	}
 	if got, _ := Render(RenderRequest{Messages: []UnreadMessage{own}}); strings.Contains(got.Text, note) {
 		t.Errorf("own person's message: %q", got.Text)
 	}
-	if got, _ := Render(RenderRequest{Messages: []UnreadMessage{ask}}); !strings.Contains(got.Text, note) {
-		t.Errorf("a reply command: %q", got.Text)
+	if got, _ := Render(RenderRequest{Messages: []UnreadMessage{ask}}); strings.Contains(got.Text, note) || !strings.Contains(got.Text, "CLI (pwsh &):") {
+		t.Errorf("reply-only delivery should inline pwsh & and omit trailing note: %q", got.Text)
+	}
+	if got, _ := Render(RenderRequest{Messages: []UnreadMessage{ask}, Total: 2}); !strings.Contains(got.Text, note) {
+		t.Errorf("delivery with unread command lacks PowerShellNote: %q", got.Text)
 	}
 }
 

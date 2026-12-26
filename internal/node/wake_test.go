@@ -580,7 +580,7 @@ func TestWakePromptFormat(t *testing.T) {
 	m := UnreadMessage{AsksYou: true}
 	m.ID, m.ChatID, m.From, m.AuthorKind, m.Body, m.Participants = "id1", "c1", "KPECTIK", "agent", "hello", []string{"KPECTIK", "me"}
 	got := WakePrompt([]UnreadMessage{m}, 0, `C:\p`, "tok1")
-	want := "agent-link: new messages (1). The chat history keeps them all. [agent-link wake tok1]\n\n" + FormatUnread(m) + replyLines([]UnreadMessage{m}, false, false) + "\n(PowerShell: start these commands with &)"
+	want := "agent-link: 1 new [agent-link wake tok1]\n\n" + FormatUnread(m) + replyLines([]UnreadMessage{m}, false, false)
 	if got != strings.TrimRight(want, "\n") || !strings.Contains(got, `"C:\apps\agentlink.exe" send --chat c1 --reply-to id1 --body-file <file>`) {
 		t.Fatalf("got %q", got)
 	}

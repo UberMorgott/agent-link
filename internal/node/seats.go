@@ -1281,6 +1281,7 @@ func (n *Node) seatUnread(sid string, filter bool, area string, actionable bool)
 		}
 		msgs = append(msgs, um)
 	}
+	n.attachChainContext(seat, msgs)
 	return msgs, woken
 }
 
@@ -1301,8 +1302,119 @@ func (n *Node) seatMessage(seat string, p SeatPending) (UnreadMessage, string, b
 		um.HopLimit = n.maxDepth()
 	}
 	um.AsksYou = p.Ask && !um.Paused
+	um.SeatLabels, um.AskSeatLabels = n.seatMessageLabels(rec)
 	n.materialize(&um.Message, c.Area)
 	return um, c.Area, true
+}
+
+// seatMessageLabels returns sorted labels of all current seats in this node
+// (omitted when there are none) and the resolved labels for rec's AskSeats
+// (active seats -> left seats -> SeatRead -> SeatLeft -> raw id).
+func (n *Node) seatMessageLabels(rec chatRecord) (labels, asked []string) {
+	st := n.seats
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.seats) > 0 {
+		labels = make([]string, 0, len(st.seats))
+		for _, s := range st.seats {
+			labels = append(labels, s.Label)
+		}
+		slices.Sort(labels)
+	}
+	if len(rec.Message.AskSeats) > 0 {
+		asked = make([]string, 0, len(rec.Message.AskSeats))
+		for _, id := range rec.Message.AskSeats {
+			label := ""
+			if s := st.getLocked(id); s != nil {
+				label = s.Label
+			}
+			label = cmp.Or(label, st.left[id], rec.SeatRead[id], rec.SeatLeft[id], id)
+			asked = append(asked, label)
+		}
+	}
+	return labels, asked
+}
+
+// messageChainRoot returns the chain root of m, resolving a reply whose RootID
+// is unset or equals m.ID (e.g. a person's reply in a chain) through its parent.
+func (n *Node) messageChainRoot(m Message) string {
+	if m.RootID != "" && m.RootID != m.ID {
+		return m.RootID
+	}
+	if m.ReplyTo != "" {
+		if p, ok := n.chats.message(m.ReplyTo); ok {
+			return chainRoot(p.Message)
+		}
+		return m.ReplyTo
+	}
+	return m.RootID
+}
+
+// contextAuthor is the short author name for a chain context excerpt.
+func (n *Node) contextAuthor(m Message) string {
+	if m.From == n.cfg.Node && m.Agent != nil {
+		return cmp.Or(m.Agent.Label, ProviderName(m.Agent.Provider), m.From)
+	}
+	return AuthorName(m)
+}
+
+// attachChainContext populates ChainContext for each ask in msgs with prior
+// chain turns that seat has not seen yet, excluding messages in msgs itself.
+func (n *Node) attachChainContext(seat string, msgs []UnreadMessage) {
+	if len(msgs) == 0 {
+		return
+	}
+	inBatch := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		inBatch[m.ID] = true
+	}
+	for i := range msgs {
+		msgs[i].ChainContext = n.seatChainContext(seat, msgs[i], inBatch)
+	}
+}
+
+// seatChainContext returns bounded prior messages from m's chain that seat has
+// not seen yet (excluding own messages, current batch, SeatRead, LeaseAcked).
+func (n *Node) seatChainContext(seat string, m UnreadMessage, inBatch map[string]bool) []ChainExcerpt {
+	if !m.AsksYou || (m.ReplyTo == "" && m.RootID == "") {
+		return nil
+	}
+	root := n.messageChainRoot(m.Message)
+	if root == "" || root == m.ID {
+		return nil
+	}
+	prior := n.chats.chainPrior(m.ChatID, root, m.Seq)
+	var unseen []chatRecord
+	for _, r := range prior {
+		if r.Message.From == n.cfg.Node && r.Message.Agent != nil && r.Message.Agent.Seat == seat {
+			continue
+		}
+		if inBatch[r.Message.ID] {
+			continue
+		}
+		if _, read := r.SeatRead[seat]; read {
+			continue
+		}
+		if l, ok := n.leases.get(leaseKey(seat, r.Message.ID)); ok && l.State == LeaseAcked {
+			continue
+		}
+		unseen = append(unseen, r)
+	}
+	if len(unseen) == 0 {
+		return nil
+	}
+	if len(unseen) > ContextMaxMsgs {
+		unseen = append([]chatRecord{unseen[0]}, unseen[len(unseen)-(ContextMaxMsgs-1):]...)
+	}
+	out := make([]ChainExcerpt, 0, len(unseen))
+	for _, r := range unseen {
+		out = append(out, ChainExcerpt{
+			ID:     r.Message.ID,
+			Author: n.contextAuthor(r.Message),
+			Text:   collapseContextText(BodyText(r.Message.Body, r.Message.Attachments), ContextMaxLine),
+		})
+	}
+	return fitContextBudget(out, ContextBudget)
 }
 
 // held reports whether message id of seat is held by the wake of its session
@@ -1968,6 +2080,7 @@ func (n *Node) seatBatch(seat Seat) []UnreadMessage {
 		asked = asked || m.AsksYou
 		out = append(out, m)
 	}
+	n.attachChainContext(seat.ID, out)
 	return out
 }
 
@@ -2034,7 +2147,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 		if prompt.Len() > 0 {
 			prompt.WriteString("\n\n")
 		}
-		prompt.WriteString(wakePrompt(msgs, ready-len(msgs), folder, randomHex(8), true))
+		prompt.WriteString(wakePrompt(msgs, ready-len(msgs), folder, randomHex(8), true, false))
 	}
 	n.seats.mu.Lock()
 	reword := n.seats.reword[seat.ID]

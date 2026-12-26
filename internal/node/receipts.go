@@ -119,6 +119,16 @@ type UnreadMessage struct {
 	// Project is the context the message is in, set by the control API that
 	// lists several contexts' messages together: claim and ack it there.
 	Project string `json:"project,omitempty"`
+	// ProjectImplicit is true when the receiver's folder already resolves to
+	// Project (so the delivery header may omit project while JSON keeps it).
+	ProjectImplicit bool `json:"project_implicit,omitempty"`
+	// SeatLabels are the local chat's seat labels (omitted for network chats).
+	SeatLabels []string `json:"seat_labels,omitempty"`
+	// AskSeatLabels are the resolved labels for AskSeats.
+	AskSeatLabels []string `json:"ask_seat_labels,omitempty"`
+	// ChainContext holds bounded earlier messages from the same chain that this
+	// seat has not seen yet.
+	ChainContext []ChainExcerpt `json:"chain_context,omitempty"`
 	// ForAgent and ForAgentType: the subagent of the origin session that asked
 	// (chatRecord.Agent). Its hooks take the reply while it lives; the main
 	// agent's only after it ended.
@@ -127,6 +137,14 @@ type UnreadMessage struct {
 	// EndedAgent: shown to the main agent because ForAgent ended
 	// (EndedAgentReply): a one-line pointer to it in history, not its text.
 	EndedAgent bool `json:"-"`
+}
+
+// ChainExcerpt is one bounded prior message from the same reply chain that the
+// receiving seat has not seen yet.
+type ChainExcerpt struct {
+	ID     string `json:"id"`
+	Author string `json:"author"`
+	Text   string `json:"text"`
 }
 
 // AgentFilter selects unread messages by the subagent they are for

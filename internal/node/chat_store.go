@@ -983,6 +983,31 @@ func (cs *chatStore) message(id string) (chatRecord, bool) {
 	return st.msgs[st.index[id]], true
 }
 
+// chainPrior returns prior non-control records in chatID (Seq < beforeSeq)
+// belonging to chain root, in chronological (Seq) order.
+func (cs *chatStore) chainPrior(chatID, root string, beforeSeq uint64) []chatRecord {
+	if chatID == "" || root == "" {
+		return nil
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	st := cs.chats[chatID]
+	if st == nil {
+		return nil
+	}
+	var out []chatRecord
+	for _, r := range st.msgs {
+		if r.Seq >= beforeSeq {
+			break
+		}
+		if r.Message.Kind == "" && chainRoot(r.Message) == root {
+			r.SeatRead = maps.Clone(r.SeatRead)
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // affinity is the live session chat id's messages go to (routeOf): the one
 // behind its newest message a session of this node (self) wrote or was
 // assigned; "" when none of them is live. A chat that took over from another
