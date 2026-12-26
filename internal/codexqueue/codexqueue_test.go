@@ -12,7 +12,9 @@ import (
 
 // The test binary doubles as a fake codex: with FAKE_CODEX_VERSION set it
 // answers `--version` with that version, and `queue ...` writes its arguments
-// and CODEX_HOME to FAKE_CODEX_OUT (FAKE_CODEX_FAIL: fails instead).
+// and CODEX_HOME to FAKE_CODEX_OUT (FAKE_CODEX_FAIL: fails instead;
+// FAKE_CODEX_DAEMON: fails as codex does when it misses the running daemon,
+// unless --remote names it).
 func TestMain(m *testing.M) {
 	if v := os.Getenv("FAKE_CODEX_VERSION"); v != "" && len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-test.") {
 		os.Exit(fakeCodex(v, os.Args[1:]))
@@ -28,6 +30,10 @@ func fakeCodex(version string, args []string) int {
 	case "queue":
 		if os.Getenv("FAKE_CODEX_FAIL") != "" {
 			fmt.Fprintln(os.Stderr, "thread not found")
+			return 1
+		}
+		if os.Getenv("FAKE_CODEX_DAEMON") != "" && !strings.HasSuffix(strings.Join(args, " "), " --remote unix://") {
+			fmt.Fprintln(os.Stderr, "Error: cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote")
 			return 1
 		}
 		line := strings.Join(args, "|") + "|home=" + os.Getenv("CODEX_HOME")
@@ -78,18 +84,51 @@ func TestQueueWake(t *testing.T) {
 		t.Fatal("a thread id like a flag was queued")
 	}
 
-	// A failed wake: not Ready until downFor passes.
+	// A failed wake: not Ready until its backoff passes, which grows up to the
+	// last of downFor and starts over after a wake that worked.
+	clock := time.Now()
+	q.now = func() time.Time { return clock }
+	fail := func(wait time.Duration) {
+		t.Helper()
+		if err := q.Wake(context.Background(), "", "thread-1", "hi"); err == nil || !strings.Contains(err.Error(), "thread not found") {
+			t.Fatalf("failed wake: %v", err)
+		}
+		clock = clock.Add(wait - time.Second)
+		if q.Ready() {
+			t.Fatalf("ready before %v passed", wait)
+		}
+		clock = clock.Add(time.Second)
+		if !q.Ready() {
+			t.Fatalf("not ready after %v", wait)
+		}
+	}
 	t.Setenv("FAKE_CODEX_FAIL", "1")
-	if err := q.Wake(context.Background(), "", "thread-1", "hi"); err == nil || !strings.Contains(err.Error(), "thread not found") {
-		t.Fatalf("failed wake: %v", err)
+	for _, wait := range downFor {
+		fail(wait)
 	}
-	if q.Ready() {
-		t.Fatal("ready right after a failed wake")
+	fail(downFor[len(downFor)-1])
+	t.Setenv("FAKE_CODEX_FAIL", "")
+	if err := q.Wake(context.Background(), "", "thread-1", "hi"); err != nil {
+		t.Fatal(err)
 	}
-	later := time.Now().Add(downFor + time.Second)
-	q.now = func() time.Time { return later }
+	t.Setenv("FAKE_CODEX_FAIL", "1")
+	fail(downFor[0])
+}
+
+// Codex that misses the running daemon is run again with the daemon named.
+func TestQueueWakeDaemonMissed(t *testing.T) {
+	q, out := fake(t, "0.180.0")
+	t.Setenv("FAKE_CODEX_DAEMON", "1")
+	home := t.TempDir()
+	if err := q.Wake(context.Background(), home, "thread-1", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(out) //nolint:gosec // G304: the test's own temp file
+	if want := "queue|--thread|thread-1|--message|hi|--remote|unix://|home=" + home; string(got) != want {
+		t.Fatalf("codex ran with %q, want %q", got, want)
+	}
 	if !q.Ready() {
-		t.Fatal("not ready after downFor")
+		t.Fatal("not ready after a wake that worked")
 	}
 }
 

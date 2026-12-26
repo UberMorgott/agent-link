@@ -7,7 +7,6 @@
 package codexqueue
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -34,11 +33,21 @@ const MaxMessage = 12000
 const (
 	// recheck: how long a lookup (found or not) is trusted.
 	recheck = 10 * time.Minute
-	// downFor: after a failed wake no session is woken this way for this long.
-	downFor = 10 * time.Minute
-	// runTimeout bounds one codex run.
+	// runTimeout bounds the codex runs of one wake.
 	runTimeout = 30 * time.Second
 )
+
+// downFor: after the nth failed wake in a row no session is woken this way for
+// this long (the last one for every further failure).
+var downFor = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute, 10 * time.Minute}
+
+// daemonMissed is in the error `codex queue` ends with, before it queues
+// anything, when it did not connect to the running local app-server daemon but
+// then found it. Codex blames configuration overrides, but it needs none: its
+// first look at the daemon's socket gives up after 50 ms (codex-rs/tui/src/lib.rs,
+// AUTO_CONNECT_DAEMON_CONNECT_TIMEOUT, 0.180.0), and a failed connection falls
+// back to the embedded server too.
+const daemonMissed = "cannot queue through an embedded app server"
 
 // Queue finds the codex binary and queues messages with it. The zero value is
 // not usable: use New.
@@ -52,6 +61,7 @@ type Queue struct {
 	version string    // its version
 	checked time.Time // when the lookup ran
 	down    time.Time // after a failed wake: not Ready until then
+	fails   int       // failed wakes in a row
 }
 
 // New returns a Queue that looks for codex on PATH and where the Codex CLI
@@ -133,25 +143,35 @@ func (q *Queue) WakeImages(ctx context.Context, home, thread, text string, image
 		}
 		args = append(args, "--image", img)
 	}
+	msg, err := run(ctx, exe, home, args)
+	if err != nil && strings.Contains(msg, daemonMissed) {
+		// Nothing was queued: name the daemon of this home, no look for it.
+		msg, err = run(ctx, exe, home, append(args, "--remote", "unix://"))
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err != nil {
+		q.down = q.now().Add(downFor[min(q.fails, len(downFor)-1)])
+		q.fails++
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return fmt.Errorf("codex queue: %w: %s", err, msg)
+	}
+	q.fails = 0
+	return nil
+}
+
+// run runs exe with args in the Codex home home and returns its output.
+func run(ctx context.Context, exe, home string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // G204: the codex binary found by Check; the thread id is a registered session id, images are absolute paths
 	cmd.Env = os.Environ()
 	if home != "" {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
 	}
 	hide(cmd)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		q.mu.Lock()
-		q.down = q.now().Add(downFor)
-		q.mu.Unlock()
-		msg := strings.TrimSpace(out.String())
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return fmt.Errorf("codex queue: %w: %s", err, msg)
-	}
-	return nil
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
 }
 
 // versionOf runs `exe --version` ("codex-cli 0.155.1") and returns the version.
