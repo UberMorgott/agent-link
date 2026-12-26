@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -111,5 +112,66 @@ func TestSeatUnansweredAskStarvesNone(t *testing.T) {
 	}
 	if got := pendingIDs(seatByLabel(t, a, "Codex")); !slices.Equal(got, []string{failed.ID, mute.ID}) {
 		t.Fatalf("pending %v", got)
+	}
+}
+
+// A seat that sent its reply before its launcher failed is not run again for
+// that ask, however its turn ended.
+func TestSeatRepliedBeforeFailureNotRetried(t *testing.T) {
+	l := &seatLauncher{}
+	a := seatNode(t, t.TempDir(), t.TempDir(), l)
+	_, codex := addSeats(t, a)
+	chat := newChat(t, a)
+	m, open := askSeat(t, a, chat, codex.ID, "ask-replied"), askSeat(t, a, chat, codex.ID, "ask-open")
+	l.set(errors.New("boom"), func(LaunchSpec) {
+		if _, err := a.SendRequest(SendRequest{ChatID: chat, ReplyTo: m.ID, Body: "own reply", AuthorKind: AuthorAgent, Seat: codex.ID}); err != nil {
+			t.Error(err)
+		}
+	})
+	seatPass(t, a, l, time.Now())
+	if s := seatByLabel(t, a, "Codex"); !slices.Equal(pendingIDs(s), []string{open.ID}) || s.Fails != 1 {
+		t.Fatalf("after the failed turn %+v", s)
+	}
+	if v, _ := a.leases.get(leaseKey(codex.ID, m.ID)); v.State != LeaseAcked {
+		t.Fatalf("lease %+v", v)
+	}
+}
+
+// The node died with a turn that had replied to its ask: the restart finds
+// the reply and acknowledges that ask, and nothing else: not one another seat
+// replied to, not one without a reply.
+func TestSeatRepliedBeforeRestartAcked(t *testing.T) {
+	p, data, dir := newTestProject(t), t.TempDir(), t.TempDir()
+	a := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	claude, codex := addSeats(t, a)
+	chat := newChat(t, a)
+	owner, now := seatOwner(codex.ID), time.Now()
+	var asks []Message
+	for _, body := range []string{"replied running", "replied leased", "other seat replied", "open"} {
+		m := askSeat(t, a, chat, codex.ID, body)
+		if ok, err := a.leases.take(m.ID, codex.ID, owner, ViaSeat, "", now.Add(time.Hour), now); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		if body != "replied leased" {
+			if _, err := a.leases.start(owner, "", "", []string{m.ID}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		asks = append(asks, m)
+	}
+	for i, seat := range []string{codex.ID, codex.ID, claude.ID} {
+		if _, err := a.SendRequest(SendRequest{ChatID: chat, ReplyTo: asks[i].ID, Body: "reply", AuthorKind: AuthorAgent, Seat: seat}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.stop()
+	b := newProjectNodeAt(t, "morgott", p, data, listen(t), nil)
+	if got := pendingIDs(seatByLabel(t, b, "Codex")); !slices.Equal(got, []string{asks[2].ID, asks[3].ID}) {
+		t.Fatalf("pending after the restart %v", got)
+	}
+	for i, want := range []string{LeaseAcked, LeaseAcked, LeaseFailed, LeaseFailed} {
+		if l, _ := b.leases.get(leaseKey(codex.ID, asks[i].ID)); l.State != want {
+			t.Fatalf("lease of %q %+v, want %s", asks[i].Body, l, want)
+		}
 	}
 }

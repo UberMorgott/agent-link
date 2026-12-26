@@ -289,8 +289,14 @@ func (n *Node) releaseHold(session string, ids []string, now time.Time) {
 // restoreLeases picks up the book after a restart: a session's wake lease
 // gets its claim back (its token still proves; it lapses as it would have);
 // a launch's or seat's turn died with the node: one that had started is
-// failed (it may have acted), one that had not goes back to retry.
+// failed (it may have acted), one that had not goes back to retry. An ask its
+// seat replied to before the node died is done (ackReplied), not either.
 func (n *Node) restoreLeases(now time.Time) {
+	if !n.cfg.DisableSeats {
+		for _, s := range n.seatList() {
+			n.ackReplied(s.ID)
+		}
+	}
 	book := n.leases.all()
 	r := n.sess
 	type end struct{ owner, id string }

@@ -1614,6 +1614,7 @@ func (n *Node) seatTurn(ctx context.Context, dl DirectLauncher, id string, intro
 			}
 		}()
 	}
+	n.ackReplied(id)
 	seat, ok := n.takeSeat(ctx, id)
 	return ok && n.runSeatTurn(ctx, dl, seat, intro, open)
 }
@@ -1975,6 +1976,9 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 		n.seatAck("", seat.ID, ids(answered))
 		n.changed("messages")
 	}
+	if err != nil {
+		n.ackReplied(seat.ID) // the asks it replied to before it failed are done
+	}
 	switch {
 	case len(missing) > 0:
 		n.revokeLeases(owner, missing, reasonNoReply, false)
@@ -2022,6 +2026,29 @@ func (n *Node) answerSeatAsks(seat string, msgs []UnreadMessage, answer string) 
 		n.log.Info("posted a seat's final answer as its reply", "seat", seat, "id", m.ID, "reply", sent.ID)
 	}
 	return missing
+}
+
+// ackReplied acknowledges the pending asks of seat it has a stored reply to
+// (seatReplied): its turn failed, or the node died, after the reply was sent,
+// and a retry would do the work again.
+func (n *Node) ackReplied(seat string) {
+	st := n.seats
+	st.mu.Lock()
+	var pend []SeatPending
+	if s := st.getLocked(seat); s != nil {
+		pend = slices.Clone(s.Pending)
+	}
+	st.mu.Unlock()
+	var done []string
+	for _, p := range pend {
+		if rec, ok := n.chats.message(p.ID); ok && p.Ask && n.seatReplied(rec.Message.ChatID, seat, p.ID) {
+			done = append(done, p.ID)
+		}
+	}
+	if len(done) > 0 {
+		n.log.Info("asks a seat replied to already are done", "seat", seat, "messages", done)
+		n.seatAck("", seat, done)
+	}
 }
 
 // seatReplied reports whether seat of this node replied to message id in chat
