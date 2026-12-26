@@ -377,15 +377,21 @@ func (a *App) reportOrphanProjectsLocked() {
 	}
 }
 
-// moveToLeft moves a project's data directory to .left/<pid>-<unix>.
-func (a *App) moveToLeft(pid string) error {
+// moveToLeft moves a project's data directory to .left/<pid>-<unix>, with its
+// binding's scope ("": not known) for sweepLeft.
+func (a *App) moveToLeft(pid, scope string) error {
 	dir := a.projectDir(pid)
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	left := filepath.Join(a.projectsRoot(), ".left")
+	left := a.leftRoot()
 	if err := os.MkdirAll(left, 0o700); err != nil {
 		return err
+	}
+	if scope != "" {
+		if err := os.WriteFile(filepath.Join(dir, leftScopeFile), []byte(scope), 0o600); err != nil {
+			a.log.Warn("note the scope of left project data", "project", pid, "err", err)
+		}
 	}
 	dst := filepath.Join(left, pid+"-"+strconv.FormatInt(time.Now().Unix(), 10))
 	for i := 1; ; i++ {
@@ -428,7 +434,7 @@ func (a *App) leaveProjectLocked(pid string) error {
 	if err := quiesce(c); err != nil {
 		return err
 	}
-	dir := a.s.Bindings[i].Dir
+	dir, scope := a.s.Bindings[i].Dir, a.s.Bindings[i].ScopeOf()
 	s := a.s
 	s.Bindings = slices.Delete(slices.Clone(s.Bindings), i, i+1)
 	if len(s.Bindings) == 0 {
@@ -445,7 +451,7 @@ func (a *App) leaveProjectLocked(pid string) error {
 		}
 		a.stopContextLocked(c)
 	}
-	if err := a.moveToLeft(pid); err != nil {
+	if err := a.moveToLeft(pid, scope); err != nil {
 		a.log.Warn("move left project data", "project", pid, "err", err)
 	}
 	if dir != "" {

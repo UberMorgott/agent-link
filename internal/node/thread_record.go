@@ -54,6 +54,8 @@ type threadFile struct {
 	Threads map[string]ThreadEntry `json:"threads"`
 	// Swept is the last look for threads to delete (Tick).
 	Swept time.Time `json:"swept,omitzero"`
+	// Steady is the last look at which the clock could not be trusted (Tick).
+	Steady time.Time `json:"steady,omitzero"`
 	// Lost are the seats files moved aside as corrupt, by their time, whose
 	// threads were left alone (lostSeats).
 	Lost map[string]time.Time `json:"lost,omitempty"`
@@ -232,8 +234,21 @@ func (r *ThreadRecord) Tick(now time.Time) bool {
 			r.f.Threads[id] = e
 		}
 	}
+	if jump {
+		r.f.Steady = now
+	}
 	r.f.Swept, r.dirty = now, true
 	return r.saveLocked() == nil && !jump
+}
+
+// Steady is since when the clock can be trusted by every Tick (zero: none found
+// a jump), which days to a deletion count from at the earliest. ok is false, and
+// nothing may be deleted, unless Tick looked within the hour before now.
+func (r *ThreadRecord) Steady(now time.Time) (since time.Time, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ago := wallTime(now).Sub(r.f.Swept)
+	return r.f.Steady, r.err == nil && !r.dirty && ago >= 0 && ago < time.Hour
 }
 
 // lostSeats leaves every thread on record alone for good, once for each corrupt

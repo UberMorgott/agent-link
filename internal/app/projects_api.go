@@ -371,7 +371,7 @@ func (a *App) addProjectLocked(ctx context.Context, b settings.ProjectBinding, n
 	// Data of an earlier binding of this project (kept at start, see
 	// reportOrphanProjectsLocked) goes to .left: a new incarnation never
 	// inherits old queues, chats or node id.
-	if err := a.moveToLeft(b.ID); err != nil {
+	if err := a.moveToLeft(b.ID, ""); err != nil {
 		return err
 	}
 	// Any failure from here leaves no data directory without a binding.
@@ -380,7 +380,7 @@ func (a *App) addProjectLocked(ctx context.Context, b settings.ProjectBinding, n
 		if started {
 			a.stopContextLocked(a.projects[b.ID])
 		}
-		if lerr := a.moveToLeft(b.ID); lerr != nil {
+		if lerr := a.moveToLeft(b.ID, b.ScopeOf()); lerr != nil {
 			a.log.Warn("move data of a project not added", "project", b.ID, "err", lerr)
 		}
 		return err

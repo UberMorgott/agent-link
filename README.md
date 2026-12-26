@@ -121,7 +121,8 @@ is moved automatically.
   earlier nickname. A nickname another member already has is refused. The palette icon picks the
   theme, accent color and font (Inter, Manrope, IBM Plex Sans — bundled — or the system font).
 - **Leave** tells the members, stops the project and moves its data to
-  `data\projects\.left\<id>-<time>` (never deleted). Joining again later is a new member identity.
+  `data\projects\.left\<id>-<time>` (kept; the data of a local chat is deleted there after 7 days).
+  Joining again later is a new member identity.
 - **Прежняя сеть**: a network from before projects (a `XXXX-XXXX-XXXX` code or an old long secret)
   keeps running as the project «Прежняя сеть» while its code exists; it is not converted. Its code is
   set by pasting it into **Присоединиться** and removed by leaving it (its history stays). The
@@ -506,7 +507,8 @@ one process per turn, with the same full permissions as the other seats. It resu
 conversation, and waits while that conversation is open in another `agy` (seen by `agy`'s presence
 lock on Windows, elsewhere only by a recent write).
 For a task that may span days, start it with `--until-done` (MCP `until_done: true`) and
-save the returned `chat`. Send each follow-up with `--chat <id>`, including after a restart.
+save the returned `chat`. Send each follow-up with `--chat <id>`, including after a restart; a local chat
+that nobody used for 7 days is removed ([details](docs/agent-usage.md)).
 When the caller has finished the whole task, run `agentlink discuss finish --chat <id>`
 (MCP `finish_discussion {chat}`). AgentLink waits for outstanding work and unread replies
 before retiring the discussion and archiving its Codex thread (deleted 7 days later:
