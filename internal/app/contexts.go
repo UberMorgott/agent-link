@@ -179,7 +179,19 @@ func (a *App) sessionLock(sid string) *sync.Mutex {
 	return &a.sessLocks[h.Sum32()%uint32(len(a.sessLocks))]
 }
 
-// discussLock is the lock of binding pid's discuss seat choice (App.discussLocks).
+// discussLock is the lock of who has a seat in the chat of binding pid
+// (App.discussLocks): a discuss holds it from the choice of the seat to the
+// message, a join or an invite over the whole of its seats, the registration,
+// the message and what it takes back, so no other call sees or evicts a seat
+// that is not final.
+//
+// Lock order, first to last: inviteCall.mu, the claim of takeThread, ownerLock,
+// discussLock, App.mu, the locks of a node. At most one ownerLock and one
+// discussLock at a time (they are shared by hash); retireChat and leaveChat take
+// ownerLock then App.mu. Under ownerLock and discussLock nothing waits for an
+// agent's process or an answer: turns start in the background, archivals are
+// queued. Only takeThread waits, holding inviteCall.mu alone, for which only
+// retries of the same call wait.
 func (a *App) discussLock(pid string) *sync.Mutex {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(pid))

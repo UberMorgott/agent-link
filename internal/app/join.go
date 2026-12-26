@@ -119,9 +119,10 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 }
 
 // joinShared joins the open session of req (joinCaller) to the shared local
-// chat and runs then there, which answers the request; a refused join is
+// chat and runs then there, under the chat's discussLock, which records the
+// session (chatPlace.record) and answers the request; a refused join is
 // answered here. When then reports false, what this call made goes again: the
-// session's seat and the chat.
+// session's seat, its record and the chat.
 func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest, then func(chatPlace) bool) {
 	provider, known := node.ParseProvider(req.Source)
 	req.Topic = strings.TrimSpace(req.Topic)
@@ -210,12 +211,12 @@ func (a *App) joinShared(w http.ResponseWriter, r *http.Request, req joinRequest
 		a.failed(w, "join chat", err)
 		return
 	}
-	_, live := c.n.SessionLive(req.SessionID)
-	member := c.n.JoinedSeat(req.SessionID) != ""
 	dl := a.discussLock(pid)
 	dl.Lock()
+	defer dl.Unlock()
+	_, live := c.n.SessionLive(req.SessionID)
+	member := c.n.JoinedSeat(req.SessionID) != ""
 	seat, err := c.n.JoinSeat(provider, req.SessionID)
-	dl.Unlock()
 	switch {
 	case errors.Is(err, node.ErrSessionManaged):
 		writeCodedError(w, http.StatusConflict, "join_managed")

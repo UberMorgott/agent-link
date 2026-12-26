@@ -64,6 +64,9 @@ func (a *App) projectRoutes(api *http.ServeMux) {
 		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody)).Decode(&req); err != nil {
 			return nil, node.ErrBadRequest
 		}
+		mu := a.discussLock(r.PathValue("pid"))
+		mu.Lock()
+		defer mu.Unlock()
 		return n.AddSeat(req)
 	}))
 	api.HandleFunc("POST "+p+"/{pid}/seats/{sid}/start", a.projectSeats(false, func(n *node.Node, r *http.Request) (any, error) {
@@ -77,6 +80,9 @@ func (a *App) projectRoutes(api *http.ServeMux) {
 		return n.StopSeat(r.PathValue("sid"))
 	}))
 	api.HandleFunc("POST "+p+"/{pid}/seats/{sid}/remove", a.projectSeats(true, func(n *node.Node, r *http.Request) (any, error) {
+		mu := a.discussLock(r.PathValue("pid"))
+		mu.Lock()
+		defer mu.Unlock()
 		if err := n.RemoveSeat(r.PathValue("sid")); err != nil {
 			return nil, err
 		}

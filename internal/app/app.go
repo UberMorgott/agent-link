@@ -106,8 +106,8 @@ type App struct {
 	// ownerLocks serialize, per session id (ownerLock), its registration and
 	// the removal of its owned chats' seats (retireChat).
 	ownerLocks [64]sync.Mutex
-	// discussLocks serialize, per local binding (discussLock), a discuss
-	// call's choice or addition of the seat it asks.
+	// discussLocks serialize, per local binding (discussLock), the calls that
+	// add seats: discuss, join, invite, the page's own.
 	discussLocks [64]sync.Mutex
 	// turns caps the seat turns of every context that run at once
 	// (node.MaxParallelTurns); the rest wait in line.

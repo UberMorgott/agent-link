@@ -195,23 +195,42 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 	}
 	var p chatPlace
 	provider := ""
+	member := func(s node.SeatView) bool {
+		if req.Seat == "" {
+			return s.Joined && s.SessionID == req.SessionID
+		}
+		return s.ID == req.Seat && !s.Joined && (req.SessionID == "" || s.SessionID == "" || s.SessionID == req.SessionID)
+	}
 	for _, c := range a.routeContexts() {
 		if c.scope != settings.ProjectScopeLocal || req.Seat == "" && !c.n.OwnsChat(req.Chat) {
 			continue
 		}
 		seats := c.n.Seats()
-		i := slices.IndexFunc(seats, func(s node.SeatView) bool {
-			if req.Seat == "" {
-				return s.Joined && s.SessionID == req.SessionID
-			}
-			return s.ID == req.Seat && !s.Joined && (req.SessionID == "" || s.SessionID == "" || s.SessionID == req.SessionID)
-		})
-		if i >= 0 {
+		if i := slices.IndexFunc(seats, member); i >= 0 {
 			p, provider = chatPlace{pid: c.id, n: c.n, seat: seats[i].ID}, seats[i].Provider
 			if c.chat != nil {
 				p.topic = c.chat.Topic
 			}
 			break
+		}
+	}
+	if p.n != nil {
+		// Hold the binding before anything waits or its node is written to
+		// (discuss); one removed since it was found is no place any more.
+		a.mu.Lock()
+		if c := a.projects[p.pid]; c == nil || c.n != p.n {
+			a.mu.Unlock()
+			writeCodedError(w, http.StatusNotFound, "not_joined")
+			return
+		}
+		a.discussWaitingLocked(p.pid, 1)
+		a.mu.Unlock()
+		defer a.discussWaiting(p.pid, -1)
+		dl := a.discussLock(p.pid)
+		dl.Lock()
+		defer dl.Unlock()
+		if !slices.ContainsFunc(p.n.Seats(), func(s node.SeatView) bool { return s.ID == p.seat && member(s) }) {
+			p.n = nil // another call took its place meanwhile
 		}
 	}
 	switch {
@@ -233,11 +252,7 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 		pick.SessionID = req.SessionID // a seat's session is none of the people's the chat lives for
 	}
 	a.mu.Lock()
-	pid, _, err := a.discussContextLocked(r.Context(), pick, "", gitwt.Tree{})
-	if err == nil {
-		a.discussWaitingLocked(pid, 1)
-		defer a.discussWaiting(pid, -1)
-	}
+	_, _, err = a.discussContextLocked(r.Context(), pick, "", gitwt.Tree{})
 	a.mu.Unlock()
 	switch {
 	case errors.Is(err, errUnknownLocalChat):
@@ -247,7 +262,7 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 	default:
 		if req.Seat == "" { // it calls, so it is live, though its registration may have expired
 			if err := a.registerJoined(p.n, req.SessionID, provider, a.joinFolder(req.joinRequest)); err != nil {
-				a.log.Warn("register a joined session", "session", req.SessionID, "project", pid, "err", err)
+				a.log.Warn("register a joined session", "session", req.SessionID, "project", p.pid, "err", err)
 			}
 		}
 		post(p)
@@ -257,11 +272,8 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 // inviteInto asks one agent of each provider of with, or every open session of
 // it that joined, in the chat of p with one message; a provider no one but the
 // caller is of gets a new seat. nil: it answered the error and took the seats
-// it added out again.
+// it added out again. The caller holds the chat's discussLock.
 func (a *App) inviteInto(w http.ResponseWriter, p chatPlace, req inviteRequest, with []string) *inviteResult {
-	mu := a.discussLock(p.pid) // as discuss: no two calls add the same agent
-	mu.Lock()
-	defer mu.Unlock()
 	var ask, added []string
 	undo := func() {
 		for _, seat := range added {

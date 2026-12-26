@@ -10,9 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/UberMorgott/agent-link/internal/gitwt"
 	"github.com/UberMorgott/agent-link/internal/node"
 )
 
@@ -386,16 +390,22 @@ func TestRefusedJoinLeavesNoSession(t *testing.T) {
 func TestFailedJoinKeepsProjectOfOthers(t *testing.T) {
 	h := projectsHarness(t, "alice", "")
 	dir := repoDir(t)
-	var other joinResult
+	other := ""
 	w := httptest.NewRecorder()
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/invite", nil)
 	h.app.joinShared(w, r, joinRequest{SessionID: "s-1", Source: "claude", Folder: dir, Topic: "a"}, func(chatPlace) bool {
-		other = joinAs(t, h, map[string]any{"session_id": "s-2", "source": "codex", "folder": dir, "topic": "b"})
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		var err error
+		other, _, err = h.app.discussContextLocked(t.Context(), discussRequest{Topic: "b", Shared: true, join: true}, dir, gitwt.Of(t.Context(), dir))
+		if err != nil {
+			t.Error(err)
+		}
 		return false
 	})
 	h.app.mu.Lock()
 	defer h.app.mu.Unlock()
-	i := h.app.bindingIndex(other.Project)
+	i := h.app.bindingIndex(other)
 	if i < 0 || len(h.app.s.Bindings) != 2 || h.app.bindingIndex(h.app.s.Bindings[i].Chat.Project) < 0 {
 		t.Fatalf("left %+v", h.app.s.Bindings)
 	}
@@ -489,5 +499,155 @@ func TestUnsavedJoinIsRefused(t *testing.T) {
 	joinAs(t, h, me)
 	if got := chatSessions(h, in.Project); !slices.Equal(got, []string{"s-1", "s-2"}) {
 		t.Fatalf("sessions %q", got)
+	}
+}
+
+// waitsForChat waits until a call holds binding pid (App.discussWaiters).
+func waitsForChat(t *testing.T, h *harness, pid string) {
+	t.Helper()
+	eventuallyApp(t, "a call holds the chat", func() bool {
+		h.app.mu.Lock()
+		defer h.app.mu.Unlock()
+		return h.app.discussWaiters[pid] > 0
+	})
+}
+
+// An invite into a chat the caller joined holds its binding from the start: an
+// idle one is not removed under it.
+func TestInviteHoldsItsChat(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	dir := repoDir(t)
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir})
+	if err := h.app.projects[in.Project].n.EndSession("s-1"); err != nil {
+		t.Fatal(err)
+	}
+	mu := h.app.discussLock(in.Project)
+	mu.Lock()
+	unlock := sync.OnceFunc(mu.Unlock)
+	defer unlock()
+	done := make(chan int, 1)
+	go func() {
+		code, _ := h.do(t, http.MethodPost, "/invite", jsonOf(t, map[string]any{"session_id": "s-1", "source": "claude", "chat": in.Chat, "cwd": dir,
+			"with": []string{"codex"}, "body": "q"}), nil)
+		done <- code
+	}()
+	waitsForChat(t, h, in.Project)
+	h.app.mu.Lock()
+	removed := h.app.retireIdleLocalProjectLocked(time.Now())
+	h.app.mu.Unlock()
+	unlock()
+	if code := <-done; removed || code != http.StatusOK || !hasBinding(h, in.Project) {
+		t.Fatalf("removed %v, invite %d", removed, code)
+	}
+}
+
+// While another call changes the seats of the chat an invite does nothing
+// there, and a caller that call took the place of is told so.
+func TestInviteOfEvictedCaller(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	dir := repoDir(t)
+	in := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir})
+	n := h.app.projects[in.Project].n
+	fillSeats(t, n)
+	if err := n.EndSession("s-1"); err != nil {
+		t.Fatal(err)
+	}
+	mu := h.app.discussLock(in.Project)
+	mu.Lock()
+	unlock := sync.OnceFunc(mu.Unlock)
+	defer unlock()
+	done := make(chan string, 1)
+	go func() {
+		_, raw := h.do(t, http.MethodPost, "/invite", jsonOf(t, map[string]any{"session_id": "s-1", "source": "claude", "chat": in.Chat, "cwd": dir,
+			"with": []string{"codex"}, "body": "q"}), nil)
+		done <- raw
+	}()
+	waitsForChat(t, h, in.Project)
+	_, err := n.JoinSeat("claude", "s-2")
+	unlock()
+	raw := <-done
+	if err != nil || !strings.Contains(raw, `"not_joined"`) {
+		t.Fatalf("the other join: %v; the invite: %s", err, raw)
+	}
+	if _, live := n.SessionLive("s-1"); live || len(posted(t, h, inviteResult{joinResult: in}, "q")) != 0 {
+		t.Fatalf("left live %v", live)
+	}
+}
+
+// Calls that come at once into a full chat take turns: a failed one gives back
+// the place it took from a participant out of contact, one that succeeded
+// keeps its own.
+func TestInvitesAndJoinsAtOnce(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &answerRunner{} })
+	atOnce := func(calls ...func()) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for _, c := range calls {
+			wg.Go(c)
+		}
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatal("deadlock")
+		}
+	}
+	for round := range 6 {
+		dir := repoDir(t)
+		gone := joinAs(t, h, map[string]any{"session_id": "gone", "source": "codex", "folder": dir})
+		n := h.app.projects[gone.Project].n
+		fillSeats(t, n)
+		if err := n.EndSession("gone"); err != nil {
+			t.Fatal(err)
+		}
+		before := n.Seats()
+		var mu sync.Mutex
+		codes := map[string]int{}
+		call := func(path, sid string) func() {
+			return func() {
+				code, _ := h.do(t, http.MethodPost, path, jsonOf(t, map[string]any{"session_id": sid, "source": "claude", "folder": dir,
+					"with": []string{"gemini"}, "body": "q"}), nil)
+				mu.Lock()
+				defer mu.Unlock()
+				codes[sid] = code
+			}
+		}
+		// Each needs two places and one can be made: all fail.
+		var calls []func()
+		for i := range 8 {
+			calls = append(calls, call("/invite", "i-"+strconv.Itoa(round)+"-"+strconv.Itoa(i)))
+		}
+		atOnce(calls...)
+		same := slices.EqualFunc(n.Seats(), before, func(a, b node.SeatView) bool { return a.ID == b.ID })
+		for sid, code := range codes {
+			if _, live := n.SessionLive(sid); code != http.StatusConflict || live || !same {
+				t.Fatalf("%s: %d, live %v, seats %+v, were %+v", sid, code, live, n.Seats(), before)
+			}
+		}
+		// Joins need one: exactly one of them gets it.
+		for i := range 4 {
+			calls = append(calls, call("/join", "j-"+strconv.Itoa(round)+"-"+strconv.Itoa(i)))
+		}
+		clear(codes)
+		atOnce(calls...)
+		joined := 0
+		for sid, code := range codes {
+			_, live := n.SessionLive(sid)
+			if ok := code == http.StatusOK; ok != (n.JoinedSeat(sid) != "") || ok != live {
+				t.Fatalf("%s: %d, live %v, seats %+v", sid, code, live, n.Seats())
+			} else if ok {
+				joined++
+			}
+		}
+		seats := n.Seats()
+		for _, s := range before[1:] {
+			if !slices.ContainsFunc(seats, func(x node.SeatView) bool { return x.ID == s.ID }) {
+				t.Fatalf("lost %+v", s)
+			}
+		}
+		if joined != 1 || len(seats) != 8 {
+			t.Fatalf("%d joined, seats %+v", joined, seats)
+		}
 	}
 }
