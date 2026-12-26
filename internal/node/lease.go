@@ -348,16 +348,16 @@ func (l *Lease) kept(now time.Time) bool {
 }
 
 // free reports whether an automatic lease of key by owner would be taken now
-// (take), and whether the last one ended without a reply (reasonNoReply).
-func (b *leaseBook) free(key, owner string, now time.Time) (ok, unanswered bool) {
+// (take).
+func (b *leaseBook) free(key, owner string, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	l := b.m[key]
 	if l == nil {
-		return true, false
+		return true
 	}
 	other := (l.State == LeaseLeased || l.State == LeaseRunning) && l.Owner != owner && l.kept(now)
-	return !l.Failed && l.State != LeaseAcked && !other, l.Reason == reasonNoReply
+	return !l.Failed && l.State != LeaseAcked && !other
 }
 
 // pointerQueued reports whether l is a message a pointer wake was queued for

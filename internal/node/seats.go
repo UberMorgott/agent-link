@@ -82,7 +82,8 @@ type Seat struct {
 	// Joined: an open session of a person that joined the chat itself
 	// (JoinSeat): the node never runs, resumes or archives it.
 	Joined bool `json:"joined,omitempty"`
-	// Pending are the messages for it not yet acknowledged, oldest first.
+	// Pending are the messages for it not yet acknowledged, oldest first; an ask
+	// its turn gave no reply to goes to the end (endTurn).
 	Pending []SeatPending `json:"pending,omitempty"`
 	// LastTurn is when the node's last turn of it ended (seatOccupied); Fails
 	// its failed turns in a row, RetryAt when the next is tried (seatRetry).
@@ -1784,8 +1785,9 @@ func (n *Node) claimTurn(ctx context.Context, seat string, msgs []UnreadMessage,
 
 // endTurn records the end of the node's turn of seat: its messages msgs leave
 // the turn's claim (acknowledged by the caller when it succeeded), and a
-// failure (err, not a stop) counts toward seatRetry.
-func (n *Node) endTurn(seat string, msgs []UnreadMessage, err error, stopped bool) {
+// failure (err, not a stop) counts toward seatRetry. The asks missing a reply
+// go behind what waits now, and ahead of what comes later.
+func (n *Node) endTurn(seat string, msgs []UnreadMessage, missing []string, err error, stopped bool) {
 	st := n.seats
 	st.mu.Lock()
 	for _, m := range msgs {
@@ -1801,6 +1803,12 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, err error, stopped boo
 	var serr error
 	if s := st.getLocked(seat); s != nil {
 		s.LastTurn = time.Now().UTC()
+		for _, id := range missing {
+			if i := slices.IndexFunc(s.Pending, func(p SeatPending) bool { return p.ID == id }); i >= 0 {
+				p := s.Pending[i]
+				s.Pending = append(slices.Delete(s.Pending, i, i+1), p)
+			}
+		}
 		switch {
 		case err == nil:
 			s.Fails, s.RetryAt = 0, time.Time{}
@@ -1820,14 +1828,13 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, err error, stopped boo
 
 // seatBatch is what the next turn of seat is for: messages of one chat, in
 // their order, at most one of them an ask, as the turn gives one final answer
-// (answerSeatAsks). The oldest message picks the chat, so none starves; what
-// follows a second ask waits with it. An ask whose last turn gave no reply goes
-// after the others. Left out: a paused message (past MaxAutoDepth: it waits for
-// a person) and one the turn cannot take now (claimed, or its lease failed or
-// another owner's), so it holds up no other.
+// (answerSeatAsks). The first message picks the chat, so none starves; what
+// follows a second ask waits with it. Left out: a paused message (past
+// MaxAutoDepth: it waits for a person) and one the turn cannot take now
+// (claimed, or its lease failed or another owner's), so it holds up no other.
 func (n *Node) seatBatch(seat Seat) []UnreadMessage {
 	st, now := n.seats, time.Now()
-	var list, unanswered []UnreadMessage
+	var list []UnreadMessage
 	for _, p := range seat.Pending {
 		um, _, ok := n.seatMessage(seat.ID, p)
 		if !ok || um.Paused {
@@ -1840,18 +1847,13 @@ func (n *Node) seatBatch(seat Seat) []UnreadMessage {
 		if held && mk.holds(now, true) {
 			continue
 		}
-		free, again := n.leases.free(key, seatOwner(seat.ID), now)
-		switch {
-		case !free:
-		case again:
-			unanswered = append(unanswered, um)
-		default:
+		if n.leases.free(key, seatOwner(seat.ID), now) {
 			list = append(list, um)
 		}
 	}
 	var out []UnreadMessage
 	asked := false
-	for _, m := range append(list, unanswered...) {
+	for _, m := range list {
 		if len(out) > 0 && m.ChatID != out[0].ChatID {
 			continue
 		}
@@ -1987,7 +1989,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	}
 	// A conversation opened elsewhere since seatsDue looked is no failure of the
 	// seat: it waits for that session's end (SeatBusy).
-	n.endTurn(seat.ID, msgs, err, stopped || errors.Is(err, errAgyOpen) || errors.Is(err, errAgyUnsure))
+	n.endTurn(seat.ID, msgs, missing, err, stopped || errors.Is(err, errAgyOpen) || errors.Is(err, errAgyUnsure))
 	return true
 }
 

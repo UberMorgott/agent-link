@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -112,6 +113,39 @@ func TestSeatUnansweredAskStarvesNone(t *testing.T) {
 	}
 	if got := pendingIDs(seatByLabel(t, a, "Codex")); !slices.Equal(got, []string{failed.ID, mute.ID}) {
 		t.Fatalf("pending %v", got)
+	}
+}
+
+// An ask whose turn gave no reply goes once behind what waits then: with a new
+// ask before every turn it still gets its next try, also after a restart.
+func TestSeatUnansweredAskRetriedAmongNew(t *testing.T) {
+	p, data, dir, l := newTestProject(t), t.TempDir(), t.TempDir(), &seatLauncher{}
+	a := seatNodeOf(t, p, data, dir, l)
+	_, codex := addSeats(t, a)
+	chat := newChat(t, a)
+	during := func(spec LaunchSpec) {
+		if !strings.Contains(spec.Prompt, "ask-mute") {
+			spec.Answer("answer")
+			return
+		}
+		spec.Answer("")
+	}
+	l.set(nil, during)
+	mute, old := askSeat(t, a, chat, codex.ID, "ask-mute"), askSeat(t, a, chat, codex.ID, "ask-old")
+	seatPass(t, a, l, time.Now())
+	var saved []*Seat
+	if err := readJSON(a.seats.path, &saved); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(saved, func(s *Seat) bool { return s.ID == codex.ID })
+	if got := pendingIDs(SeatView{Seat: *saved[i]}); !slices.Equal(got, []string{old.ID, mute.ID}) {
+		t.Fatalf("saved order %v", got)
+	}
+	for i, want := range []string{"ask-old", "ask-mute", "ask-new-0", "ask-new-1", "ask-mute"} {
+		askSeat(t, a, chat, codex.ID, fmt.Sprintf("ask-new-%d", i))
+		if got := seatPass(t, a, l, time.Now()).Prompt; !strings.Contains(got, want) {
+			t.Fatalf("turn %d is not for %s: %s", i+2, want, got)
+		}
 	}
 }
 
