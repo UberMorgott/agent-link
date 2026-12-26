@@ -370,25 +370,33 @@ func (l DesktopLauncher) codexServer(ctx context.Context, fn func(ctx context.Co
 
 // ArchiveSessions archives provider's sessions ids in its desktop app: Codex
 // threads (thread/archive), so the threads of closed seats leave the Codex
-// app's sidebar (a person can still unarchive them there). Other providers:
-// nothing.
-func (l DesktopLauncher) ArchiveSessions(ctx context.Context, provider string, ids []string) error {
+// app's sidebar (a person can still unarchive them there); the ones claim does
+// not give stay. Other providers: nothing.
+func (l DesktopLauncher) ArchiveSessions(ctx context.Context, provider string, ids []string, claim ArchiveClaim) error {
 	if provider != ProviderCodex || len(ids) == 0 {
 		return nil
 	}
 	return l.codexServer(ctx, func(ctx context.Context, r io.Reader, w io.Writer) error {
-		return CodexArchive(ctx, r, w, l.Version, ids)
+		return CodexArchive(ctx, r, w, l.Version, ids, claim)
+	})
+}
+
+// UnarchiveSession brings Codex thread id back from the archive; one that is
+// not archived is left as it is.
+func (l DesktopLauncher) UnarchiveSession(ctx context.Context, id string) error {
+	return l.codexServer(ctx, func(ctx context.Context, r io.Reader, w io.Writer) error {
+		return CodexUnarchive(ctx, r, w, l.Version, id)
 	})
 }
 
 // ArchiveOrphanSessions archives the Codex threads agent-link opened for seats
 // (CodexArchiveOrphans) that keep does not keep and that were last updated
-// before before; it returns the archived ones.
-func (l DesktopLauncher) ArchiveOrphanSessions(ctx context.Context, keep func(id string) bool, before time.Time) ([]string, error) {
+// before before, each under its claim; it returns the archived ones.
+func (l DesktopLauncher) ArchiveOrphanSessions(ctx context.Context, keep func(id string) bool, before time.Time, claim ArchiveClaim) ([]string, error) {
 	var archived []string
 	err := l.codexServer(ctx, func(ctx context.Context, r io.Reader, w io.Writer) error {
 		var err error
-		archived, err = CodexArchiveOrphans(ctx, r, w, l.Version, keep, before)
+		archived, err = CodexArchiveOrphans(ctx, r, w, l.Version, keep, before, claim)
 		return err
 	})
 	return archived, err
@@ -746,9 +754,46 @@ func (c *codexConn) initialize(version string) error {
 // for a seat, never by a person, but maybe by another instance (ThreadRecord).
 const SeatIntroPrefix = "agent-link: вы — агент «"
 
-// CodexArchive archives threads ids through a codex app-server connection (r:
-// its output, w: its input); the failures are joined.
-func CodexArchive(ctx context.Context, r io.Reader, w io.Writer, version string, ids []string) error {
+// ArchiveClaim takes thread id for its archival, right before the request: ok
+// is false when a seat has the thread or a session joins with it now, else
+// nobody joins with it until release.
+type ArchiveClaim func(id string) (release func(), ok bool)
+
+// archive archives thread id under its claim; it reports false when claim does
+// not give it.
+func (c *codexConn) archive(id string, claim ArchiveClaim) (bool, error) {
+	release, ok := claim(id)
+	if !ok {
+		return false, nil
+	}
+	defer release()
+	var none struct{}
+	if err := c.call("thread/archive", map[string]any{"threadId": id}, &none); err != nil {
+		return false, fmt.Errorf("%s: %w", id, err)
+	}
+	return true, nil
+}
+
+// CodexUnarchive brings thread id back from the archive through a codex
+// app-server connection; one that is not archived is left as it is.
+func CodexUnarchive(ctx context.Context, r io.Reader, w io.Writer, version, id string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c := newCodexConn(ctx, r, w)
+	if err := c.initialize(version); err != nil {
+		return err
+	}
+	var none struct{}
+	err := c.call("thread/unarchive", map[string]any{"threadId": id}, &none)
+	if err != nil && strings.Contains(err.Error(), "no archived rollout found") { // codex 0.180's only sign of it
+		return nil
+	}
+	return err
+}
+
+// CodexArchive archives the threads of ids that claim gives, through a codex
+// app-server connection (r: its output, w: its input); the failures are joined.
+func CodexArchive(ctx context.Context, r io.Reader, w io.Writer, version string, ids []string, claim ArchiveClaim) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := newCodexConn(ctx, r, w)
@@ -757,9 +802,8 @@ func CodexArchive(ctx context.Context, r io.Reader, w io.Writer, version string,
 	}
 	var errs []error
 	for _, id := range ids {
-		var none struct{}
-		if err := c.call("thread/archive", map[string]any{"threadId": id}, &none); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+		if _, err := c.archive(id, claim); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -774,8 +818,9 @@ const orphanListPages = 50
 // every thread not this app's own: ThreadRecord) and
 // that were last updated before before (a seat's turn may have opened one
 // whose id it has not stored yet). A person's own thread never starts with
-// the prefix. It returns the archived threads; the failures are joined.
-func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version string, keep func(id string) bool, before time.Time) ([]string, error) {
+// the prefix. Each is archived under its claim. It returns the archived
+// threads; the failures are joined.
+func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version string, keep func(id string) bool, before time.Time, claim ArchiveClaim) ([]string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c := newCodexConn(ctx, r, w)
@@ -820,12 +865,13 @@ func CodexArchiveOrphans(ctx context.Context, r io.Reader, w io.Writer, version 
 		if keep(id) { // a seat took it while the list was read
 			continue
 		}
-		var none struct{}
-		if err := c.call("thread/archive", map[string]any{"threadId": id}, &none); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", id, err))
-			continue
+		ok, err := c.archive(id, claim)
+		if err != nil {
+			errs = append(errs, err)
 		}
-		archived = append(archived, id)
+		if ok {
+			archived = append(archived, id)
+		}
 	}
 	return archived, errors.Join(errs...)
 }

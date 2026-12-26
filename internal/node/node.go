@@ -145,6 +145,9 @@ type Node struct {
 	// seated reports a session a seat of any node of the app has
 	// (SetSeated); nil: this node's own seats alone count.
 	seated func(session string) bool
+	// claim keeps a thread from being joined while it is archived
+	// (SetArchiveClaim); nil: nothing does.
+	claim ArchiveClaim
 	// occupied replaces folderOccupied, launchAck the ack of a desktop
 	// launch's messages (tests); nil: the real ones.
 	occupied  func(dir string, now time.Time) bool

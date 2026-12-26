@@ -17,9 +17,12 @@ type finishRunner struct {
 	archived chan string
 }
 
-func (r *finishRunner) ArchiveSessions(_ context.Context, _ string, ids []string) error {
+func (r *finishRunner) ArchiveSessions(_ context.Context, _ string, ids []string, claim node.ArchiveClaim) error {
 	for _, id := range ids {
-		r.archived <- id
+		if release, ok := claim(id); ok {
+			r.archived <- id
+			release()
+		}
 	}
 	return nil
 }

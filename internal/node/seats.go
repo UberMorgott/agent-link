@@ -542,7 +542,7 @@ func (st *seatStore) forgetLocked(s *Seat) {
 // ThreadArchiver archives an agent's sessions in its desktop app
 // (DesktopLauncher: Codex threads).
 type ThreadArchiver interface {
-	ArchiveSessions(ctx context.Context, provider string, ids []string) error
+	ArchiveSessions(ctx context.Context, provider string, ids []string, claim ArchiveClaim) error
 }
 
 const (
@@ -557,6 +557,10 @@ const (
 // session, or may have it: such a thread is not archived with a seat of this
 // one. Set it before Serve or Run.
 func (n *Node) SetSeated(f func(session string) bool) { n.seated = f }
+
+// SetArchiveClaim sets how the app keeps a thread from being joined, in any of
+// its nodes, while this one archives it. Set it before Serve or Run.
+func (n *Node) SetArchiveClaim(f ArchiveClaim) { n.claim = f }
 
 // archiveJob is one archival: the Codex threads ids of closed seats of.
 type archiveJob struct{ of, ids []string }
@@ -646,17 +650,27 @@ func (n *Node) runArchives(ctx context.Context, ta ThreadArchiver) {
 		job.ids = slices.DeleteFunc(job.ids, func(id string) bool { return n.JoinedSeat(id) != "" || n.seated != nil && n.seated(id) })
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), archiveTimeout)
 		var err error
+		var taken []string // the agent's program takes a while to start: asked again for each (ArchiveClaim)
 		if len(job.ids) > 0 {
-			err = ta.ArchiveSessions(actx, ProviderCodex, job.ids)
+			err = ta.ArchiveSessions(actx, ProviderCodex, job.ids, func(id string) (func(), bool) {
+				release, ok := func() {}, n.JoinedSeat(id) == ""
+				if ok && n.claim != nil {
+					release, ok = n.claim(id)
+				}
+				if ok {
+					taken = append(taken, id)
+				}
+				return release, ok
+			})
 		}
 		cancel()
 		switch {
-		case len(job.ids) == 0, errors.Is(err, ErrNoAgent):
+		case errors.Is(err, ErrNoAgent):
 		case err != nil:
 			n.log.Warn("archive closed seats' Codex threads", "seats", job.of, "threads", job.ids, "err", err)
-		default:
-			n.threads.Drop(job.ids...)
-			n.log.Info("archived closed seats' Codex threads", "seats", job.of, "threads", job.ids)
+		case len(taken) > 0:
+			n.threads.Drop(taken...)
+			n.log.Info("archived closed seats' Codex threads", "seats", job.of, "threads", taken)
 		}
 		q.mu.Lock()
 		q.pending--
@@ -699,6 +713,21 @@ func (n *Node) SeatSessions() []string {
 		}
 	}
 	return out
+}
+
+// StoredManagedSession reports whether session sid is, in the seats kept in data
+// folder dir of a node that does not run, one the node runs itself once it does;
+// an error: nobody can tell.
+func StoredManagedSession(dir, sid string) (bool, error) {
+	path := filepath.Join(dir, "seats.json")
+	var seats []Seat
+	err := readJSON(path, &seats)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, bad := os.Stat(path + ".bad"); errors.Is(bad, os.ErrNotExist) {
+			return false, nil // it never had a seat; else a corrupt file was moved aside (readRecord)
+		}
+	}
+	return slices.ContainsFunc(seats, func(s Seat) bool { return s.SessionID == sid && !s.Joined }), err
 }
 
 // WaitArchives waits up to d until no archival of closed seats' sessions is

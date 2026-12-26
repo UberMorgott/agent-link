@@ -416,6 +416,30 @@ func threadServer(t *testing.T, r io.Reader, w io.Writer, threads [][]map[string
 	}
 }
 
+// anyClaim gives every thread but "taken".
+func anyClaim(id string) (func(), bool) { return func() {}, id != "taken" }
+
+// Bringing a thread back is no failure when it is not archived.
+func TestCodexUnarchive(t *testing.T) {
+	for _, id := range []string{"arch", "th-1"} {
+		sr, cw := io.Pipe()
+		cr, sw := io.Pipe()
+		var seen []string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			fakeAppServer(t, sr, sw, "completed", false, "", &seen)
+			_ = sw.Close()
+		}()
+		err := CodexUnarchive(t.Context(), cr, cw, "1.0", id)
+		_ = cw.Close()
+		<-done
+		if err != nil || !slices.Equal(seen, []string{"initialize", "initialized", "thread/unarchive"}) {
+			t.Fatalf("%s: %v, requests %v", id, err, seen)
+		}
+	}
+}
+
 // The orphan sweep archives only threads agent-link opened for seats (the
 // seat introduction first), idle long enough and not kept by a live seat; a
 // person's own thread is never touched.
@@ -442,7 +466,7 @@ func TestCodexArchiveOrphans(t *testing.T) {
 		_ = sw.Close()
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	archived, err := CodexArchiveOrphans(ctx, cr, cw, "1.0", func(id string) bool { return id == "live-1" }, now.Add(-time.Hour))
+	archived, err := CodexArchiveOrphans(ctx, cr, cw, "1.0", func(id string) bool { return id == "live-1" }, now.Add(-time.Hour), anyClaim)
 	cancel()
 	_ = cw.Close()
 	<-done
@@ -464,7 +488,7 @@ func TestCodexArchiveOrphans(t *testing.T) {
 		threadServer(t, sr, sw, nil, &seen)
 		_ = sw.Close()
 	}()
-	err = CodexArchive(context.Background(), cr, cw, "1.0", []string{"th-1", "bad-arch", "th-2"})
+	err = CodexArchive(context.Background(), cr, cw, "1.0", []string{"th-1", "bad-arch", "taken", "th-2"}, anyClaim)
 	_ = cw.Close()
 	<-done
 	if err == nil || !strings.Contains(err.Error(), "bad-arch") ||
@@ -908,7 +932,7 @@ func TestCodexArchiveOrphansChecksAgain(t *testing.T) {
 		_ = sw.Close()
 	}()
 	asked := 0
-	archived, err := CodexArchiveOrphans(t.Context(), cr, cw, "1.0", func(string) bool { asked++; return asked > 1 }, time.Now())
+	archived, err := CodexArchiveOrphans(t.Context(), cr, cw, "1.0", func(string) bool { asked++; return asked > 1 }, time.Now(), anyClaim)
 	_ = cw.Close()
 	<-done
 	if err != nil || len(archived) != 0 || slices.Contains(seen, "thread/archive:taken") {

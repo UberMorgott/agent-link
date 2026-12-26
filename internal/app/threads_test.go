@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,15 +24,19 @@ type sweepRunner struct {
 	calls      int
 }
 
-func (r *sweepRunner) ArchiveOrphanSessions(_ context.Context, keep func(string) bool, before time.Time) ([]string, error) {
+func (r *sweepRunner) ArchiveOrphanSessions(_ context.Context, keep func(string) bool, before time.Time, claim node.ArchiveClaim) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
 	r.before = before
 	var out []string
 	for _, id := range r.candidates {
-		if !keep(id) {
+		if keep(id) {
+			continue
+		}
+		if release, ok := claim(id); ok {
 			out = append(out, id)
+			release()
 		}
 	}
 	return out, nil
@@ -156,13 +162,46 @@ func TestSweepSeatThreadsBadRecord(t *testing.T) {
 type archiveRunner struct {
 	seatRunner
 	archived []string
+	// starting runs before the claims (Codex starts), during within one (its
+	// request runs); unarchive is what bringing a thread back answers.
+	starting, during func()
+	unarchive        error
+	back             []string // the threads brought back
 }
 
-func (r *archiveRunner) ArchiveSessions(_ context.Context, _ string, ids []string) error {
+func (r *archiveRunner) ArchiveSessions(_ context.Context, _ string, ids []string, claim node.ArchiveClaim) error {
+	if r.starting != nil {
+		r.starting()
+	}
+	for _, id := range ids {
+		release, ok := claim(id)
+		if !ok {
+			continue
+		}
+		if r.during != nil {
+			r.during()
+		}
+		r.mu.Lock()
+		r.archived = append(r.archived, id)
+		r.mu.Unlock()
+		release()
+	}
+	return nil
+}
+
+func (r *archiveRunner) UnarchiveSession(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.archived = append(r.archived, ids...)
-	return nil
+	if r.unarchive == nil {
+		r.back = append(r.back, id)
+	}
+	return r.unarchive
+}
+
+func (r *archiveRunner) moved() (archived, back []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.archived), slices.Clone(r.back)
 }
 
 // A thread that a seat of any context has, managed or joined, is not archived
@@ -221,4 +260,148 @@ func TestSessionOfAnyContextIsKept(t *testing.T) {
 	}
 	five, seatFive := add()
 	remove(five, seatFive, "codex-1") // the last one
+}
+
+// A person's session that joins with a closed seat's thread while Codex starts
+// for the archival keeps its thread: ownership is asked again at the request.
+func TestJoinBeforeArchiveRequest(t *testing.T) {
+	runner := &archiveRunner{}
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = runner })
+	pid, seat := addCodexSeat(t, h)
+	dir := repoDir(t)
+	runner.starting = func() {
+		joinAs(t, h, map[string]any{"session_id": "codex-1", "source": "codex", "folder": dir})
+	}
+	n := h.app.projects[pid].n
+	if err := n.RemoveSeat(seat); err != nil {
+		t.Fatal(err)
+	}
+	if !n.WaitArchives(10 * time.Second) {
+		t.Fatal("an archival is still pending")
+	}
+	if archived, back := runner.moved(); len(archived)+len(back) != 0 {
+		t.Fatalf("archived %v, brought back %v", archived, back)
+	}
+	// Nor does an archival begin while a join is on its way to its seat.
+	release, err := h.app.takeThread(t.Context(), "codex-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.app.claimArchive("codex-2"); ok {
+		t.Fatal("a joining session's thread is archived")
+	}
+	release()
+	if release, ok := h.app.claimArchive("codex-2"); !ok {
+		t.Fatal("a failed join keeps its thread for good")
+	} else {
+		release()
+	}
+}
+
+// A join that comes while its thread is being archived waits for that, a bounded
+// time, and gets the thread back from the archive or a clear refusal; other
+// sessions join meanwhile, the ones that share its owner lock too.
+func TestJoinDuringArchiveRequest(t *testing.T) {
+	runner := &archiveRunner{}
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = runner })
+	pid, seat := addCodexSeat(t, h)
+	dir := repoDir(t)
+	asked, end := make(chan struct{}), make(chan struct{})
+	runner.during = func() { close(asked); <-end }
+	n := h.app.projects[pid].n
+	if err := n.RemoveSeat(seat); err != nil {
+		t.Fatal(err)
+	}
+	<-asked
+	other := ""
+	for i := 0; other == ""; i++ {
+		if id := "s-" + strconv.Itoa(i); h.app.ownerLock(id) == h.app.ownerLock("codex-1") {
+			other = id
+		}
+	}
+	me := map[string]any{"session_id": "codex-1", "source": "codex", "folder": dir}
+	h.app.joinWait = 50 * time.Millisecond
+	h.wantCode(t, "/join", me, http.StatusConflict, "join_archiving")
+	h.app.joinWait = 0
+	type answer struct {
+		code int
+		raw  string
+	}
+	joined := make(chan answer, 1)
+	go func() {
+		code, raw := h.do(t, http.MethodPost, "/join", jsonOf(t, me), nil)
+		joined <- answer{code, raw}
+	}()
+	joinAs(t, h, map[string]any{"session_id": other, "source": "claude", "folder": dir})
+	select {
+	case got := <-joined:
+		t.Fatalf("joined during the archival: %+v", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	runner.mu.Lock()
+	runner.unarchive = errors.New("codex is gone")
+	runner.mu.Unlock()
+	close(end)
+	if got := <-joined; got.code != http.StatusConflict || !strings.Contains(got.raw, `"join_archived"`) {
+		t.Fatalf("a thread that stays archived: %+v", got)
+	}
+	runner.mu.Lock()
+	runner.unarchive = nil
+	runner.mu.Unlock()
+	joinAs(t, h, me)
+	joinAs(t, h, me) // it is back: nothing more to do
+	if archived, back := runner.moved(); !slices.Equal(archived, []string{"codex-1"}) || !slices.Equal(back, archived) {
+		t.Fatalf("archived %v, brought back %v", archived, back)
+	}
+	if !n.WaitArchives(10 * time.Second) {
+		t.Fatal("an archival is still pending")
+	}
+}
+
+// While a project does not run, its stored seats tell whether a session is one
+// it resumes later: then, or when they cannot be read, the session joins nowhere.
+func TestJoinWhileProjectDoesNotRun(t *testing.T) {
+	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &archiveRunner{} })
+	pid, _ := addCodexSeat(t, h)
+	dir := repoDir(t)
+	path := filepath.Join(h.app.projectDir(pid), "seats.json")
+	h.app.mu.Lock()
+	c := h.app.projects[pid]
+	delete(h.app.projects, pid)
+	h.app.s.Bindings[h.app.bindingIndex(pid)].Alias = "Сайт"
+	h.app.mu.Unlock()
+	t.Cleanup(func() {
+		h.app.mu.Lock()
+		h.app.projects[pid] = c
+		h.app.mu.Unlock()
+	})
+	managed := map[string]any{"session_id": "codex-1", "source": "codex", "folder": dir}
+	mine := func(id string) map[string]any {
+		return map[string]any{"session_id": id, "source": "claude", "folder": dir}
+	}
+	h.wantCode(t, "/join", managed, http.StatusConflict, "join_managed")
+	joinAs(t, h, mine("mine-1"))
+	stored, err := os.ReadFile(path) //nolint:gosec // G304: the test's own folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.wantCode(t, "/join", mine("mine-2"), http.StatusConflict, "join_unknown")
+	if _, raw := h.do(t, http.MethodPost, "/join", jsonOf(t, mine("mine-2")), nil); !strings.Contains(raw, "«Сайт»") {
+		t.Fatalf("the refusal names no project: %s", raw)
+	}
+	// The project's own start moved the corrupt file aside.
+	if err := os.Rename(path, path+".bad"); err != nil {
+		t.Fatal(err)
+	}
+	h.wantCode(t, "/join", mine("mine-2"), http.StatusConflict, "join_unknown")
+	if err := os.Remove(path + ".bad"); err != nil { // a project that never had a seat
+		t.Fatal(err)
+	}
+	joinAs(t, h, mine("mine-2"))
+	if err := os.WriteFile(path, stored, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -58,11 +58,16 @@ func (l *seatLauncher) Run(_ context.Context, spec LaunchSpec, started func(stri
 }
 
 // ArchiveSessions records the archived sessions (ThreadArchiver).
-func (l *seatLauncher) ArchiveSessions(_ context.Context, provider string, ids []string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (l *seatLauncher) ArchiveSessions(_ context.Context, provider string, ids []string, claim ArchiveClaim) error {
 	for _, id := range ids {
+		release, ok := claim(id)
+		if !ok {
+			continue
+		}
+		l.mu.Lock()
 		l.archived = append(l.archived, provider+":"+id)
+		l.mu.Unlock()
+		release()
 	}
 	return nil
 }

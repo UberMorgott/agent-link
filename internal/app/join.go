@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -87,10 +88,29 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		writeCodedError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
-	if a.managedSession(req.SessionID) {
+	managed, unknown := a.managedSession(req.SessionID)
+	switch {
+	case managed:
 		writeCodedError(w, http.StatusConflict, "join_managed")
 		return
+	case unknown != "":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(apiError{Error: msg("error.join_unknown", map[string]string{"project": unknown}), Code: "join_unknown"})
+		return
 	}
+	// Before the owner lock, which other sessions share: this may take a while.
+	release, err := a.takeThread(r.Context(), req.SessionID)
+	switch {
+	case errors.Is(err, errThreadArchived):
+		a.log.Warn("bring a joining session's thread back from the archive", "session", req.SessionID, "err", err)
+		writeCodedError(w, http.StatusConflict, "join_archived")
+		return
+	case err != nil:
+		writeCodedError(w, http.StatusConflict, "join_archiving")
+		return
+	}
+	defer release()
 	// Under the session's owner lock, like its registrations: a leave or a
 	// retirement of its chats does not run in between.
 	mu := a.ownerLock(req.SessionID)
@@ -172,11 +192,40 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 
 // managedSession reports whether session sid is a seat agent-link runs itself
 // in any context: it is no open session of a person (node.JoinSeat tells it for
-// its own node alone).
-func (a *App) managedSession(sid string) bool {
-	return slices.ContainsFunc(a.routeContexts(), func(c routeCtx) bool {
-		return slices.Contains(c.n.SeatSessions(), sid) && c.n.JoinedSeat(sid) == ""
-	})
+// its own node alone). A project that does not run is asked through its stored
+// seats, which it resumes once it does; unknown names one whose seats cannot be
+// read.
+func (a *App) managedSession(sid string) (managed bool, unknown string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	has := func(c *appContext) bool { return slices.Contains(c.n.SeatSessions(), sid) && c.n.JoinedSeat(sid) == "" }
+	if a.legacy != nil && has(a.legacy) {
+		return true, ""
+	}
+	for _, b := range a.s.Bindings {
+		if c := a.projects[b.ID]; c != nil {
+			if has(c) {
+				return true, ""
+			}
+			continue
+		}
+		stored, err := node.StoredManagedSession(a.projectDir(b.ID), sid)
+		if stored {
+			return true, ""
+		}
+		if err != nil {
+			a.log.Warn("seats of a project that does not run", "project", b.ID, "err", err)
+			topic, folder := "", b.WorkDir()
+			if b.Chat != nil {
+				topic = b.Chat.Topic
+			}
+			if folder != "" {
+				folder = filepath.Base(folder)
+			}
+			unknown = cmp.Or(b.Alias, topic, folder, b.ID)
+		}
+	}
+	return false, unknown
 }
 
 // registerJoined makes joined session sid live in n now: as it is registered in
