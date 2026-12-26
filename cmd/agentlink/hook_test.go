@@ -467,6 +467,32 @@ func TestHookUnboundFolderIsSilent(t *testing.T) {
 	}
 }
 
+// A session that joined a chat within the minute its folder's refusal is
+// cached for registers at its Stop, idle, so the node can wake it; a folder
+// still refused costs one request per Stop and none at a tool call.
+func TestHookStopRegistersAfterUnbound(t *testing.T) {
+	for _, client := range []string{hookClaude, hookCodex} {
+		c := newHookCase(t)
+		bound := c.f.folder
+		c.f.folder = t.TempDir()
+		c.run(client, evSessionStart)
+		refused := c.state(client).Registered
+		c.run(client, evPostTool, `,"tool_name":"Read"`)
+		if st := c.state(client); !st.Unbound || !st.Registered.Equal(refused) {
+			t.Fatalf("%s: a tool call asked again: %+v", client, st)
+		}
+		c.run(client, evStop)
+		if st := c.state(client); !st.Unbound || !st.Registered.After(refused) || c.f.gets != 0 {
+			t.Fatalf("%s: stop in a refused folder: %+v, %d reads", client, st, c.f.gets)
+		}
+		c.f.folder = bound // it joined a chat: the node takes it now
+		c.run(client, evStop)
+		if s, ok := c.f.sessions[c.sid]; !ok || !s.Idle || c.state(client).Unbound {
+			t.Fatalf("%s: not registered idle at stop: %+v %v", client, s, ok)
+		}
+	}
+}
+
 func TestHookDeliversUnreadOnceAndAcks(t *testing.T) {
 	c := newHookCase(t)
 	c.f.add(chatMsg("c1", "KPECTIK", "human", "please review PR 12", true))
