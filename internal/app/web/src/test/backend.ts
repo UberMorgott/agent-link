@@ -296,8 +296,8 @@ export function handle(b: Backend, method: string, fullPath: string, body: unkno
     if (p.scope !== 'local' && method === 'POST' && (rest.length === 1 || rest[2] === 'start')) throw apiError('seats_local_only')
     if (rest.length === 1 && method === 'POST') {
       const provider = String(req.provider || '')
-      if (provider !== 'claude' && provider !== 'codex') throw apiError('bad_request')
-      const base = provider === 'codex' ? 'Codex' : 'Claude'
+      if (provider !== 'claude' && provider !== 'codex' && provider !== 'agy') throw apiError('bad_request')
+      const base = provider === 'codex' ? 'Codex' : provider === 'agy' ? 'Gemini' : 'Claude'
       const taken = list.filter((s) => s.provider === provider).length
       const s: SeatView = { id: 'seat-' + newID().slice(0, 8), provider, label: taken ? base + ' ' + (taken + 1) : base, session_id: provider + '-' + (taken + 1), status: 'closed' }
       list.push(s)
@@ -317,13 +317,19 @@ export function handle(b: Backend, method: string, fullPath: string, body: unkno
     if (!text) throw apiError('empty_body')
     const info = findChat(b, pid, String(req.chat_id || ''))
     if (info.closed) throw apiError('chat_closed')
+    const names = Array.isArray(req.ask_seats) ? req.ask_seats.map(String) : []
+    if (names.length && p.scope !== 'local') throw apiError('bad_request')
+    // A person's reply to a seat's message asks that seat (SendRequest).
+    const author = (b.messages[info.id] || []).find((x) => x.id === req.reply_to)?.agent?.seat
+    const seats = (b.seats[pid] || []).filter((s) => s.id === author || names.some((n) => n === 'all' || n === s.id || n === s.label))
     b.sent.push(body)
     const items = b.messages[info.id] || (b.messages[info.id] = [])
     const at = new Date().toISOString()
     const m: ChatMessage = {
       id: newID(), seq: (info.last_seq || 0) + 1, from: SELF, direction: 'out', body: text, created_at: at, chat_id: info.id,
       reply_to: typeof req.reply_to === 'string' ? req.reply_to : undefined, author_kind: 'human',
-      ask_seats: Array.isArray(req.ask_seats) ? req.ask_seats.map(String) : undefined,
+      ask_seats: seats.length ? seats.map((s) => s.id) : undefined,
+      seat_delivery: seats.length ? seats.map((s) => ({ seat: s.id, label: s.label, state: 'queued' as const })) : undefined,
       delivery: (info.participants || []).filter((n) => n !== SELF).map((peer) => ({ peer, status: 'queued', state: 'queued' })),
     }
     items.push(m)

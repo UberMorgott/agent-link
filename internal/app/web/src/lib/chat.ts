@@ -36,7 +36,9 @@ export function agentAuthorName(name: string, self: string): string {
   return name === self ? t("inbox.author.own_agent") : fmt("inbox.author.agent", { name })
 }
 // A local agent (seat) names itself: "Morgott · Codex".
-export function providerName(p: string | undefined): string { return p === 'codex' ? 'Codex' : p === 'claude' ? 'Claude' : p || '' }
+export function providerName(p: string | undefined): string { return p === 'codex' ? 'Codex' : p === 'claude' ? 'Claude' : p === 'agy' ? 'Gemini' : p || '' }
+// modelText is what wrote m («gpt-5.5 · high»), "" when its agent did not report it.
+export function modelText(m: ChatMessage | undefined): string { return [m?.agent?.model, m?.agent?.effort].filter(Boolean).join(' · ') }
 export function authorLabel(m: ChatMessage, self: string): string {
   if (m.agent && (m.agent.label || m.agent.provider)) return m.from + ' · ' + (m.agent.label || providerName(m.agent.provider))
   return isAgent(m) ? agentAuthorName(m.from, self) : authorName(m.from, self)

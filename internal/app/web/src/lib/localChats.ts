@@ -1,7 +1,8 @@
 // The local chats section of the sidebar: every local binding grouped by its
-// project, each only while its agents are at work
+// project: a shared one always, a private one only while its agents are at work
 // (docs/notes/agent-chats-design.md R6, R7).
 import { onScopeDispose, ref, watch } from 'vue'
+import { providerName } from '@/lib/chat'
 import { t } from '@/lib/runtime'
 import type { ProjectView } from '@/types'
 
@@ -23,6 +24,12 @@ export function isTemporary(p: ProjectView): boolean {
   return scope === 'project_temporary' || scope === 'folderless_temporary'
 }
 
+// isShared: a folder's project chat or a shared topic, where a person writes
+// too; a temporary chat is the agents' private one.
+export function isShared(p: ProjectView | null | undefined): boolean {
+  return p?.scope === 'local' && !isTemporary(p) && !p.local_chat?.retired
+}
+
 // liveState: 'waiting' (a caller waits for a reply), 'live' (a turn runs or
 // is queued) or '' (nothing at work).
 export function liveState(p: ProjectView): '' | 'live' | 'waiting' {
@@ -39,13 +46,12 @@ function graceEnd(p: ProjectView): number {
   return Number.isNaN(ended) ? 0 : ended + HIDE_GRACE_MS
 }
 
-// chatVisible: a local chat (a folder's project chat, a topic, a temporary
-// chat) shows while live and for HIDE_GRACE_MS after, else only while keep
-// holds it (its unread messages, the chat on screen). A retired chat never
-// shows (its reply shows as needs_human).
+// chatVisible: a shared chat always shows; a temporary one while live and for
+// HIDE_GRACE_MS after, else only while keep holds it (its unread messages, the
+// chat on screen). A retired chat never shows (its reply shows as needs_human).
 export function chatVisible(p: ProjectView, now: number, keep?: (p: ProjectView) => boolean): boolean {
   if (p.local_chat?.retired) return false
-  if (liveState(p) || keep?.(p)) return true
+  if (isShared(p) || liveState(p) || keep?.(p)) return true
   return now < graceEnd(p)
 }
 
@@ -77,7 +83,7 @@ export function chatLabel(p: ProjectView): string {
   if (!isTemporary(p)) return lc.topic || p.display
   const o = lc.owner
   if (!o) return lc.topic || p.display
-  const provider = o.provider === 'claude' ? 'Claude Code' : o.provider === 'codex' ? 'Codex' : ''
+  const provider = o.provider === 'claude' ? 'Claude Code' : o.provider === 'codex' || o.provider === 'agy' ? providerName(o.provider) : ''
   const who = o.agent_type || (o.agent ? t('local_chat.subagent') : provider || t('local_chat.main'))
   return lc.topic ? who + ' · ' + lc.topic : who
 }

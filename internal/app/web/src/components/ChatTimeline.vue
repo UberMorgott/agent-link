@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import {
-  authorName, authorTitle, clock, continues, genitiveName, isAgent, messageTick, others, preview, when, whoColor,
+  authorName, authorTitle, clock, continues, genitiveName, isAgent, messageTick, modelText, others, preview, when, whoColor,
 } from '@/lib/chat'
 import { bodyText } from '@/lib/attachments'
 import { fmt, t } from '@/lib/runtime'
@@ -12,10 +12,11 @@ import UChatMessages from '@nuxt/ui/components/ChatMessages.vue'
 import UIcon from '@nuxt/ui/components/Icon.vue'
 import USkeleton from '@nuxt/ui/components/Skeleton.vue'
 import { icon } from '@/lib/icons'
+import { isShared } from '@/lib/localChats'
 import { useAppStore } from '@/stores/app'
 import { useInboxStore } from '@/stores/inbox'
 import { useProjectsStore } from '@/stores/projects'
-import type { ChatMessage } from '@/types'
+import type { ChatMessage, SeatDelivery } from '@/types'
 
 const app = useAppStore()
 const inbox = useInboxStore()
@@ -31,6 +32,8 @@ interface Bubble {
   who: string
   icon: string
   author: string
+  model: string
+  seats: SeatDelivery[]
   fyi: string
   quote: string
   note: string
@@ -38,7 +41,8 @@ interface Bubble {
   canReply: boolean
 }
 
-const readOnly = computed(() => projects.byID(inbox.project)?.scope === 'local')
+const local = computed(() => projects.byID(inbox.project)?.scope === 'local')
+const readOnly = computed(() => local.value && !isShared(projects.byID(inbox.project)))
 
 const bubbles = computed<Bubble[]>(() => {
   const self = app.self
@@ -49,7 +53,7 @@ const bubbles = computed<Bubble[]>(() => {
     if (m.kind === 'chat_members') {
       const names = { names: (m.participants || []).join(', ') }
       return {
-        m, event: true, out: false, cont: false, cls: 'msg-event', who: '', icon: '', fyi: '', quote: '', note: '', tick: null, canReply: false,
+        m, event: true, out: false, cont: false, cls: 'msg-event', who: '', icon: '', model: '', seats: [], fyi: '', quote: '', note: '', tick: null, canReply: false,
         author: m.from === self ? fmt("inbox.event.members_self", names) : fmt("inbox.event.members", { ...names, name: authorName(m.from, self) }),
       }
     }
@@ -61,20 +65,24 @@ const bubbles = computed<Bubble[]>(() => {
         ? (inProject ? ["inbox.event.archive", "inbox.event.archive_self"] : ["inbox.event.close", "inbox.event.close_self"])
         : (inProject && info?.prev ? ["inbox.event.reopen", "inbox.event.reopen_self"] : ["inbox.event.open", "inbox.event.open_self"])
       return {
-        m, event: true, out: false, cont: false, cls: 'msg-event', who: '', icon: '', fyi: '', quote: '', note: '', tick: null, canReply: false,
+        m, event: true, out: false, cont: false, cls: 'msg-event', who: '', icon: '', model: '', seats: [], fyi: '', quote: '', note: '', tick: null, canReply: false,
         author: m.from === self ? t(own) : fmt(key, { name: authorName(m.from, self) }),
       }
     }
     const agent = isAgent(m)
     const out = m.direction === 'out'
-    const cont = continues(msgs[i - 1], m)
+    // A local chat's agents show their model, so another one starts a new head.
+    const model = local.value ? modelText(m) : ''
+    const cont = continues(msgs[i - 1], m) && (!local.value || modelText(msgs[i - 1]) === model)
     const parent = m.reply_to ? byID.get(m.reply_to) : undefined
     // Whom a group message asks; in a chat of two it is always the other side.
     const asks = (m.responders || []).filter((name) => name !== m.from)
     const names = asks.length && others(info, self).length > 1 ? asks.map((n) => genitiveName(n, self)) : []
-    // The local agents (seats) it asks, by their labels.
+    // The local agents (seats) it asks, by their labels; the node reports how it
+    // reached each (seat_delivery), else nothing is said of its delivery.
+    const reached = (local.value && m.seat_delivery) || []
     const seats = projects.seats[inbox.project] || []
-    for (const id of m.ask_seats || []) names.push(m.from + ' · ' + (seats.find((s) => s.id === id)?.label || t("inbox.seats.agent")))
+    for (const id of m.ask_seats || []) if (!reached.some((d) => d.seat === id)) names.push(m.from + ' · ' + (seats.find((s) => s.id === id)?.label || t("inbox.seats.agent")))
     const tick = messageTick(m, info)
     return {
       m, event: false, out, cont,
@@ -84,6 +92,7 @@ const bubbles = computed<Bubble[]>(() => {
       who: whoColor(m.from, projects.colorOf(inbox.project, m.from)),
       icon: agent ? 'agent' : 'human',
       author: authorTitle(m, projects.displayOf(inbox.project, m.from)),
+      model, seats: reached,
       // A person's own message the local agent has not seen yet: it gets it as
       // information, not as a request.
       // An unread reply whose session ended waits for a person (needs_human).
@@ -93,7 +102,7 @@ const bubbles = computed<Bubble[]>(() => {
       tick,
       // Own messages get no reply button: a reference to oneself asks nobody;
       // a local agent's message does (the reply asks that agent).
-      // A local Claude/Codex chat is read-only for a person.
+      // The agents' private local chat is read-only for a person.
       canReply: !!info && !info.legacy && !info.closed && !readOnly.value && (!out || !!m.agent?.seat),
     }
   })
@@ -218,6 +227,10 @@ watch(source, () => {
               >
                 <div class="msg-head">
                   <strong class="msg-author">{{ b.author }}</strong>
+                  <span
+                    v-if="b.model"
+                    class="msg-model"
+                  >{{ b.model }}</span>
                   <UIcon
                     :name="icon(b.icon)"
                     class="msg-icon"
@@ -280,6 +293,23 @@ watch(source, () => {
                     {{ t("inbox.reply") }}
                   </button>
                 </div>
+                <ul
+                  v-if="b.seats.length"
+                  class="msg-seats"
+                >
+                  <li
+                    v-for="d in b.seats"
+                    :key="d.seat"
+                    :class="d.state"
+                    :data-seat-delivery="d.seat"
+                  >
+                    <UIcon
+                      :name="icon(d.state === 'failed' ? 'held' : d.state)"
+                      class="msg-tick-icon"
+                    />
+                    <span>{{ d.label }}: {{ t('inbox.seats.' + d.state) }}{{ d.reason ? ' — ' + d.reason : '' }}</span>
+                  </li>
+                </ul>
               </template>
             </UChatMessage>
           </template>

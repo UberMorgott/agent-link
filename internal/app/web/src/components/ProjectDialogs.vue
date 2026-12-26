@@ -5,6 +5,7 @@ import UInput from '@nuxt/ui/components/Input.vue'
 import UModal from '@nuxt/ui/components/Modal.vue'
 import AutonomySettings from '@/components/AutonomySettings.vue'
 import { pickFolder } from '@/lib/folders'
+import { seatStatusText } from '@/lib/agents'
 import { icon } from '@/lib/icons'
 import { navigate, openChat, openProject } from '@/lib/nav'
 import { authorName, projectTitle, when } from '@/lib/chat'
@@ -179,7 +180,7 @@ function saveFolder() {
   })
 }
 
-// --- this member's local agents (seats): Claude Code and Codex ---
+// --- this member's local agents (seats): Claude Code, Codex and Gemini ---
 
 const agentsOpen = openFor('agents')
 const autonomyOpen = openFor('autonomy')
@@ -191,7 +192,7 @@ watch(() => [projects.dialog, projects.dialogProject] as const, ([kind, pid]) =>
 const seatsLocal = computed(() => view.value?.scope === 'local')
 const seatRows = computed(() => (projects.seats[projects.dialogProject] || []).map((s) => ({
   ...s,
-  statusText: t('project.agents.status.' + s.status),
+  statusText: seatStatusText(s),
   pendingText: s.pending?.length ? fmt("project.agents.pending", { n: s.pending.length }) : '',
 })))
 function seat(action: 'add' | 'start' | 'stop' | 'remove', arg: string) {
@@ -381,7 +382,7 @@ function leave() {
               >{{ s.error }}</span>
             </span>
             <UButton
-              v-if="seatsLocal && (s.status === 'stopped' || s.error || !s.session_id)"
+              v-if="seatsLocal && (s.status === 'stopped' || (!s.joined && (s.error || !s.session_id)))"
               :id="'seat_start_' + s.id"
               :label="t('project.agents.start')"
               size="xs"
@@ -431,6 +432,14 @@ function leave() {
             variant="outline"
             :disabled="busy"
             @click="seat('add', 'codex')"
+          />
+          <UButton
+            id="seat_add_agy"
+            :label="t('project.agents.add_agy')"
+            color="neutral"
+            variant="outline"
+            :disabled="busy"
+            @click="seat('add', 'agy')"
           />
         </span>
         <p

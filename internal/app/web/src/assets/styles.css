@@ -289,6 +289,7 @@
   .msg.out .msg-bubble { background: color-mix(in srgb, var(--bubble) 17%, var(--app-bg)); }
   :root.dark .msg .msg-bubble { background: color-mix(in srgb, var(--bubble) 13%, var(--app-bg)); }
   :root.dark .msg.out .msg-bubble { background: color-mix(in srgb, var(--bubble) 21%, var(--app-bg)); }
+  .msg-model { color: var(--app-muted); font-weight: 400; font-size: var(--text-meta); overflow-wrap: anywhere; }
   .msg-fyi { color: var(--app-notice); font-weight: 400; }
   .msg-body {
     margin: 0; white-space: pre-wrap; word-break: break-word;
@@ -305,6 +306,11 @@
   :root.dark .msg { --msg-meta: var(--app-muted); }
   .msg-foot { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.25rem; font-size: var(--text-meta); color: var(--msg-meta); }
   .msg.out .msg-foot { justify-content: flex-end; }
+  /* How a message reached each local agent it is for. */
+  .msg-seats { display: flex; flex-direction: column; gap: 0.15rem; margin-top: 0.25rem; font-size: var(--text-meta); color: var(--msg-meta); }
+  .msg-seats li { display: flex; align-items: flex-start; gap: 0.3rem; overflow-wrap: anywhere; }
+  .msg-seats .msg-tick-icon { flex: none; width: 0.95rem; height: 0.95rem; }
+  .msg-seats .failed { color: var(--app-off); }
   .msg-ticks { display: inline-flex; }
   .msg-ticks .msg-tick-icon { width: 0.95rem; height: 0.95rem; }
   .msg-ticks.read { color: var(--app-accent); }

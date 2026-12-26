@@ -4,11 +4,12 @@
 // reload them (stores/app.ts), which reloads the open chat too.
 import { defineStore } from 'pinia'
 import { useToast, type Toast } from '@nuxt/ui/composables/useToast'
-import { ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { api, chatPath, projectPath } from '@/lib/api'
 import { authorLabel, isUnread, legacyPeerOld, others, preview } from '@/lib/chat'
 import { currentRoute, openChat, openProject } from '@/lib/nav'
 import { confirmAction } from '@/lib/confirm'
+import { isShared } from '@/lib/localChats'
 import { fmt, t } from '@/lib/runtime'
 import { isNarrow } from '@/layout/composables/layout'
 import { useAppStore } from './app'
@@ -201,8 +202,28 @@ export const useInboxStore = defineStore('inbox', () => {
     if (key && !key.endsWith(':')) drafts.value = { ...drafts.value, [key]: composer.value }
   }
 
+  // --- whom a message in a shared local chat asks: its seats, by id ---
+
+  const picks = ref<string[]>([]) // kept while the chat is open
+  const replyPicks = ref<string[]>([]) // for the reply being written
+  const askable = computed(() => (isShared(projects.byID(project.value)) ? projects.seats[project.value] || [] : []))
+  // replySeat: the seat whose message is answered; the node always asks it
+  // (SendRequest), so it cannot be left out.
+  const replySeat = computed(() => askable.value.find((s) => s.id === replyTo.value?.agent?.seat)?.id || '')
+  const askSeats = computed(() => {
+    const chosen = replyTo.value ? replyPicks.value : picks.value
+    return askable.value.map((s) => s.id).filter((id) => id === replySeat.value || chosen.includes(id))
+  })
+  function setAskSeats(ids: string[]) { (replyTo.value ? replyPicks : picks).value = ids }
+  function toggleAskSeat(id: string) {
+    setAskSeats(askSeats.value.includes(id) ? askSeats.value.filter((s) => s !== id) : [...askSeats.value, id])
+  }
+
+  // A reply to an agent starts with that agent alone, any other with the
+  // chat's choice, which is back once the reply is sent or cancelled.
   function setReply(m: ChatMessage | null) {
     replyTo.value = m
+    replyPicks.value = replySeat.value ? [] : [...picks.value]
     if (m) focusComposer.value++
   }
 
@@ -217,6 +238,7 @@ export const useInboxStore = defineStore('inbox', () => {
       hasOlder.value = false
       chat.value = null
       composer.value = drafts.value[next] || ''
+      picks.value = []
       setReply(null)
       sendResult.value = ''
       subtitleError.value = ''
@@ -259,6 +281,7 @@ export const useInboxStore = defineStore('inbox', () => {
     sendResult.value = ''
     try {
       const body: Record<string, unknown> = { chat_id: id, body: sentBody, ask: messageAsk(info) }
+      if (askSeats.value.length) body.ask_seats = askSeats.value
       if (sentReply) body.reply_to = sentReply.id
       if (files.ready.length) body.attachments = files.ready
       const sent = await api<SentMessage>('POST', projectPath(pid, 'send'), body)
@@ -479,7 +502,7 @@ export const useInboxStore = defineStore('inbox', () => {
   return {
     project, selectedChat, selectedMessage, chat, messages, hasOlder, scrollIntent, drafts, composer, replyTo, sendResult,
     subtitleError, sending, closing, focusComposer, reads, starting, startResult,
-    loadChat, loadOlder, saveDraft, setReply, selectChat, canSend, submitMessage,
+    askable, askSeats, replySeat, setAskSeats, toggleAskSeat, loadChat, loadOlder, saveDraft, setReply, selectChat, canSend, submitMessage,
     startChat, openPeer, activeChat, openActive, closeChat, confirmClose, clearChat, confirmClear, membersBusy, setMembers, confirmRemove, processIncomingChats, readOf, unreadCount, openKey,
   }
 })

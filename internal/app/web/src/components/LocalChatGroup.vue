@@ -7,8 +7,8 @@ import type { ProjectView } from '@/types'
 
 // One project of the local chats section: a plain row while it has one chat,
 // else a row that opens and closes the list of its chats (a disclosure:
-// Enter/Space toggle it, ArrowRight opens, ArrowLeft closes). The agents talk
-// among themselves here and a person only reads along: no "⋯" menu.
+// Enter/Space toggle it, ArrowRight opens, ArrowLeft closes). No "⋯" menu:
+// a shared chat's agents open from its composer.
 export interface LocalChatRow {
   p: ProjectView
   name: string
