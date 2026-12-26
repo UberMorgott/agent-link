@@ -1525,3 +1525,55 @@ func TestHookSessionStartStalePluginNotice(t *testing.T) {
 		t.Fatalf("checked %q", asked)
 	}
 }
+
+// A paused message rendered by formatBatch carries its id in AckRequest.Paused
+// per project, so releasing it before accept does not consume the ask.
+func TestHookPausedAckCarriesPausedIDs(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]node.AckRequest{} // project -> AckRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ack" {
+			http.NotFound(w, r)
+			return
+		}
+		var req node.AckRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		got[r.URL.Query().Get("project")] = req
+		mu.Unlock()
+		res := make([]node.AckResult, 0, len(req.IDs))
+		for _, id := range req.IDs {
+			res = append(res, node.AckResult{ID: id, Found: true, WasUnread: true})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+	t.Cleanup(srv.Close)
+
+	env := hookEnv{api: strings.TrimPrefix(srv.URL, "http://"), dir: t.TempDir()}
+	h := hookSession{env: env, st: &hookState{}, sid: "s-1", folder: t.TempDir()}
+	m1 := chatMsg("c1", "KPECTIK", "agent", "normal", true)
+	m1.ID, m1.Project = "m-1", "P1"
+	m2 := chatMsg("c1", "KPECTIK", "agent", "paused-1", true)
+	m2.ID, m2.Project, m2.Paused = "m-2", "P1", true
+	m3 := chatMsg("c2", "KPECTIK", "agent", "paused-2", true)
+	m3.ID, m3.Project, m3.Paused = "m-3", "P2", true
+
+	b := formatBatch(node.UnreadPage{Messages: []node.UnreadMessage{m1, m2, m3}, Total: 3}, h.folder, h.sid, false, false)
+	if !b.paused["m-2"] || !b.paused["m-3"] || b.paused["m-1"] {
+		t.Fatalf("batch paused set: %v", b.paused)
+	}
+	h.accept(b)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if p1 := got["P1"]; !slices.Equal(p1.IDs, []string{"m-1", "m-2"}) || !slices.Equal(p1.Paused, []string{"m-2"}) {
+		t.Fatalf("P1 ack: %+v", p1)
+	}
+	if p2 := got["P2"]; !slices.Equal(p2.IDs, []string{"m-3"}) || !slices.Equal(p2.Paused, []string{"m-3"}) {
+		t.Fatalf("P2 ack: %+v", p2)
+	}
+}

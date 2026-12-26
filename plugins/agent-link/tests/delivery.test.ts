@@ -252,3 +252,21 @@ test('a node that is down is asked again, and a node that holds no request is po
   await w.clock.advance(60_000)
   expect(w.last('POST', '/sessions')?.body).toMatchObject({ heartbeat: true, idle: true, native: true })
 })
+
+test('messages shown as paused carry their paused ids to POST /ack per project', async ($, on) => {
+  const w = world(on, [
+    { id: 'm-1', from: 'peer', body: 'normal', chat_id: 'c-1', asks_you: true, project: 'P1' },
+    { id: 'm-2', from: 'peer', body: 'held-p1', chat_id: 'c-1', asks_you: true, paused: true, project: 'P1' },
+    { id: 'm-3', from: 'peer', body: 'held-p2', chat_id: 'c-2', asks_you: true, paused: true, project: 'P2' },
+  ])
+  await start($, w)
+  await $.turn.start({ text: w.prompts[0] ?? '', turnId: 't-1' })
+  await step($, 't-1', 0)
+
+  const acks = w.of('POST', '/ack')
+  expect(acks).toHaveLength(2)
+  expect(acks[0]?.query).toEqual({ project: 'P1' })
+  expect(acks[0]?.body).toEqual({ ids: ['m-1', 'm-2'], paused: ['m-2'], session_id: SESSION })
+  expect(acks[1]?.query).toEqual({ project: 'P2' })
+  expect(acks[1]?.body).toEqual({ ids: ['m-3'], paused: ['m-3'], session_id: SESSION })
+})

@@ -55,7 +55,7 @@ func TestRenderBatchAndWake(t *testing.T) {
 			t.Errorf("batch lacks %q:\n%s", want, res.Text)
 		}
 	}
-	wantShown := []RenderedMessage{{ID: "m-1"}, {ID: "m-2"}, {ID: "m-3"}, {ID: "m-4", Project: "p-2"}}
+	wantShown := []RenderedMessage{{ID: "m-1"}, {ID: "m-2"}, {ID: "m-3", Paused: true}, {ID: "m-4", Project: "p-2"}}
 	if !slices.Equal(res.Shown, wantShown) || res.Rest != 2 {
 		t.Fatalf("shown %+v rest %d", res.Shown, res.Rest)
 	}

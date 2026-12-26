@@ -15,6 +15,8 @@ export type Delivery = {
   mode: 'wake' | 'append' | 'prompt'
   /** `project|id` of each message (project may be empty). */
   keys: string[]
+  /** `project|id` of messages shown as paused (hop limit). */
+  paused?: string[]
   /** chat id -> the message of it the session works on once it read this. */
   chats: Record<string, string>
   /** The turn that carries it; absent until that turn started. */

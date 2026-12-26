@@ -150,7 +150,7 @@ func (n *Node) pointerFetch(q url.Values, page UnreadPage) (UnreadPage, error) {
 		if failed != nil {
 			return nil, len(batch)
 		}
-		granted, err := n.Deliver(session, ids(batch))
+		granted, err := n.Deliver(session, ids(batch), pausedIDs(batch))
 		if err != nil {
 			failed = err
 			return nil, len(batch)
@@ -251,7 +251,7 @@ func FetchFill(page *UnreadPage, limit int, deliver func(batch []UnreadMessage) 
 // this process the replies to its own messages) are acknowledged at once
 // (Ack), as a hook does with what it injects, and returned. The call also
 // proves the session takes its wakes (wakeProven).
-func (n *Node) Deliver(session string, ids []string) ([]string, error) {
+func (n *Node) Deliver(session string, ids, paused []string) ([]string, error) {
 	var granted []string
 	if len(ids) > 0 {
 		var err error
@@ -259,7 +259,13 @@ func (n *Node) Deliver(session string, ids []string) ([]string, error) {
 			return nil, err
 		}
 		if len(granted) > 0 {
-			if _, err := n.Ack("", AckRequest{IDs: granted, SessionID: session}); err != nil {
+			var grantedPaused []string
+			for _, id := range paused {
+				if slices.Contains(granted, id) {
+					grantedPaused = append(grantedPaused, id)
+				}
+			}
+			if _, err := n.Ack("", AckRequest{IDs: granted, Paused: grantedPaused, SessionID: session}); err != nil {
 				return nil, err // still claimed by it: the next call lists them again
 			}
 			n.log.Info("session fetched its messages", "session", session, "messages", len(granted))
@@ -267,6 +273,16 @@ func (n *Node) Deliver(session string, ids []string) ([]string, error) {
 	}
 	n.wakeProven(session)
 	return granted, nil
+}
+
+func pausedIDs(msgs []UnreadMessage) []string {
+	var out []string
+	for _, m := range msgs {
+		if m.Paused {
+			out = append(out, m.ID)
+		}
+	}
+	return out
 }
 
 // fetchMore is UnreadPage.Note of a fetch that left messages behind; with

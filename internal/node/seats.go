@@ -1426,8 +1426,10 @@ func (n *Node) seatUnclaim(session string, ids []string) {
 // leave its pending messages, their receipts written and their leases acked
 // first: out of the queue means delivered for every reader (dropReadPending
 // makes good a crash in between). It returns the ones that did. An ask the
-// session read while it is paused stays: nobody answered it (Shown).
-func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
+// session read while it is paused stays: nobody answered it (Shown), and one
+// shown as paused (paused) that a person released before this ack stays
+// pending for an actionable delivery.
+func (n *Node) seatAck(session, seat string, ids, paused []string) map[string]bool {
 	st := n.seats
 	st.mu.Lock()
 	var s *Seat
@@ -1448,12 +1450,20 @@ func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 			continue
 		}
 		delete(st.marks, seatKey(s.ID, p.ID))
-		if r, ok := n.chats.message(p.ID); session != "" && ok && n.seatPaused(p, r.Message) && !n.chats.seatReplied(n.cfg.Node, s.ID, p.ID) {
-			s.Pending[i].Shown, shown = true, true
-			if ferr := n.leases.forget(leaseKey(s.ID, p.ID)); ferr != nil {
-				n.log.Warn("save leases", "err", ferr)
+		if r, ok := n.chats.message(p.ID); session != "" && ok && !n.chats.seatReplied(n.cfg.Node, s.ID, p.ID) {
+			if n.seatPaused(p, r.Message) {
+				s.Pending[i].Shown, shown = true, true
+				if ferr := n.leases.forget(leaseKey(s.ID, p.ID)); ferr != nil {
+					n.log.Warn("save leases", "err", ferr)
+				}
+				continue
 			}
-			continue
+			if p.Ask && slices.Contains(paused, p.ID) {
+				if ferr := n.leases.forget(leaseKey(s.ID, p.ID)); ferr != nil {
+					n.log.Warn("save leases", "err", ferr)
+				}
+				continue
+			}
 		}
 		done[p.ID] = true
 	}
@@ -2081,7 +2091,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	}
 	if (err == nil || len(missing) > 0) && len(answered) > 0 {
 		// Acknowledged under the turn's claim: no hook takes them in between.
-		n.seatAck("", seat.ID, ids(answered))
+		n.seatAck("", seat.ID, ids(answered), nil)
 		n.changed("messages")
 	}
 	if err != nil {
@@ -2160,7 +2170,7 @@ func (n *Node) ackReplied(seat string) {
 	}
 	if len(done) > 0 {
 		n.log.Info("asks a seat replied to already are done", "seat", seat, "messages", done)
-		n.seatAck("", seat, done)
+		n.seatAck("", seat, done, nil)
 	}
 }
 

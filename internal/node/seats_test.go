@@ -358,7 +358,7 @@ func TestSeatConversationLoopLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.seatAck("", claude.ID, []string{start.ID})
+	a.seatAck("", claude.ID, []string{start.ID}, nil)
 	a.setSeatRan(claude.ID, "claude-opus-5-5", "") // the turn's agent reported its model
 	q, err := a.SendRequest(SendRequest{ChatID: chat.ID, Body: "codex, what is 2+2?", ReplyTo: start.ID, Seat: claude.ID, AskSeats: []string{"Codex"}})
 	if err != nil {
@@ -381,8 +381,8 @@ func TestSeatConversationLoopLimit(t *testing.T) {
 	if ans.AutoDepth != 2 || ans.RootID != start.ID {
 		t.Fatalf("chain %d %s", ans.AutoDepth, ans.RootID)
 	}
-	a.seatAck("", claude.ID, []string{ans.ID})
-	a.seatAck("", codex.ID, []string{q.ID})
+	a.seatAck("", claude.ID, []string{ans.ID}, nil)
+	a.seatAck("", codex.ID, []string{q.ID}, nil)
 	// Ping-pong until the chain passes MaxAutoDepth.
 	prev, from, to := ans, codex, claude
 	for prev.AutoDepth <= MaxAutoDepth {
@@ -391,7 +391,7 @@ func TestSeatConversationLoopLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a.seatAck("", from.ID, []string{prev.ID})
+		a.seatAck("", from.ID, []string{prev.ID}, nil)
 		prev = next
 	}
 	target := seatByLabel(t, a, to.Label)
@@ -934,7 +934,7 @@ func TestSeatAskPastHopLimitIsVisiblyHeld(t *testing.T) {
 	// Only the held ask stays pending: the earlier hops were answered.
 	for _, s := range a.Seats() {
 		ids := slices.DeleteFunc(pendingIDs(s), func(id string) bool { return id == prev.ID })
-		a.seatAck("", s.ID, ids)
+		a.seatAck("", s.ID, ids, nil)
 	}
 	turns := func() int {
 		c := 0

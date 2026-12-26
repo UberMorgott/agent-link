@@ -93,13 +93,13 @@ type UnreadPage = { messages: Unread[]; total: number }
 type Rendered = {
   text: string
   notice?: string
-  shown: { id: string; project?: string }[]
+  shown: { id: string; project?: string; paused?: boolean }[]
   chats?: Record<string, string>
 }
 /** node.AckResult. */
 type Acked = { id: string; assigned?: string; note?: string }
 /** What one delivery hands over. */
-type Taken = { text: string; notice: string; keys: string[]; chats: Record<string, string> }
+type Taken = { text: string; notice: string; keys: string[]; paused: string[]; chats: Record<string, string> }
 
 /**
  * What the module holds while it runs. `$.state` keeps a copy (save*), read
@@ -353,11 +353,22 @@ async function release($: Engine, link: Link, keys: readonly string[]): Promise<
 }
 
 /** POST /ack per project; undefined when the node did not take every one. */
-async function ack($: Engine, link: Link, keys: readonly string[]): Promise<Acked[] | undefined> {
+async function ack(
+  $: Engine,
+  link: Link,
+  keys: readonly string[],
+  paused: readonly string[] = [],
+): Promise<Acked[] | undefined> {
   const out: Acked[] = []
+  const pausedByProject = byProject(paused)
   for (const [project, ids] of byProject(keys)) {
+    const pIds = (pausedByProject.get(project) ?? []).filter(id => ids.includes(id))
     const res = parse<Acked[]>(
-      await call($, link.api, 'POST', '/ack', project === '' ? {} : { project }, { ids, session_id: link.sessionId }),
+      await call($, link.api, 'POST', '/ack', project === '' ? {} : { project }, {
+        ids,
+        ...(pIds.length > 0 ? { paused: pIds } : {}),
+        session_id: link.sessionId,
+      }),
     )
     if (res === undefined) return undefined
     out.push(...res)
@@ -419,7 +430,13 @@ async function take(
     link.isGreeted = true
     await saveLink($)
   }
-  return { text: r.text, notice: r.notice ?? '', keys: r.shown.map(keyOf), chats: r.chats ?? {} }
+  return {
+    text: r.text,
+    notice: r.notice ?? '',
+    keys: r.shown.map(keyOf),
+    paused: r.shown.filter(m => m.paused === true).map(keyOf),
+    chats: r.chats ?? {},
+  }
 }
 
 async function drop($: Engine, link: Link, token: string, isGivenBack: boolean): Promise<void> {
@@ -454,7 +471,16 @@ async function wake($: Engine, link: Link, msgs: readonly Unread[], total: numbe
   const token = newToken(now)
   const got = await take($, link, msgs, total, { mode: 'wake', token, now })
   if (got === undefined) return false
-  mem.deliveries.push({ token, mode: 'wake', keys: got.keys, chats: got.chats, claim: 'wake', at: now, claimedAt: now })
+  mem.deliveries.push({
+    token,
+    mode: 'wake',
+    keys: got.keys,
+    ...(got.paused.length > 0 ? { paused: got.paused } : {}),
+    chats: got.chats,
+    claim: 'wake',
+    at: now,
+    claimedAt: now,
+  })
   await saveDeliveries($)
   if (got.notice !== '') $.ui.log(got.notice)
   // Not awaited: it resolves when the turn starts, and the loop goes on.
@@ -468,6 +494,7 @@ async function wake($: Engine, link: Link, msgs: readonly Unread[], total: numbe
  */
 async function nudge($: Engine, link: Link, late: readonly Delivery[], now: number): Promise<void> {
   const keys = late.flatMap(d => d.keys)
+  const paused = late.flatMap(d => d.paused ?? [])
   if (keys.length === 0) return
   const token = newToken(now)
   const words = await render($, link, { mode: 'nudge', token, total: keys.length })
@@ -482,6 +509,7 @@ async function nudge($: Engine, link: Link, late: readonly Delivery[], now: numb
     token,
     mode: 'wake',
     keys,
+    ...(paused.length > 0 ? { paused } : {}),
     chats: Object.assign({}, ...late.map(d => d.chats)) as Record<string, string>,
     claim: 'turn',
     at: now,
@@ -506,6 +534,7 @@ async function append($: Engine, link: Link, msgs: readonly Unread[], total: num
     token: newToken(now),
     mode: 'append',
     keys: got.keys,
+    ...(got.paused.length > 0 ? { paused: got.paused } : {}),
     chats: got.chats,
     claim: 'turn',
     at: now,
@@ -650,7 +679,7 @@ async function ackTurn($: Engine, turnId: string, index: number): Promise<void> 
   const notes: string[] = []
   let isReading = false
   for (const d of carried) {
-    const res = await ack($, link, d.keys)
+    const res = await ack($, link, d.keys, d.paused)
     if (res === undefined) continue // still unread: the node hands them over again
     done.add(d.token)
     const chats = { ...d.chats }
@@ -1018,6 +1047,7 @@ export const register: Register = on => {
             token,
             mode: 'prompt',
             keys: taken.keys,
+            ...(taken.paused.length > 0 ? { paused: taken.paused } : {}),
             chats: taken.chats,
             claim: 'turn',
             at: now,
@@ -1236,7 +1266,7 @@ export const register: Register = on => {
       const page = parse<UnreadPage>(await call($, link.api, 'GET', '/unread', unreadQuery(link, 'agent', now, agentId)))
       if (page === undefined || page.messages.length === 0) return undefined
       const taken = await take($, link, page.messages, page.total, { mode: '', agent: agentId, now })
-      if (taken !== undefined) await ack($, link, taken.keys) // read with this result
+      if (taken !== undefined) await ack($, link, taken.keys, taken.paused) // read with this result
       return taken
     })
     if (got === undefined) return ran
