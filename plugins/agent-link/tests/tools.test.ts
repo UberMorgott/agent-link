@@ -2,7 +2,7 @@ import type { Engine } from 'claude-code/testing'
 import { expect, test } from 'claude-code/testing'
 
 import type { World } from './node'
-import { FOLDER, SESSION, start, TOOL, world } from './node'
+import { FOLDER, inAgent, SESSION, start, TOOL, world } from './node'
 
 /** Calls one of the module's tools: its text, or the error the model reads. */
 async function call($: Engine, name: string, args: Record<string, unknown> = {}): Promise<string> {
@@ -84,6 +84,9 @@ test('unread lists for this session without marking read; ack marks read', async
   const acked = JSON.parse(await call($, 'ack', { ids: ['m-1'] })) as { id: string }[]
   expect(acked.map(a => a.id)).toEqual(['m-1'])
   expect(w.last('POST', '/ack')?.body).toEqual({ ids: ['m-1'], session_id: SESSION })
+  // A subagent reads for itself, not for its session's joined seat.
+  await inAgent($, 'a-1', { tool: `${TOOL}ack`, ids: ['m-3'] })
+  expect(w.last('POST', '/ack')?.body).toEqual({ ids: ['m-3'], session_id: SESSION, agent_id: 'a-1' })
   w.answer.set('/chats/c-1/ack', () => ({ status: 200, body: [] }))
   await call($, 'ack', { ids: ['m-2'], chat: 'c-1', session: 'other', project: 'p-9' })
   expect(w.last('POST', '/chats/c-1/ack')).toMatchObject({ query: { project: 'p-9' }, body: { ids: ['m-2'], session_id: 'other' } })
@@ -158,11 +161,13 @@ test('discuss asks a local agent and waits for its answer, as many held requests
     topic: 'plan',
     temporary: false,
     shared: true,
+    wait: '600s',
   })
   // gemini is the alias of the provider agy.
   for (const name of ['gemini', 'agy']) {
     await call($, 'discuss', { with: name, body: 'q', async: true })
     expect(w.last('POST', '/discuss')?.body).toMatchObject({ provider: 'agy' })
+    expect(w.last('POST', '/discuss')?.body).not.toHaveProperty('wait')
   }
   // Each request is held a short while by the node; the wait is three of them.
   expect(w.of('GET', '/discuss/reply')).toHaveLength(3)

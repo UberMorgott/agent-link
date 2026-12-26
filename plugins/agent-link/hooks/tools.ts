@@ -215,6 +215,8 @@ async function discuss(n: NodeApi, c: Caller, e: Args): Promise<ToolAnswer> {
     temporary: e.temporary === true,
     ...(untilDone ? { until_done: true } : {}),
     shared: e.shared === true,
+    // The node knows from the question on that this session waits for it.
+    ...(e.async === true ? {} : { wait: `${Math.ceil(wait / 1000)}s` }),
   })
   const r = parse<Discussed>(asked)
   if (r === undefined) return { error: errorOf(asked, c.link.api) }
@@ -312,6 +314,7 @@ export async function serve(n: NodeApi, c: Caller, name: string, e: Args): Promi
         await n.call('POST', path, withProject(proj(e.project)), {
           ids,
           ...(session === '' ? {} : { session_id: session }),
+          ...(c.agentId === '' || session === '' ? {} : { agent_id: c.agentId }),
         }),
         api,
       )
