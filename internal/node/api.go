@@ -852,9 +852,9 @@ func FormatChatCursor(lastAt time.Time, id string) string {
 // and cuts to pq.Limit.
 func PaginateChats[T any](items []T, pq ChatPageQuery, key func(T) (time.Time, string)) ChatPage[T] {
 	slices.SortFunc(items, func(x, y T) int {
-		tx, ix := key(x)
-		ty, iy := key(y)
-		return cmp.Or(cmp.Compare(chatCursorNS(ty), chatCursorNS(tx)), strings.Compare(ix, iy))
+		tx, idX := key(x)
+		ty, idY := key(y)
+		return cmp.Or(cmp.Compare(chatCursorNS(ty), chatCursorNS(tx)), strings.Compare(idX, idY))
 	})
 	total := len(items)
 	if pq.HasCursor {

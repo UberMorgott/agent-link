@@ -14,18 +14,14 @@ import (
 func TestFormatUnreadLocalHeaderAndProjectImplicit(t *testing.T) {
 	at := time.Date(2026, 10, 1, 14, 5, 0, 0, time.UTC)
 	base := UnreadMessage{
-		ChatMessage: ChatMessage{
-			Message: Message{
-				ID:         "d0eecb9bdf7290b614d2d45701ea62a4",
-				ChatID:     "0fc3a02bc5d9515f6bf73f9c048db584",
-				From:       "Morgott",
-				AuthorKind: AuthorAgent,
-				Agent:      &AgentRef{Seat: "seat-codex", Label: "Codex", Provider: ProviderCodex},
-				ReplyTo:    "4dd2617d5d197e55c9127f14fa83b3b6",
-				Body:       "check the diff",
-				CreatedAt:  at,
-			},
-		},
+		ID:            "d0eecb9bdf7290b614d2d45701ea62a4",
+		ChatID:        "0fc3a02bc5d9515f6bf73f9c048db584",
+		From:          "Morgott",
+		AuthorKind:    AuthorAgent,
+		Agent:         &AgentRef{Seat: "seat-codex", Label: "Codex", Provider: ProviderCodex},
+		ReplyTo:       "4dd2617d5d197e55c9127f14fa83b3b6",
+		Body:          "check the diff",
+		CreatedAt:     at,
 		AsksYou:       true,
 		Project:       "AFIT2MH3RPDI4GNKGWMZMR4UCY",
 		SeatLabels:    []string{"Claude Code 2", "Codex", "Gemini"},

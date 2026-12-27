@@ -912,12 +912,12 @@ func TestControlChatsCompactAndPagination(t *testing.T) {
 		}
 	}
 	for _, pid := range []string{p1.ID, p2.ID} {
-		pn := a.projects[pid].n
-		ci, err := pn.NewProjectChat(nil)
+		proj := a.projects[pid].n
+		ci, err := proj.NewProjectChat(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pn.SendChat(node.ChatSend{ChatID: ci.ID, Body: bigBody}); err != nil {
+		if _, err := proj.SendChat(node.ChatSend{ChatID: ci.ID, Body: bigBody}); err != nil {
 			t.Fatal(err)
 		}
 	}
