@@ -165,6 +165,15 @@ func TestInviteReusesParticipants(t *testing.T) {
 		t.Fatalf("asked %q", ask)
 	}
 	h.wantCode(t, "/invite", map[string]any{"session_id": "s-9", "source": "claude", "chat": in.Chat, "with": []string{"codex"}, "body": "q"}, http.StatusNotFound, "not_joined")
+	// A chat about to be removed takes no message that would be lost with it.
+	h.app.mu.Lock()
+	if h.app.retiring == nil {
+		h.app.retiring = map[string]bool{}
+	}
+	h.app.retiring[in.Project] = true
+	h.app.mu.Unlock()
+	me["body"] = "three"
+	h.wantCode(t, "/invite", me, http.StatusNotFound, "not_joined")
 }
 
 // A joined session that would wait for its person, its window closed or

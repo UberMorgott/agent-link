@@ -223,15 +223,12 @@ func (a *App) inviteFrom(w http.ResponseWriter, r *http.Request, req inviteReque
 	if p.n != nil {
 		// Hold the binding before anything waits or its node is written to
 		// (discuss); one removed since it was found is no place any more.
-		a.mu.Lock()
-		if c := a.projects[p.pid]; c == nil || c.n != p.n {
-			a.mu.Unlock()
+		unpin, ok := a.pinContext(p.pid, p.n)
+		if !ok {
 			writeAgentError(w, http.StatusNotFound, "not_joined")
 			return
 		}
-		a.discussWaitingLocked(p.pid, 1)
-		a.mu.Unlock()
-		defer a.discussWaiting(p.pid, -1)
+		defer unpin()
 		dl := a.discussLock(p.pid)
 		dl.Lock()
 		defer dl.Unlock()
