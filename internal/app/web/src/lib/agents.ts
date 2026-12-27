@@ -16,7 +16,7 @@ export const AGENT_STATUS_VERSION = '0.6.42'
 // agent's own, and waiting for its subagents or for a free slot.
 export const BUSY_STATES = ['thinking', 'edit', 'command', 'read', 'waiting', 'subagents', 'queued']
 // States of an agent open but doing nothing (a yellow dot).
-const IDLE_STATES = ['idle', 'paused']
+const IDLE_STATES = ['idle']
 // States with no time worth showing (it would be a pause's or an old turn's).
 const TIMELESS = ['paused', 'stopped', 'off', 'needs_human']
 
@@ -39,25 +39,40 @@ export function providerName(provider: string): string {
 }
 
 // seatStatusText: a seat's status; a joined one is a person's open session,
-// which the app never starts, so without contact its messages wait.
+// which the app never starts, so without contact its messages wait. A seat
+// whose last turn failed says when it tries again.
 export function seatStatusText(seat: SeatView): string {
-  const status = t('project.agents.status.' + (seat.joined && seat.status === 'closed' ? 'away' : seat.status))
-  return seat.joined ? t('project.agents.joined') + ' · ' + status : status
+  if (seat.joined) return t('project.agents.joined') + ' · ' + t('project.agents.status.' + (seat.status === 'closed' ? 'away' : seat.status))
+  if (seat.status === 'closed' && Date.parse(seat.retry_at || '') > 0) return fmt('project.agents.status.retry', { at: clock(seat.retry_at) })
+  return t('project.agents.status.' + (waitsForSlot(seat) ? 'queued' : seat.status))
+}
+function waitsForSlot(seat: SeatView): boolean { return seat.status === 'running' && !!seat.turn_queued }
+
+// seatStartable: the owner can start the seat: it is stopped, or the app runs
+// it and it waits for a person, failed or never ran.
+export function seatStartable(seat: SeatView): boolean {
+  return seat.status === 'stopped' || (!seat.joined && (!!seat.error || !seat.session_id || ['needs_human', 'paused'].includes(seat.status)))
 }
 
 // SEAT_STATE is a seat's status as an agent's state (AgentStatus.state).
 const SEAT_STATE: Record<string, string> = {
   running: 'thinking', active: 'thinking', idle: 'idle', closed: 'off', stopped: 'stopped', busy: 'idle', needs_human: 'needs_human', paused: 'paused',
 }
-export function seatState(seat: SeatView): string { return SEAT_STATE[seat.status] || 'idle' }
+export function seatState(seat: SeatView): string { return waitsForSlot(seat) ? 'queued' : SEAT_STATE[seat.status] || 'idle' }
+// seatDoing is what the seat does, in words: a seat is paused by the hop limit
+// alone (the owner's pause is not a seat's status).
+export function seatDoing(seat: SeatView): string {
+  const state = seatState(seat)
+  if (state === 'off' && seat.joined) return t('inbox.agents.unreachable')
+  return t('inbox.agents.doing.' + (state === 'paused' ? 'hop_limit' : state))
+}
 
 // seatWaits: a question to the seat stays queued until a person acts.
 export function seatWaits(seat: SeatView): boolean { return seat.status === 'stopped' || (!!seat.joined && seat.status === 'closed') }
 
 // seatProblem says in two words why a seat may not answer, "" when it will.
 export function seatProblem(seat: SeatView): string {
-  if (seat.joined && seat.status === 'closed') return t('inbox.agents.unreachable')
-  return ['needs_human', 'stopped', 'paused'].includes(seat.status) ? t('inbox.agents.doing.' + seat.status) : ''
+  return (seat.joined && seat.status === 'closed') || ['needs_human', 'stopped', 'paused'].includes(seat.status) ? seatDoing(seat) : ''
 }
 
 // agentName: a seat by its label, a session by its provider; this computer's
@@ -77,10 +92,10 @@ export function agentStateText(agent: AgentStatus): string {
 }
 
 // The row's dot: needs_human (it stands until a person acts), running (green:
-// at work, or its subagents are), idle (yellow: open but doing nothing), off
-// (grey: no session open).
+// at work, or its subagents are), idle (yellow: open but doing nothing),
+// paused, off (grey: no session open).
 export function agentDot(state: string): string {
-  if (state === 'needs_human') return state
+  if (state === 'needs_human' || state === 'paused') return state
   if (BUSY_STATES.includes(state)) return 'running'
   if (IDLE_STATES.includes(state)) return 'idle'
   return 'off'
@@ -103,7 +118,7 @@ function rank(state: string): number {
   if (state === 'needs_human') return 5
   if (state === 'subagents' || state === 'queued') return 3
   if (BUSY_STATES.includes(state)) return 4
-  return IDLE_STATES.includes(state) ? 1 : 0
+  return IDLE_STATES.includes(state) || state === 'paused' ? 1 : 0
 }
 
 // groupAgents puts a member's agents one per name («Мой Claude», «KPECTIK ·
@@ -181,11 +196,12 @@ export function olderPeerNote(name: string): string {
 }
 
 // The toolbar dot: the worst state of all rows — needs_human when any agent
-// needs a person, grey (off) when any has no session open, else yellow (idle)
-// when any is idle, else green.
+// needs a person, paused when any is, grey (off) when any has no session open,
+// else yellow (idle) when any is idle, else green.
 export function worstState(dots: string[]): string {
   if (!dots.length) return 'none'
   if (dots.includes('needs_human')) return 'needs_human'
+  if (dots.includes('paused')) return 'paused'
   if (dots.includes('off')) return 'off'
   if (dots.includes('idle')) return 'idle'
   return 'working'

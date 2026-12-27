@@ -128,7 +128,7 @@ beforeEach(() => {
     'inbox.project_pause.pause': 'Приостановить агентов', 'inbox.project_pause.resume': 'Возобновить',
     'inbox.project_pause.remove': 'Снять паузу проекта', 'inbox.project_pause.global': 'Общая пауза: все агенты приостановлены',
     'inbox.project_pause.banner': 'Агенты проекта на паузе.',
-    'inbox.agents.doing.thinking': 'думает', 'inbox.agents.doing.idle': 'ждёт вопроса', 'inbox.agents.doing.paused': 'на паузе',
+    'inbox.agents.doing.thinking': 'думает', 'inbox.agents.doing.idle': 'ждёт вопроса', 'inbox.agents.doing.paused': 'на паузе', 'inbox.agents.doing.hop_limit': 'пауза (лимит ходов)',
     'inbox.agents.doing.edit': 'пишет код', 'inbox.agents.doing.waiting': 'ждёт ответа', 'inbox.agents.doing.off': 'запустится по вопросу',
     'inbox.agents.doing.command': 'выполняет команду', 'inbox.agents.mine': 'Мой {name}',
     'inbox.agents.subagents.one': '{n} субагент', 'inbox.agents.subagents.few': '{n} субагента', 'inbox.agents.subagents.many': '{n} субагентов',
@@ -460,6 +460,26 @@ describe('the open chat', () => {
     } : project)
     await settle()
     expect(toggle.dataset.state).toBe('working')
+  })
+
+  it('shows hop-limit wording for a paused seat when the project is not paused, and plain pause when it is', async () => {
+    const { projects, inbox } = await openInbox()
+    await inbox.selectChat(P, 'c3', '')
+    projects.seats = { [P]: [{ id: 's1', provider: 'codex', label: 'Codex', status: 'paused', session_id: 'x' }] }
+    projects.list = (projects.list || []).map((project) => project.id === P ? {
+      ...project,
+      members: [{ name: 'local', self: true, online: true, agent: true, agents: [{ provider: 'codex', seat: 'Codex', state: 'paused' }] }],
+    } : project)
+    await settle()
+    await openAgents()
+    expect($('#chat_agents_toggle')!.dataset.state).toBe('paused')
+    expect(text(agentRows('agent')[0]!.querySelector('.agent-state'))).toBe('пауза (лимит ходов)')
+    expect(agentRows('agent')[0]!.className).toContain('paused')
+
+    projects.list = (projects.list || []).map((project) => project.id === P
+      ? { ...project, autonomy: { ...project.autonomy!, stopped: true } } : project)
+    await settle()
+    expect(text(agentRows('agent')[0]!.querySelector('.agent-state'))).toBe('на паузе')
   })
 
   it('lists a member with a nickname once, its job lines covered by its agents', async () => {

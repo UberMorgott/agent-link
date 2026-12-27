@@ -1024,7 +1024,7 @@ func send(ctx context.Context, cfg config.Config, a sendArgs, stdout, stderr io.
 		// send --to continued the chat with that member; stdout stays the id alone.
 		_, _ = fmt.Fprintln(stderr, "chat "+m.ChatID)
 	}
-	if m.HoldReason != "" {
+	if m.HoldReason != "" && m.Note == "" { // else the note says it (node.SendResult)
 		// stdout stays the id alone; nobody answers it automatically.
 		_, _ = fmt.Fprintln(stderr, "held: "+node.HoldNote(m.HoldReason))
 	}

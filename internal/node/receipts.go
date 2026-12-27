@@ -108,6 +108,8 @@ type UnreadMessage struct {
 	AsksYou bool `json:"asks_you,omitempty"`
 	// Paused: past the hop limit (Node.held); shown as information on the next human turn.
 	Paused bool `json:"paused,omitempty"`
+	// HopLimit is the limit a Paused one is past.
+	HopLimit int `json:"hop_limit,omitempty"`
 	// WakeToken (UnreadPage.Woken only): the token of the wake prompt that
 	// carried the message (WakeMarker); only a prompt with it acknowledges it.
 	WakeToken string `json:"wake_token,omitempty"`
@@ -279,7 +281,9 @@ func (n *Node) unreadHeld(folder, session, after string, limit int, held heldPic
 		}
 		um := UnreadMessage{ChatMessage: n.chatMessage(u.chat, u.rec), ReceivedAt: u.rec.ReceivedAt}
 		um.AsksYou = !um.OwnHuman && um.Asks(n.cfg.Node)
-		um.Paused = um.AsksYou && n.held(um.Message)
+		if um.Paused = um.AsksYou && n.held(um.Message); um.Paused {
+			um.HopLimit = n.maxDepth()
+		}
 		um.ForAgent, um.ForAgentType = n.originAgent(u.rec.Message)
 		if held == heldOnly && !um.Paused {
 			continue
@@ -339,7 +343,10 @@ func (n *Node) unreadHeld(folder, session, after string, limit int, held heldPic
 
 // AckRequest is the body of POST /chats/{id}/ack and POST /ack.
 type AckRequest struct {
-	IDs       []string `json:"ids"`
+	IDs []string `json:"ids"`
+	// Paused are ids the session saw as paused (hop limit): if a person
+	// released one before this ack, it stays pending for an actionable delivery.
+	Paused    []string `json:"paused,omitempty"`
 	SessionID string   `json:"session_id,omitempty"` // the reading session, if registered
 	// AgentID is the subagent of SessionID that reads: it never acknowledges what
 	// waits for the session's joined seat.
@@ -374,6 +381,9 @@ func (n *Node) Ack(chat string, req AckRequest) ([]AckResult, error) {
 	if len(req.IDs) > 1000 {
 		return nil, fmt.Errorf("%w: at most 1000 ids", ErrBadRequest)
 	}
+	if len(req.Paused) > 1000 {
+		return nil, fmt.Errorf("%w: at most 1000 paused ids", ErrBadRequest)
+	}
 	if chat != "" {
 		if _, ok := n.chats.get(chat); !ok {
 			return nil, fmt.Errorf("%w %s", ErrUnknownChat, chat)
@@ -391,7 +401,7 @@ func (n *Node) Ack(chat string, req AckRequest) ([]AckResult, error) {
 	sub := req.AgentID != "" && n.JoinedSeat(req.SessionID) != ""
 	var seat map[string]bool
 	if !sub {
-		seat = n.seatAck(req.SessionID, "", req.IDs)
+		seat = n.seatAck(req.SessionID, "", req.IDs, req.Paused)
 	}
 	for _, id := range req.IDs {
 		res := AckResult{ID: id}

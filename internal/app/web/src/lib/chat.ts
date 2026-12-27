@@ -487,8 +487,15 @@ export function legacyPeerOld(info: ChatInfo): boolean {
   return (info.members || []).some((m) => !m.self && m.connected && !m.compatible)
 }
 
-// unread: the chat's last message came in after the read cursor, and the chat
-// is not the one on screen.
-export function isUnread(chat: ChatInfo, open: boolean, read: number): boolean {
-  return Boolean(chat.last_message && chat.last_message.direction === 'in' && !open && (chat.last_seq || 0) > read)
+// isNews: the chat's last message is one the person has to notice (its badge
+// and its toast): it came in, or a local agent wrote it in a shared local chat
+// (shared: isShared of its project), where every message is this node's own.
+export function isNews(chat: ChatInfo, shared: boolean): boolean {
+  const last = chat.last_message
+  return !!last && (last.direction === 'in' || (shared && isAgent(last)))
+}
+
+// unread: the chat has news after the read cursor, and is not the one on screen.
+export function isUnread(chat: ChatInfo, open: boolean, read: number, shared: boolean): boolean {
+  return isNews(chat, shared) && !open && (chat.last_seq || 0) > read
 }

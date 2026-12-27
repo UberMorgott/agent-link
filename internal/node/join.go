@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/UberMorgott/agent-link/internal/humantime"
 )
 
 // Joined seats: an open session of a person (Claude Code, Codex, Gemini) that
@@ -370,6 +372,8 @@ type SeatDelivery struct {
 	Label  string `json:"label"`
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
+	// Paused: it waits for a person, past the hop limit (seatPaused).
+	Paused bool `json:"paused,omitempty"`
 }
 
 // seatDelivery is the delivery of r to the seats it asks. A seat with neither
@@ -395,8 +399,8 @@ func (n *Node) seatDelivery(r chatRecord) []SeatDelivery {
 }
 
 // SendResult is the answer to POST /send: the message, how it reaches the
-// local agents it goes to, and a Note when it goes to none of them or is not
-// in the agents' language (LanguageNote).
+// local agents it goes to, and a Note when it is held (HoldReason), goes to
+// none of them or is not in the agents' language (LanguageNote).
 type SendResult struct {
 	Message
 	SeatDelivery []SeatDelivery `json:"seat_delivery,omitempty"`
@@ -419,6 +423,9 @@ func (n *Node) SendResult(m Message) (res SendResult) {
 	}
 	defer func() { res.SeatDelivery = forAgent(res.SeatDelivery) }()
 	res.Note = n.LanguageNote(m)
+	if m.HoldReason != "" {
+		res.Note = strings.TrimSuffix(n.HoldNote(m.HoldReason)+"; "+res.Note, "; ")
+	}
 	res.SeatDelivery = n.seatDelivery(r)
 	author := n.repliedSeat(m.ReplyTo) // informed by a reply (deliverToSeats)
 	if author != "" && !slices.Contains(m.AskSeats, author) {
@@ -466,7 +473,10 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 	l, _ := n.leases.get(leaseKey(seat, m.ID))
 	switch {
 	case l.Failed || c.needsHuman():
-		d.State, d.Reason = SeatDeliveryFailed, whyExhausted
+		d.State, d.Reason = SeatDeliveryFailed, whyHuman
+		if c.Joined { // nothing to start: its session takes it itself
+			d.Reason = whyExhausted
+		}
 		if failure != "" {
 			d.Reason += ": " + failure
 		}
@@ -475,19 +485,24 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 	case n.Stopped():
 		d.Reason = whyPaused
 	case n.seatPaused(p, m):
-		d.Reason = HoldText(HoldAutoLimit)
+		d.Paused, d.Reason = true, HoldText(HoldAutoLimit)+limitSuffix(n.maxDepth())
 	case c.Joined:
 		d.Reason = n.joinedReason(c.SessionID)
+		if l.State == LeaseRetry && l.Reason == "wake_failed" && (d.Reason == whyPerson || d.Reason == nudgeWaits) {
+			d.Reason = whyWake
+		}
 	case queued:
 		d.Reason = whySlot
-	case running:
+	case running && (l.State == LeaseLeased || l.State == LeaseRunning):
 		d.Reason = whyRunning
+	case running:
+		d.Reason = whyOther
 	case busy && c.Provider == ProviderAgy && errors.Is(agyPresence(agyHome(), c.SessionID), errAgyUnsure):
 		d.Reason = whyUnsure
 	case busy:
 		d.Reason = whyOpen
 	case !c.RetryAt.IsZero():
-		d.Reason = whyRetry
+		d.Reason = whyRetry + " " + humantime.Format(c.RetryAt)
 	default:
 		d.Reason = whyStarting
 	}

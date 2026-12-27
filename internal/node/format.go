@@ -53,7 +53,7 @@ func formatUnread(m UnreadMessage, mcp bool) string {
 	case m.Assigned == "worker":
 		b.WriteString("This node's worker handles it: do not reply.\n")
 	case m.Paused:
-		b.WriteString("Auto-chain hop limit reached: information only, no reply needed.\n")
+		fmt.Fprintf(&b, "Asked you, paused by the auto-hop limit%s: waits for a person, do not reply.\n", limitSuffix(m.HopLimit))
 	case m.AsksYou:
 		b.WriteString("Asks you: reply.\n")
 	default:

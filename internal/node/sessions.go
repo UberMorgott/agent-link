@@ -165,11 +165,13 @@ type Session struct {
 	NativeSeen time.Time `json:"native_seen,omitzero"`
 	// Model, Terminal and TerminalPID: as in SessionRequest. Nudged are the
 	// messages the node nudged the session for (nudge.go), at most
-	// capNotedMax: none is nudged for twice.
+	// capNotedMax: none is nudged for twice. LogonID is the OS logon session
+	// that registered this session (no wall-clock math on reload).
 	Model       string   `json:"model,omitempty"`
 	Terminal    string   `json:"terminal,omitempty"`
 	TerminalPID int      `json:"terminal_pid,omitempty"`
 	Nudged      []string `json:"nudged,omitempty"`
+	LogonID     string   `json:"logon_id,omitempty"`
 }
 
 // maxSessionAgents bounds SessionRequest.Agents.
@@ -192,7 +194,7 @@ func (s Session) liveAgents(now time.Time) []string {
 func (s Session) LiveAgents(now time.Time) []string { return s.liveAgents(now) }
 
 func (s Session) live(now time.Time) bool {
-	return now.Sub(s.LastSeen) < time.Duration(s.TTLSec)*time.Second
+	return s.TTLSec > 0 && now.Sub(s.LastSeen) < time.Duration(s.TTLSec)*time.Second
 }
 
 // activeAt is when the session was last active (LastActive; LastSeen for a
@@ -358,6 +360,20 @@ type PinSessionRequest struct {
 	SessionID string `json:"session_id"`
 }
 
+// currentLogonID identifies the current OS logon session ("": unknown; tests replace it).
+var currentLogonID = systemLogonID
+
+// logonUnknown marks a registration whose OS logon ID could not be queried,
+// keeping it distinct from legacy records (LogonID == "") that use bootTime.
+const logonUnknown = "unknown"
+
+// bootTime is when this machine started; zero: unknown (legacy fallback; a test sets it).
+var bootTime = systemBoot
+
+// bootSlack: bootTime counts back from the present clock; one corrected by
+// less than this since the boot ends no session of this boot.
+const bootSlack = 30 * time.Second
+
 func openSessions(dir string) (*sessionRegistry, error) {
 	r := &sessionRegistry{path: filepath.Join(dir, "sessions.json"), sessions: map[string]*Session{}, last: map[string]ActivityState{},
 		on: map[string]map[string]string{}, claims: map[string]hold{}, inbox: map[string]inboxAddr{},
@@ -370,8 +386,20 @@ func openSessions(dir string) (*sessionRegistry, error) {
 	if err := readJSON(r.path, &list); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	logon := currentLogonID()
+	boot := bootTime()
 	for _, s := range list {
 		s.Inbox = false // its address was in memory only
+		switch {
+		case s.LogonID == logonUnknown:
+			// Registered when OS logon ID was unavailable: keep live, do not fall back to bootTime.
+		case s.LogonID != "":
+			if logon != "" && s.LogonID != logon {
+				s.TTLSec = 0 // its process ended with the last logon: out of contact until its next event
+			}
+		case !boot.IsZero() && s.LastSeen.Before(boot.Add(-bootSlack)):
+			s.TTLSec = 0 // legacy record without logon_id: its process ended with the last boot
+		}
 		r.sessions[s.SessionID] = &s
 	}
 	if err := readJSON(r.recentPath, &r.recent); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -586,6 +614,7 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		n.sessionNative(req.SessionID)
 	}
 	now := time.Now().UTC()
+	logon := currentLogonID()
 	r := n.sess
 	r.mu.Lock()
 	s := r.sessions[req.SessionID]
@@ -596,6 +625,11 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		// registration keeps it live and changes nothing (no inbox, no idle
 		// state, no subagents of theirs) but the model, which only they see.
 		s.LastSeen, s.Model = now, cmp.Or(req.Model, s.Model)
+		if logon != "" {
+			s.LogonID = logon
+		} else if s.LogonID == "" {
+			s.LogonID = logonUnknown
+		}
 		err := r.saveLocked(now)
 		out := r.withPrimaryLocked(*s, now)
 		r.mu.Unlock()
@@ -624,6 +658,11 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 	seen := s.LastSeen // before this registration
 	s.Guest = guest
 	s.Provider, s.Folder, s.Area, s.Wake, s.TTLSec, s.LastSeen = req.Provider, filepath.Clean(req.Folder), area, req.Wake, ttl, now
+	if logon != "" {
+		s.LogonID = logon
+	} else if s.LogonID == "" {
+		s.LogonID = logonUnknown
+	}
 	switch {
 	case !req.Heartbeat:
 		s.LastActive = now

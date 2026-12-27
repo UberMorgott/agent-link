@@ -16,7 +16,7 @@ import {
   activityLines, keepLastKnown, authorLabel, authorName, authorTitle, chatName, chatSessionList, clock, legacyPeerOld, others, preview,
   seatName, when, whoColor, type ActivityLine,
 } from '@/lib/chat'
-import { activityDot, agentDot, agentTime, countsText, duration, groupAgents, groupStateText, olderPeerNote, olderPeerRow, seatProblem, seatState, seatStatusText, seatWaits, worstState } from '@/lib/agents'
+import { activityDot, agentDot, agentTime, countsText, duration, groupAgents, groupStateText, olderPeerNote, olderPeerRow, seatDoing, seatProblem, seatState, seatStatusText, seatWaits, worstState } from '@/lib/agents'
 import { navigate, openProject } from '@/lib/nav'
 import { fmt, t } from '@/lib/runtime'
 import { pastedFiles } from '@/lib/attachments'
@@ -162,8 +162,9 @@ interface AgentRow {
 }
 const agentRows = computed<AgentRow[]>(() => {
   const rows: AgentRow[] = []
-  // A joined session out of contact is never started by a question.
+  // A joined session out of contact is never started by a question; a seat paused by itself hit the hop limit.
   const joined = new Set(seatList.value.filter((s) => s.joined).map((s) => s.label))
+  const hopPaused = new Set(seatList.value.filter((s) => s.status === 'paused').map((s) => s.label))
   const covered = new Set<string>()
   const who = (name: string) => whoColor(name, projects.colorOf(pid.value, name))
   for (const member of [...agentMembers.value].sort((a, b) => Number(b.self) - Number(a.self))) {
@@ -173,17 +174,23 @@ const agentRows = computed<AgentRow[]>(() => {
     const agents = paused.value && member.self ? member.agents.map((a) => ({ ...a, state: 'paused' })) : member.agents
     for (const g of groupAgents(agents, member.name, member.self)) {
       const { time, title } = agentTime(g.agent, now.value)
+      const seat = g.agent.seat || ''
+      const state = member.self && g.agent.state === 'off' && joined.has(seat) ? t('inbox.agents.unreachable')
+        : member.self && !paused.value && g.agent.state === 'paused' && hopPaused.has(seat) ? t('inbox.agents.doing.hop_limit')
+        : groupStateText(g)
       rows.push({
         key: 'agent\n' + member.key + '\n' + g.name, kind: 'agent', dot: agentDot(g.agent.state), name: g.name,
-        state: g.agent.state === 'off' && joined.has(g.agent.seat || '') ? t('inbox.agents.unreachable') : groupStateText(g), time, title, who: member.self ? undefined : who(member.key),
+        state, time, title, who: member.self ? undefined : who(member.key),
       })
     }
   }
   const self = agentMembers.value.find((member) => member.self)
   if (!self?.agents) {
     for (const seat of seatList.value) {
-      const state = paused.value ? 'paused' : seatState(seat)
-      rows.push({ key: 'seat\n' + seat.id, kind: 'seat', dot: agentDot(state), name: seat.label, state: t(state === 'off' && seat.joined ? 'inbox.agents.unreachable' : 'inbox.agents.doing.' + state) })
+      rows.push({
+        key: 'seat\n' + seat.id, kind: 'seat', dot: agentDot(paused.value ? 'paused' : seatState(seat)), name: seat.label,
+        state: paused.value ? t('inbox.agents.doing.paused') : seatDoing(seat),
+      })
     }
   }
   // A job line (its key starts with the member) is an agent at work; the

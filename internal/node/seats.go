@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,7 +43,8 @@ import (
 //   - Agents asking each other form an automatic chain like any other
 //     (inheritChain; a seat's message continues the one it was asked by):
 //     past MaxAutoDepth a request waits for a person (Paused), so two seats
-//     never talk forever.
+//     never talk forever. It is unanswered work: a person's reply in its chain
+//     or the owner's Start lets it run (releasePaused).
 //   - The setup turn of a new seat (its introduction alone) posts nothing: the
 //     node refuses its sends (senderAgent).
 //   - Stop ends a running turn and holds the seat's messages; Start resumes.
@@ -106,6 +108,11 @@ type SeatPending struct {
 	ID  string    `json:"id"`
 	Ask bool      `json:"ask,omitempty"`
 	At  time.Time `json:"at"`
+	// Released: a person let this ask run past the hop limit (releasePaused).
+	Released bool `json:"released,omitempty"`
+	// Shown: the seat's session read the ask while it was paused: not listed to
+	// it again until it may answer.
+	Shown bool `json:"shown,omitempty"`
 }
 
 // SeatView is a seat as the app shows it.
@@ -494,6 +501,48 @@ func (n *Node) StartSeat(id string, open bool) (SeatView, error) {
 	}
 	n.changed("seats")
 	return n.seatView(id)
+}
+
+// ResumeSeat is StartSeat by the owner's own hand: the seat's asks paused past
+// the hop limit run too.
+func (n *Node) ResumeSeat(id string, open bool) (SeatView, error) {
+	n.releasePaused([]string{id}, func(Message) bool { return true })
+	return n.StartSeat(id, open)
+}
+
+// releasePaused lets the asks of seats paused past the hop limit (seatPaused)
+// run, those of accepts: they stay pending, each marked for good
+// (SeatPending.Released).
+func (n *Node) releasePaused(seats []string, of func(Message) bool) {
+	st := n.seats
+	released := 0
+	var err error
+	st.mu.Lock()
+	for _, id := range seats {
+		s := st.getLocked(id)
+		if s == nil {
+			continue
+		}
+		s.Pending = slices.Clone(s.Pending)
+		for i, p := range s.Pending {
+			if r, ok := n.chats.message(p.ID); ok && n.seatPaused(p, r.Message) && of(r.Message) {
+				s.Pending[i].Released = true
+				released++
+			}
+		}
+	}
+	if released > 0 {
+		err = st.saveLocked()
+	}
+	st.mu.Unlock()
+	if err != nil {
+		n.log.Warn("save seats; saved again later", "err", err)
+	}
+	if released > 0 {
+		n.log.Info("a person released asks past the hop limit", "seats", seats, "messages", released)
+		n.changed("seats")
+		n.changed("messages")
+	}
 }
 
 // StopSeat stops seat id: its running turn ends, its messages wait (StartSeat).
@@ -996,7 +1045,7 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	s := st.getLocked(seat)
-	if s == nil || st.run[s.ID] != nil || s.RetryAt.IsZero() && !failed {
+	if s == nil || st.run[s.ID] != nil || s.RetryAt.IsZero() && !failed && !s.needsHuman() {
 		return SeatAskState{}
 	}
 	out := SeatAskState{Error: st.errs[s.ID]}
@@ -1052,6 +1101,19 @@ func (n *Node) deliverToSeats(m Message, sender string) error {
 	abandoned := m.Agent != nil && m.Agent.Seat != "" && n.chats.abandoned(m.ReplyTo)
 	if s := n.repliedSeat(m.ReplyTo); s != "" && s != sender && !slices.Contains(m.AskSeats, s) && !abandoned {
 		list = append(list, seatTo{s, false})
+	}
+	if r, ok := n.chats.message(m.ReplyTo); ok && m.AuthorKind == AuthorHuman {
+		// A person's own message starts a new chain: the one it answers in is its parent's.
+		root := chainRoot(r.Message)
+		var to []string
+		for _, t := range list {
+			if t.ask {
+				to = append(to, t.seat)
+			}
+		}
+		if len(to) > 0 {
+			n.releasePaused(to, func(p Message) bool { return p.ChatID == m.ChatID && chainRoot(p) == root })
+		}
 	}
 	_, err := n.queueSeats(m.ID, list)
 	return err
@@ -1176,8 +1238,14 @@ func (n *Node) queueSeats(id string, list []seatTo) (queued bool, err error) {
 }
 
 // seatPaused reports whether a seat's pending message waits for a person: it
-// asks, past the hop limit (MaxAutoDepth unless the project sets another).
-func (n *Node) seatPaused(p SeatPending, m Message) bool { return p.Ask && n.overDepth(m) }
+// asks, past the hop limit (MaxAutoDepth unless the project sets another), and
+// no person released it (releasePaused).
+func (n *Node) seatPaused(p SeatPending, m Message) bool {
+	return p.Ask && !p.Released && n.overDepth(m)
+}
+
+// chainRoot is the first message of m's automatic chain.
+func chainRoot(m Message) string { return cmp.Or(m.RootID, m.ID) }
 
 // seatUnread is the unread messages of the seat of live session sid (as
 // unreadFor lists them): the ones its wake prompt carries apart (woken).
@@ -1196,7 +1264,7 @@ func (n *Node) seatUnread(sid string, filter bool, area string, actionable bool)
 	st.mu.Unlock()
 	for _, p := range pend {
 		um, chatArea, ok := n.seatMessage(seat, p)
-		if !ok || (filter && n.localArea(chatArea) != area) || (actionable && um.Paused) {
+		if !ok || (filter && n.localArea(chatArea) != area) || (um.Paused && (actionable || p.Shown)) {
 			continue
 		}
 		if running && um.AsksYou {
@@ -1229,7 +1297,9 @@ func (n *Node) seatMessage(seat string, p SeatPending) (UnreadMessage, string, b
 	}
 	um := UnreadMessage{ChatMessage: n.chatMessage(c, rec), ReceivedAt: p.At, ForSeat: seat}
 	um.Direction, um.Unread, um.OwnHuman, um.Delivery, um.SeatDelivery = "in", true, false, nil, nil
-	um.Paused = n.seatPaused(p, rec.Message)
+	if um.Paused = n.seatPaused(p, rec.Message); um.Paused {
+		um.HopLimit = n.maxDepth()
+	}
 	um.AsksYou = p.Ask && !um.Paused
 	n.materialize(&um.Message, c.Area)
 	return um, c.Area, true
@@ -1355,8 +1425,11 @@ func (n *Node) seatUnclaim(session string, ids []string) {
 // seatAck acknowledges ids for the seat of session (or seat, when set): they
 // leave its pending messages, their receipts written and their leases acked
 // first: out of the queue means delivered for every reader (dropReadPending
-// makes good a crash in between). It returns the ones that did.
-func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
+// makes good a crash in between). It returns the ones that did. An ask the
+// session read while it is paused stays: nobody answered it (Shown), and one
+// shown as paused (paused) that a person released before this ack stays
+// pending for an actionable delivery.
+func (n *Node) seatAck(session, seat string, ids, paused []string) map[string]bool {
 	st := n.seats
 	st.mu.Lock()
 	var s *Seat
@@ -1370,11 +1443,30 @@ func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 		return nil
 	}
 	done := map[string]bool{}
-	for _, p := range s.Pending {
-		if slices.Contains(ids, p.ID) {
-			done[p.ID] = true
-			delete(st.marks, seatKey(s.ID, p.ID))
+	shown := false
+	s.Pending = slices.Clone(s.Pending)
+	for i, p := range s.Pending {
+		if !slices.Contains(ids, p.ID) {
+			continue
 		}
+		k := seatKey(s.ID, p.ID)
+		if r, ok := n.chats.message(p.ID); session != "" && ok && !n.chats.seatReplied(n.cfg.Node, s.ID, p.ID) {
+			isPaused := n.seatPaused(p, r.Message)
+			if isPaused || (p.Ask && slices.Contains(paused, p.ID)) {
+				if isPaused {
+					s.Pending[i].Shown, shown = true, true
+				}
+				if m, ok := st.marks[k]; ok && m.kind == holdHook {
+					delete(st.marks, k)
+				}
+				if ferr := n.leases.forgetHook(leaseKey(s.ID, p.ID), session); ferr != nil {
+					n.log.Warn("save leases", "err", ferr)
+				}
+				continue
+			}
+		}
+		delete(st.marks, k)
+		done[p.ID] = true
 	}
 	var err error
 	noted := false
@@ -1384,6 +1476,8 @@ func (n *Node) seatAck(session, seat string, ids []string) map[string]bool {
 			n.log.Warn("save leases", "err", lerr)
 		}
 		s.Pending = slices.DeleteFunc(s.Pending, func(p SeatPending) bool { return done[p.ID] })
+	}
+	if len(done) > 0 || shown {
 		err = st.saveLocked()
 	}
 	st.mu.Unlock()
@@ -1826,6 +1920,8 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, missing []string, err 
 			s.Fails++
 			if !s.needsHuman() {
 				s.RetryAt = time.Now().UTC().Add(seatRetry[s.Fails-1])
+			} else {
+				s.RetryAt = time.Time{}
 			}
 		}
 		serr = st.saveLocked()
@@ -1996,7 +2092,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	}
 	if (err == nil || len(missing) > 0) && len(answered) > 0 {
 		// Acknowledged under the turn's claim: no hook takes them in between.
-		n.seatAck("", seat.ID, ids(answered))
+		n.seatAck("", seat.ID, ids(answered), nil)
 		n.changed("messages")
 	}
 	if err != nil {
@@ -2075,7 +2171,7 @@ func (n *Node) ackReplied(seat string) {
 	}
 	if len(done) > 0 {
 		n.log.Info("asks a seat replied to already are done", "seat", seat, "messages", done)
-		n.seatAck("", seat, done)
+		n.seatAck("", seat, done, nil)
 	}
 }
 

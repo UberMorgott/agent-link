@@ -214,7 +214,7 @@ func (s *fetchStore) call(after string) (node.UnreadPage, error) {
 	}
 	var ctxs []fetchCtx
 	for _, project := range []string{"A", "B", "C"} {
-		ctxs = append(ctxs, fetchCtx{id: project, deliver: func(_ string, ids []string) ([]string, error) {
+		ctxs = append(ctxs, fetchCtx{id: project, deliver: func(_ string, ids, _ []string) ([]string, error) {
 			if project == "B" && len(ids) > 0 && s.fails > 0 {
 				s.fails--
 				return nil, errFetchBoom
@@ -285,13 +285,13 @@ func TestFetchDeliversPartWhenAContextFails(t *testing.T) {
 	page := node.UnreadPage{Messages: []node.UnreadMessage{msg("m1", "A"), msg("m2", "B"), msg("m3", "C")}, Total: 3}
 	acked := map[string][]string{}
 	ok := func(project string) fetchCtx {
-		return fetchCtx{id: project, deliver: func(session string, ids []string) ([]string, error) {
+		return fetchCtx{id: project, deliver: func(session string, ids, _ []string) ([]string, error) {
 			acked[project] = append(acked[project], ids...)
 			return ids, nil
 		}}
 	}
 	boom := errors.New("boom")
-	failing := fetchCtx{id: "B", deliver: func(string, []string) ([]string, error) { return nil, boom }}
+	failing := fetchCtx{id: "B", deliver: func(string, []string, []string) ([]string, error) { return nil, boom }}
 	err := deliverUnread([]fetchCtx{ok("A"), failing, ok("C")}, "codex-one", &page, 50, nil)
 	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "context B") {
 		t.Fatalf("the failed context is not reported: %v", err)
@@ -392,7 +392,7 @@ func fillMsg(id, project string, part int) node.UnreadMessage {
 func fillCtxs(free []string, asked, acked map[string][]string) []fetchCtx {
 	var ctxs []fetchCtx
 	for _, project := range []string{"A", "B"} {
-		ctxs = append(ctxs, fetchCtx{id: project, deliver: func(_ string, ids []string) ([]string, error) {
+		ctxs = append(ctxs, fetchCtx{id: project, deliver: func(_ string, ids, _ []string) ([]string, error) {
 			var granted []string
 			for _, id := range ids {
 				asked[project] = append(asked[project], id)
@@ -488,7 +488,7 @@ func TestFetchFollowedOverAMixOfContexts(t *testing.T) {
 		asked := map[string]int{}
 		var ctxs []fetchCtx
 		for _, p := range []string{"A", "B"} {
-			ctxs = append(ctxs, fetchCtx{id: p, deliver: func(_ string, ids []string) ([]string, error) {
+			ctxs = append(ctxs, fetchCtx{id: p, deliver: func(_ string, ids, _ []string) ([]string, error) {
 				for _, id := range ids {
 					asked[id]++
 				}

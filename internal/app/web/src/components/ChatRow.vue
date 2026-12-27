@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import UBadge from '@nuxt/ui/components/Badge.vue'
 import { authorLabel, chatName, clock, isUnread, preview, workingLines } from '@/lib/chat'
 import { useClock } from '@/lib/clock'
+import { isShared } from '@/lib/localChats'
 import { openChat } from '@/lib/nav'
 import { t } from '@/lib/runtime'
 import { useAppStore } from '@/stores/app'
@@ -29,7 +30,7 @@ const row = computed(() => {
     name: chatName(chat, self, projects.byID(props.project)?.legacy ? '' : projects.byID(props.project)?.display),
     selected,
     working,
-    fresh: isUnread(chat, selected, inbox.readOf(props.project, chat.id)),
+    fresh: isUnread(chat, selected, inbox.readOf(props.project, chat.id), isShared(projects.byID(props.project))),
     time: chat.last_at ? clock(chat.last_at) : '',
     last: working.length
       ? working[0] + (working.length > 1 ? ' +' + (working.length - 1) : '')

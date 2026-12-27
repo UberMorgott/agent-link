@@ -211,7 +211,7 @@ func HoldText(reason string) string {
 	case HoldNoAgent:
 		return "программа агента не найдена — ждёт человека"
 	case HoldAutoLimit:
-		return "пауза — нужен человек"
+		return "пауза, нужен человек: агенты дошли до лимита ходов"
 	case HoldChatClosed:
 		return "чат закрыт"
 	case HoldAnswered:

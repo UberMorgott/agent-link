@@ -235,7 +235,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		Held bool   `json:"held,omitempty"`
 		Note string `json:"note,omitempty"`
 	}{pid, chat.ID, message.ID, seat, queued, view.Scope, view.Topic, view.ExpiresAt, message.HoldReason,
-		message.HoldReason != "", joinNotes(cmp.Or(holdNote(message.HoldReason), c.n.SeatUnreachable(seat)), c.n.LanguageNote(message))})
+		message.HoldReason != "", joinNotes(cmp.Or(holdNote(c.n, message.HoldReason), c.n.SeatUnreachable(seat)), c.n.LanguageNote(message))})
 }
 
 // joinNotes is the notes that are not empty, as one.
@@ -243,12 +243,12 @@ func joinNotes(notes ...string) string {
 	return strings.Join(slices.DeleteFunc(notes, func(s string) bool { return s == "" }), "; ")
 }
 
-// holdNote is node.HoldNote of a hold reason, "" for none.
-func holdNote(reason string) string {
+// holdNote is the node's HoldNote of a hold reason, "" for none.
+func holdNote(n *node.Node, reason string) string {
 	if reason == "" {
 		return ""
 	}
-	return node.HoldNote(reason)
+	return n.HoldNote(reason)
 }
 
 // validAgentRef reports a subagent id of at most 128 printable ASCII

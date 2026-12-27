@@ -5,7 +5,7 @@ import UInput from '@nuxt/ui/components/Input.vue'
 import UModal from '@nuxt/ui/components/Modal.vue'
 import AutonomySettings from '@/components/AutonomySettings.vue'
 import { pickFolder } from '@/lib/folders'
-import { seatStatusText } from '@/lib/agents'
+import { agentDot, seatStartable, seatState, seatStatusText } from '@/lib/agents'
 import { icon } from '@/lib/icons'
 import { navigate, openChat, openProject } from '@/lib/nav'
 import { authorName, projectTitle, when } from '@/lib/chat'
@@ -370,9 +370,9 @@ function leave() {
             class="flex items-start gap-2"
           >
             <span
-              class="project-dot mt-2"
-              :class="s.status === 'active' || s.status === 'running' || s.status === 'idle' ? 'on' : 'away'"
-            />
+              class="mt-2"
+              :class="agentDot(seatState(s))"
+            ><span class="agent-dot block" /></span>
             <span class="flex min-w-0 flex-1 flex-col">
               <strong class="text-sm wrap-anywhere text-highlighted">{{ s.label }}</strong>
               <span class="text-xs wrap-anywhere text-muted">{{ [s.statusText, s.pendingText].filter(Boolean).join(' · ') }}</span>
@@ -382,7 +382,7 @@ function leave() {
               >{{ s.error }}</span>
             </span>
             <UButton
-              v-if="seatsLocal && (s.status === 'stopped' || (!s.joined && (s.error || !s.session_id)))"
+              v-if="seatsLocal && seatStartable(s)"
               :id="'seat_start_' + s.id"
               :label="t('project.agents.start')"
               size="xs"
