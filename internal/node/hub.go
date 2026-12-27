@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"time"
 )
@@ -42,11 +43,12 @@ type Hub struct {
 	maxSessions int
 	maxContexts int // HubConfig.MaxContexts
 
-	mu     sync.Mutex
-	ctx    context.Context // set by Start
-	closed bool            // Wait was called: no more Add
-	nodes  map[string]*hubEntry
-	wg     sync.WaitGroup
+	mu      sync.Mutex
+	ctx     context.Context // set by Start
+	closed  bool            // Wait was called: no more Add
+	nodes   map[string]*hubEntry
+	loading bool
+	wg      sync.WaitGroup
 }
 
 // hubEntry is one context running on the Hub.
@@ -219,6 +221,32 @@ func (h *Hub) entry(pid string) *hubEntry {
 		return e
 	}
 	return nil
+}
+
+// SetLoading brackets the initial registration of the app's contexts. An
+// owner missing from a partial set of contexts is not known to be gone.
+func (h *Hub) SetLoading(loading bool) {
+	h.mu.Lock()
+	h.loading = loading
+	h.mu.Unlock()
+}
+
+// ownerGone checks other projects without holding a node lock. A private
+// discuss reply can belong to a session registered only in its folder.
+func (h *Hub) ownerGone(sid string, now time.Time) bool {
+	if h == nil {
+		return true
+	}
+	h.mu.Lock()
+	loading := h.loading
+	h.mu.Unlock()
+	return !loading && !slices.ContainsFunc(h.entries(), func(e *hubEntry) bool {
+		r := e.n.sess
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		s := r.sessions[sid]
+		return s != nil && s.live(now)
+	})
 }
 
 func (h *Hub) entries() []*hubEntry {
