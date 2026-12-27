@@ -2,6 +2,7 @@
 // entered, a prompt that waits behind another turn, a node that cannot word a
 // delivery. Nothing is acknowledged that no model request read, and nothing
 // reaches the session twice.
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { appended, start, step, turn, world } from './node'
@@ -101,20 +102,46 @@ test('a wake queued behind the person\'s turn stays the wake\'s however long the
   expect(appended(w)).toEqual([])
 })
 
-test('a wake whose prompt has not entered yet is not given up; one that entered and started no turn is', async ($, on) => {
+/** A world whose submitted prompts enter only once `open` is called. */
+const gated = (on: On): { w: World; open: () => void } => {
   const w = world(on, [PEER])
-  let open = (): void => undefined
+  let enter = (): void => undefined
   w.promptGate = new Promise<void>(resolve => {
-    open = resolve
+    enter = resolve
   })
+  return {
+    w,
+    open: () => {
+      enter()
+      w.promptGate = undefined
+    },
+  }
+}
+
+// Two tests: the mock clock's minutes cost real time, and the kit ends a test after 5 s.
+test('a wake whose prompt has not entered yet is not given up', async ($, on) => {
+  const { w, open } = gated(on)
   await start($, w)
-  await w.clock.advance(300_000)
+  await w.clock.advance(125_000)
+  // Past the grace it is still taken again (given up, it would not be).
+  const claims = wakeClaims(w).length
+  await w.clock.advance(35_000)
+  expect(wakeClaims(w).length).toBeGreaterThan(claims)
+  expect(new Set(wakeClaims(w)).size).toBe(1)
   // Still on its way in: one wake, kept alive, nothing handed over again.
   expect(w.of('POST', '/render').filter(c => c.body.mode === 'wake')).toHaveLength(1)
   expect(w.wakeHeld('m-1')).toBe(true)
   expect(w.prompts).toEqual([])
   open()
-  w.promptGate = undefined
+  await w.clock.settle()
+  expect(w.prompts).toHaveLength(1)
+})
+
+test('a wake whose prompt entered and started no turn is given up, its time counted from the entry', async ($, on) => {
+  const { w, open } = gated(on)
+  await start($, w)
+  await w.clock.advance(60_000)
+  open()
   await w.clock.settle()
   expect(w.prompts).toHaveLength(1)
   // It entered the idle session and no turn started with it (a /clear took
