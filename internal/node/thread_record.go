@@ -26,10 +26,11 @@ type ThreadRecord struct {
 	path string
 	log  *slog.Logger
 
-	mu    sync.Mutex
-	f     threadFile
-	dirty bool  // the last save failed
-	err   error // the record could not be read: it is neither changed nor used
+	mu     sync.Mutex
+	f      threadFile
+	sample time.Time // last Tick including the process monotonic reading, never persisted
+	dirty  bool      // the last save failed
+	err    error     // the record could not be read: it is neither changed nor used
 }
 
 // ThreadEntry is what the record keeps of a thread.
@@ -54,6 +55,8 @@ type threadFile struct {
 	Threads map[string]ThreadEntry `json:"threads"`
 	// Swept is the last look for threads to delete (Tick).
 	Swept time.Time `json:"swept,omitzero"`
+	// Steady is the last look at which the clock could not be trusted (Tick).
+	Steady time.Time `json:"steady,omitzero"`
 	// Lost are the seats files moved aside as corrupt, by their time, whose
 	// threads were left alone (lostSeats).
 	Lost map[string]time.Time `json:"lost,omitempty"`
@@ -209,20 +212,34 @@ func wallTime(t time.Time) time.Time { return t.Round(0).UTC() }
 
 // maxSweepGap is the longest time between two sweeps in which the clock, or an
 // app that did not run, is not suspected.
-const maxSweepGap = 3 * 24 * time.Hour
+const maxSweepGap = 24 * time.Hour
+
+// clockOK compares wall time with elapsed time in this process. Without
+// both monotonic readings, only a sweep can renew the one-hour trust window.
+func (r *ThreadRecord) clockOK(now time.Time, sweeping bool) bool {
+	gap := wallTime(now).Sub(r.f.Swept)
+	if gap < 0 || gap > maxSweepGap {
+		return false
+	}
+	if now == now.Round(0) || r.sample == r.sample.Round(0) { //nolint:staticcheck // QF1009: == sees the missing monotonic reading, Equal does not
+		return sweeping || gap < time.Hour
+	}
+	return (gap - now.Sub(r.sample)).Abs() < time.Minute
+}
 
 // Tick notes that threads to delete are looked for at now. It reports false, and
 // nothing may be deleted, when the clock cannot be trusted since the last time:
 // the days of every archived thread then count from now. One archived by a clock
 // ahead of now is kept: a use since cannot be told from one before.
 func (r *ThreadRecord) Tick(now time.Time) bool {
-	now = wallTime(now)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.err != nil {
 		return false
 	}
-	jump := r.f.Swept.After(now) || now.Sub(r.f.Swept) > maxSweepGap
+	jump := !r.clockOK(now, true)
+	r.sample = now
+	now = wallTime(now)
 	for _, e := range r.f.Threads {
 		jump = jump || !e.Keep && (e.Archived.After(now) || e.Counted.After(now)) // a kept one was dealt with
 	}
@@ -232,8 +249,20 @@ func (r *ThreadRecord) Tick(now time.Time) bool {
 			r.f.Threads[id] = e
 		}
 	}
+	if jump {
+		r.f.Steady = now
+	}
 	r.f.Swept, r.dirty = now, true
 	return r.saveLocked() == nil && !jump
+}
+
+// Steady is since when the clock can be trusted by every Tick (zero: none found
+// a jump), which days to a deletion count from at the earliest. ok is false, and
+// nothing may be deleted, unless the clock still agrees with the last Tick.
+func (r *ThreadRecord) Steady(now time.Time) (since time.Time, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.f.Steady, r.err == nil && !r.dirty && r.clockOK(now, false)
 }
 
 // lostSeats leaves every thread on record alone for good, once for each corrupt

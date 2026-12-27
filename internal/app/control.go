@@ -309,6 +309,12 @@ func (a *App) controlAPI() http.Handler {
 			http.Error(w, "ask_seats requires a local project", http.StatusBadRequest)
 			return
 		}
+		unpin, ok := a.pinContext(c.id, c.n)
+		if !ok {
+			http.Error(w, "unknown project "+c.id, http.StatusNotFound)
+			return
+		}
+		defer unpin()
 		c.n.APIHandler().ServeHTTP(w, r)
 	})
 	mux.HandleFunc("GET /wait", func(w http.ResponseWriter, r *http.Request) {

@@ -168,10 +168,11 @@ func (n *Node) queuedTurns(active map[string]time.Time, now time.Time) {
 }
 
 // leaseSweep ends the leases that lost their owner (a session that is not
-// live any more) or passed their deadline without proof, fails the ones whose
-// session stayed silent on a queued wake for queuedOwnerMax (queued_stale: a
-// person decides; a turn its rollout shows running is no silence,
-// queuedTurns), saves what is not saved and prunes the book.
+// live any more, here or in another context: Hub.ownerGone) or passed their
+// deadline without proof, fails the ones whose session stayed silent on a
+// queued wake for queuedOwnerMax (queued_stale: a person decides; a turn its
+// rollout shows running is no silence, queuedTurns), saves what is not saved
+// and prunes the book.
 func (n *Node) leaseSweep(now time.Time) {
 	live := n.sess.liveIDs(now)
 	active := n.sess.activeAts()
@@ -183,10 +184,20 @@ func (n *Node) leaseSweep(now time.Time) {
 		live[id] = true
 	}
 	n.deliv.mu.Unlock()
+	// Before due: no other node is asked under the book's lock. An owner that
+	// leases after this is judged by the next sweep.
+	gone := map[string]bool{}
+	for _, l := range n.leases.all() {
+		if (l.State == LeaseLeased || l.State == LeaseRunning) && sessionOwner(l.Owner) && !live[l.Owner] {
+			if _, checked := gone[l.Owner]; !checked {
+				gone[l.Owner] = n.hub.ownerGone(l.Owner, now)
+			}
+		}
+	}
 	// Before due: what is leased under a pointer that is lost now goes back to
 	// retry with it, not on to queued_stale.
 	n.orphanPointers(now)
-	ends := n.leases.due(now, func(owner string) bool { return sessionOwner(owner) && !live[owner] },
+	ends := n.leases.due(now, func(owner string) bool { return gone[owner] },
 		func(owner string) time.Time { return active[owner] })
 	type group struct{ owner, reason string }
 	byGroup := map[group][]string{}

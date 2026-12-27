@@ -1,10 +1,12 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -389,24 +391,59 @@ func (a *App) reportOrphanProjectsLocked() {
 	}
 }
 
-// moveToLeft moves a project's data directory to .left/<pid>-<unix>.
-func (a *App) moveToLeft(pid string) error {
-	dir := a.projectDir(pid)
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+// moveToLeft moves a project's data directory to .left/<pid>-<unix>, with its
+// binding's scope (or leftUnknown) for sweepLeft. No link is followed: linked data
+// stays where it is, and so does all when .left is a link.
+func (a *App) moveToLeft(pid, scope string) error {
+	root, err := os.OpenRoot(a.projectsRoot())
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	left := filepath.Join(a.projectsRoot(), ".left")
-	if err := os.MkdirAll(left, 0o700); err != nil {
+	if err != nil {
 		return err
 	}
-	dst := filepath.Join(left, pid+"-"+strconv.FormatInt(time.Now().Unix(), 10))
-	for i := 1; ; i++ {
-		if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		dst = filepath.Join(left, fmt.Sprintf("%s-%d-%d", pid, time.Now().Unix(), i))
+	defer func() { _ = root.Close() }()
+	st, err := root.Lstat(pid)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !st.IsDir():
+		return fmt.Errorf("the data of project %s is a link", pid)
 	}
-	return os.Rename(dir, dst)
+	if err := root.Mkdir(".left", 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if st, err = root.Lstat(".left"); err != nil || !st.IsDir() {
+		return cmp.Or(err, errors.New(".left is no folder"))
+	}
+	marked, err := markLeft(root, pid, scope)
+	if err != nil {
+		return err // without its note nobody could tell what it was
+	}
+	name := pid + "-" + strconv.FormatInt(time.Now().Unix(), 10)
+	dst := filepath.Join(".left", name)
+	for i := 1; ; i++ {
+		if _, err := root.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
+			break
+		} else if err != nil {
+			return err
+		}
+		dst = filepath.Join(".left", fmt.Sprintf("%s-%d", name, i))
+	}
+	err = root.Rename(pid, dst)
+	for i := 0; err != nil && i < 10; i++ { // a scanner may still have the note just written open
+		time.Sleep(50 * time.Millisecond)
+		err = root.Rename(pid, dst)
+	}
+	if err != nil {
+		if marked {
+			err = errors.Join(err, root.Remove(filepath.Join(pid, leftScopeFile)))
+		}
+		return err
+	}
+	return nil
 }
 
 // LeaveProject leaves project pid (D8): the worker's intake closes unless it
@@ -440,7 +477,7 @@ func (a *App) leaveProjectLocked(pid string) error {
 	if err := quiesce(c); err != nil {
 		return err
 	}
-	dir := a.s.Bindings[i].Dir
+	dir, scope := a.s.Bindings[i].Dir, a.s.Bindings[i].ScopeOf()
 	s := a.s
 	s.Bindings = slices.Delete(slices.Clone(s.Bindings), i, i+1)
 	if len(s.Bindings) == 0 {
@@ -457,7 +494,7 @@ func (a *App) leaveProjectLocked(pid string) error {
 		}
 		a.stopContextLocked(c)
 	}
-	if err := a.moveToLeft(pid); err != nil {
+	if err := a.moveToLeft(pid, scope); err != nil {
 		a.log.Warn("move left project data", "project", pid, "err", err)
 	}
 	if dir != "" {

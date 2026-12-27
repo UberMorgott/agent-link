@@ -118,3 +118,56 @@ func TestSeatLeaseMatchedByOwner(t *testing.T) {
 		t.Fatalf("unfailed %v", got)
 	}
 }
+
+func TestJoinedAskReadAfterFailures(t *testing.T) {
+	dir := t.TempDir()
+	a := seatNode(t, t.TempDir(), dir, &seatLauncher{})
+	s := joinLive(t, a, ProviderCodex, "joined", dir)
+	chat := newChat(t, a)
+	m := askSeat(t, a, chat, s.ID, "first")
+	now := time.Now()
+	if ok, err := a.leases.take(m.ID, s.ID, s.SessionID, ViaQueue, "tok1", now, now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if err := a.leases.fail(s.SessionID, []string{m.ID}, "queued_stale", now); err != nil {
+		t.Fatal(err)
+	}
+	next := askSeat(t, a, chat, s.ID, "second")
+	if !a.SeatAsk(s.ID, m.ID, now).Stuck || a.SeatAsk(s.ID, next.ID, now).Stuck {
+		t.Fatal("the failure must belong to the first pending ask only")
+	}
+	if got, err := a.Deliver(s.SessionID, []string{m.ID, next.ID}, nil); err != nil || len(got) != 2 {
+		t.Fatalf("fetch: %v %v", got, err)
+	}
+	if st := a.SeatAsk(s.ID, m.ID, now); st.Stuck {
+		t.Fatalf("already read: %+v", st)
+	}
+}
+
+func TestManagedAskReadAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	a := seatNode(t, t.TempDir(), dir, &seatLauncher{})
+	_, s := addSeats(t, a)
+	m := askSeat(t, a, newChat(t, a), s.ID, "first")
+	now := time.Now()
+	owner := seatOwner(s.ID)
+	if ok, err := a.leases.take(m.ID, s.ID, owner, ViaSeat, "", now, now); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if err := a.leases.fail(owner, []string{m.ID}, "restart", now); err != nil {
+		t.Fatal(err)
+	}
+	if !a.SeatAsk(s.ID, m.ID, now).Stuck {
+		t.Fatal("missing failed ask")
+	}
+	a.bindSeat(Seat{ID: s.ID, Provider: ProviderCodex}, "managed")
+	if _, err := a.RegisterSession(SessionRequest{SessionID: "managed", Provider: ProviderCodex, Folder: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Deliver("managed", []string{m.ID}, nil); err != nil || len(got) != 1 {
+		t.Fatal("ask not acknowledged")
+	}
+	if st := a.SeatAsk(s.ID, m.ID, now); st != (SeatAskState{}) {
+		t.Fatalf("already read: %+v", st)
+	}
+}

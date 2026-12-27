@@ -558,3 +558,121 @@ func TestSystemLogonIDWindows(t *testing.T) {
 		t.Fatalf("unstable systemLogonID: %q != %q", id1, id2)
 	}
 }
+
+// A delayed paused-copy ACK must never clear a newer actionable wake's mark or
+// lease after the ask was released and the old paused claim expired.
+func TestPausedAckDoesNotClearNewerWake(t *testing.T) {
+	dir := t.TempDir()
+	a := seatNode(t, t.TempDir(), dir, &seatLauncher{})
+	one := joinLive(t, a, ProviderClaude, "s-1", dir)
+	two := joinLive(t, a, ProviderCodex, "t-1", dir)
+	chat, _ := a.NewProjectChat(nil)
+	q := deepAsk(t, a, chat.ID, newID(), one, two)
+
+	listed, err := a.UnreadFor(dir, "t-1", "", 10)
+	if err != nil || len(listed.Messages) != 1 || !listed.Messages[0].Paused {
+		t.Fatalf("initial unread: %+v %v", listed.Messages, err)
+	}
+	if got, err := a.Claim(ClaimRequest{IDs: []string{q.ID}, SessionID: "t-1"}); err != nil || !slices.Equal(got, []string{q.ID}) {
+		t.Fatalf("paused claim: %v %v", got, err)
+	}
+	if _, err := a.ResumeSeat(two.ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Expire the old paused hook claim so a newer actionable wake claims the ask.
+	k := seatKey(two.ID, q.ID)
+	a.seats.mu.Lock()
+	m := a.seats.marks[k]
+	m.at = time.Now().Add(-2 * claimTTL)
+	a.seats.marks[k] = m
+	a.seats.mu.Unlock()
+
+	const wakeTok = "waketok01"
+	if got, err := a.Claim(ClaimRequest{IDs: []string{q.ID}, SessionID: "t-1", WakeToken: wakeTok}); err != nil || !slices.Equal(got, []string{q.ID}) {
+		t.Fatalf("wake claim: %v %v", got, err)
+	}
+
+	// Delayed stale paused ACK arrives after the newer wake took over.
+	if _, err := a.Ack("", AckRequest{IDs: []string{q.ID}, Paused: []string{q.ID}, SessionID: "t-1"}); err != nil {
+		t.Fatal(err)
+	}
+	l, ok := a.leases.get(leaseKey(two.ID, q.ID))
+	if !ok || l.State != LeaseLeased || l.Owner != "t-1" || l.Via != ViaWaiter || l.Token != wakeTok {
+		t.Fatalf("wake lease damaged by stale paused ack: ok=%v %+v", ok, l)
+	}
+	if tok, woke, turn := a.seats.held(two.ID, q.ID); !woke || turn || tok != wakeTok {
+		t.Fatalf("wake mark damaged by stale paused ack: tok=%q woke=%v turn=%v", tok, woke, turn)
+	}
+	page, err := a.UnreadFor(dir, "t-1", "", 10)
+	if err != nil || len(page.Messages) != 0 || len(page.Woken) != 1 || page.Woken[0].ID != q.ID || page.Woken[0].WakeToken != wakeTok {
+		t.Fatalf("unread after stale paused ack: msgs=%+v woken=%+v err=%v", page.Messages, page.Woken, err)
+	}
+
+	// Real wake ACK (without Paused) consumes the ask cleanly.
+	if _, err := a.Ack("", AckRequest{IDs: []string{q.ID}, SessionID: "t-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if d := seatDeliveries(t, a, chat.ID, q.ID)["Codex"]; d.State != SeatDeliveryDelivered {
+		t.Fatalf("delivery after real wake ack: %+v", d)
+	}
+	if l, ok := a.leases.get(leaseKey(two.ID, q.ID)); !ok || l.State != LeaseAcked {
+		t.Fatalf("lease after real wake ack: ok=%v %+v", ok, l)
+	}
+	if empty, err := a.UnreadFor(dir, "t-1", "", 10); err != nil || len(empty.Messages) != 0 || len(empty.Woken) != 0 {
+		t.Fatalf("still unread after real wake ack: msgs=%+v woken=%+v err=%v", empty.Messages, empty.Woken, err)
+	}
+}
+
+// Initial registration when currentLogonID fails persists logonUnknown so
+// reopen does not fall back to legacy bootTime; a later valid registration
+// backfills the real LogonID and logon changes expire it as usual.
+func TestSessionLogonUnknownDoesNotFallbackToBoot(t *testing.T) {
+	dir, data, p := t.TempDir(), t.TempDir(), newTestProject(t)
+	wasLogon, wasBoot := currentLogonID, bootTime
+	t.Cleanup(func() { currentLogonID, bootTime = wasLogon, wasBoot })
+
+	now := time.Now().UTC()
+	currentLogonID = func() string { return "" }
+	bootTime = func() time.Time { return now.Add(5 * time.Minute) }
+
+	a := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	reg, err := a.RegisterSession(SessionRequest{SessionID: "s-unknown", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, Idle: true, TTLSec: int(MaxSessionTTL / time.Second)})
+	if err != nil || reg.LogonID != logonUnknown {
+		t.Fatalf("register with empty logon: %+v %v", reg, err)
+	}
+	a.stop()
+
+	// Reopen with clock +5m within TTL and bootTime after LastSeen: must stay live.
+	r, err := openSessions(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := r.sessions["s-unknown"]
+	if s == nil || s.LogonID != logonUnknown || s.TTLSec == 0 || !s.live(now.Add(5*time.Minute)) {
+		t.Fatalf("unknown logon session expired by bootTime fallback: %+v", s)
+	}
+
+	// Re-register once WTS recovers: backfills real LogonID.
+	currentLogonID = func() string { return "wts:1:1000" }
+	b := seatNodeOf(t, p, data, dir, &seatLauncher{})
+	if _, live := b.SessionLive("s-unknown"); !live {
+		t.Fatal("unknown logon session should stay live on reopen")
+	}
+	reg2, err := b.RegisterSession(SessionRequest{SessionID: "s-unknown", Provider: ProviderCodex, Folder: dir, Wake: WakeQueue, Idle: true, TTLSec: int(MaxSessionTTL / time.Second)})
+	if err != nil || reg2.LogonID != "wts:1:1000" {
+		t.Fatalf("backfill logon: %+v %v", reg2, err)
+	}
+	b.stop()
+
+	// Subsequent logon change expires the backfilled session.
+	currentLogonID = func() string { return "wts:2:2000" }
+	r, err = openSessions(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = r.sessions["s-unknown"]
+	if s == nil || s.TTLSec != 0 || s.live(now.Add(5*time.Minute)) {
+		t.Fatalf("backfilled session should expire on logon change: %+v", s)
+	}
+}

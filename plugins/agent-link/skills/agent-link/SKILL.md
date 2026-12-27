@@ -65,7 +65,8 @@ to start it.
   chat of that name) that other sessions see too. `scope` names the chat's kind.
 - For callers whose task end AgentLink cannot observe, including Antigravity, use `until_done: true`
   on the first `discuss` call for a private task. Save the returned `chat` ID with that task and
-  pass `chat: <id>` on every follow-up, including after a pause of several days.
+  pass `chat: <id>` on every follow-up, including after a pause of several days (any local chat unused
+  for 7 days is removed).
 - `invite {with: ["codex", "gemini"], body, topic?, chat?, folder?}`: **to talk with several agents at
   once, call this; nobody has to join by hand**, and never ask the user to open or join windows. You join the
   folder's shared local chat (`topic`: the project's shared chat of that name, created when missing;

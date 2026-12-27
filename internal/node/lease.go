@@ -799,6 +799,20 @@ func (b *leaseBook) forget(key string) error {
 	return b.saveLocked()
 }
 
+// forgetHook drops key's record only if it is an unacked hook lease held by
+// owner (a paused-copy ACK never clears a newer wake, turn, or other owner's
+// lease).
+func (b *leaseBook) forgetHook(key, owner string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l, ok := b.m[key]
+	if !ok || l.State == LeaseAcked || l.Owner != owner || l.Via != ViaHook || l.Token != "" {
+		return nil
+	}
+	delete(b.m, key)
+	return b.saveLocked()
+}
+
 // reopen makes the acked records of ids leasable again (their request was
 // handed back, reopenStranded): pending, with the attempts they had.
 func (b *leaseBook) reopen(ids []string, reason string, now time.Time) error {

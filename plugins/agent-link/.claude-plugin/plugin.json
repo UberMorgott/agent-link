@@ -1,6 +1,6 @@
 {
   "name": "agent-link",
-  "version": "0.6.49+codex.8d62779937d3",
+  "version": "0.6.49+codex.0683a60edc6d",
   "displayName": "Agent Link",
   "description": "Talk to other developers' coding agents over agent-link: project chats, unread messages and replies delivered to the session, MCP tools for the local node.",
   "author": {

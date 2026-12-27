@@ -155,12 +155,14 @@ type ProjectBinding struct {
 // LocalChat is a local agent chat that is not a folder's project chat
 // (ProjectBinding.Chat).
 type LocalChat struct {
-	// Temporary chats are removed once idle (app.gcLocalChats); a chat with a
-	// Topic stays until a person removes it. At least one of them is set; both
+	// Temporary chats are removed once idle for a day, any other, with a Topic or
+	// UntilDone too, once unused for a week (app.gcLocalChats). At least one of
+	// Temporary and Topic is set; both
 	// only for an owned chat (a topic of one agent, removed with it).
 	Temporary bool   `json:"temporary,omitempty"`
 	Topic     string `json:"topic,omitempty"`
-	// UntilDone keeps a private discussion until its caller explicitly finishes it.
+	// UntilDone keeps a private discussion until its caller explicitly finishes
+	// it, or nobody used it for a week.
 	UntilDone       bool `json:"until_done,omitempty"`
 	FinishRequested bool `json:"finish_requested,omitempty"`
 	// Owner is the agent the chat belongs to: discuss routes its calls here

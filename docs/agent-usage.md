@@ -160,13 +160,13 @@ thread with the asked agent continues on every call and no other session shares 
 | Scope (`scope` in the result) | When | Lifetime |
 | --- | --- | --- |
 | `project_temporary` | default for an agent session in a project folder (a bound folder or a git work tree): the session's own chat, reused by its every call; `--topic <name>` another own chat of that name; `--temporary` a new chat each time | temporary (owned) |
-| `project` | a person's call, or `--shared`: the folder's one local chat, reused by every call; `--topic <name> --shared` (a person: `--topic <name>`) a named shared chat of the project | until a person removes it |
+| `project` | a person's call, or `--shared`: the folder's one local chat, reused by every call; `--topic <name> --shared` (a person: `--topic <name>`) a named shared chat of the project | until a person removes it, or unused for 7 days |
 | `folderless_temporary` | default outside any project folder: the session's own chat, reused from any folder (per topic likewise); no folder or project is bound | temporary (owned) |
-| `folderless` | `--topic <name> --shared` (a person: `--topic <name>`) outside project folders: a named shared chat of no project | until a person removes it |
+| `folderless` | `--topic <name> --shared` (a person: `--topic <name>`) outside project folders: a named shared chat of no project | until a person removes it, or unused for 7 days |
 
 For callers whose lifetime AgentLink cannot observe, start a private discussion with
 `--until-done` (MCP `until_done: true`). Save the returned `chat` ID with the task and use
-`--chat <id>` for every follow-up. This chat survives idle days and AgentLink restarts. When
+`--chat <id>` for every follow-up. This chat survives AgentLink restarts and up to 7 days without use. When
 the whole task ends, call `agentlink discuss finish --chat <id>` or MCP `finish_discussion {chat}`.
 AgentLink waits for accepted work and unread replies to clear, then archives the Codex thread.
 
@@ -183,7 +183,7 @@ steps, every 6 hours:
    thread with its next message, which does not remember the old one.
 
 Taking a thread back in between (a message to its seat, unarchiving it) stops this. The 7 days start
-again when the app did not run for over 3 days or the computer's clock jumped.
+again when more than 24 hours pass between checks or the app detects a clock jump.
 
 Only threads that this data folder opened for its seats count (`data\seat_threads.json`). A thread
 in which a person did anything (a turn, a message into a running turn, a shell command, a review,
@@ -205,7 +205,21 @@ person replies to that seat in the same chain or presses «Запустить»;
 `--chat <id>` continues any local chat by the `chat` id an earlier call returned (the way to
 continue a temporary chat from another session). A temporary chat using idle expiry is removed (its data moves to
 `.left`) once none of its sessions is live, nothing in it is pending (a queued request, a running
-turn, an unread reply) and it was idle for 24 hours; `expires_at` is the earliest such time. The
+turn, an unread reply) and it was idle for 24 hours.
+
+**Any** local chat, a shared topic and an `--until-done` one too, is removed 7 days after its last use
+(a message, a session joining, a turn) unless a turn or job runs in it, a turn waits in line or a
+`discuss` caller waits. Unread replies, messages waiting for a person and open sessions do not hold it:
+a session loses its seat there, its window stays open, and it may join again. The folder's local project
+goes with its last chat 7 days after its own last use, unless a session is live in it or a person set
+something of it (autonomy, hop limit, agent pause, alias, launch mode, name); `discuss` makes a new one
+on demand. Network projects never go by themselves. `expires_at` is the earliest time a chat goes.
+
+After 7 days in `.left`, data is **deleted for good** only if `left_scope` explicitly marks it as local.
+Unmarked folders from older versions stay indefinitely. After a detected clock jump, the timers
+for chat expiry and data deletion start again, as for threads above.
+
+The
 project list (`GET /projects`) shows such chats as local projects with `local_chat {scope, topic,
 project, folder, expires_at, owner?, live}`; `owner {session, agent?, agent_type?, provider?}` is the
 agent an own chat belongs to, `live` whether it is in use (its owner live, or something pending). A project's manual

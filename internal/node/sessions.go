@@ -363,6 +363,10 @@ type PinSessionRequest struct {
 // currentLogonID identifies the current OS logon session ("": unknown; tests replace it).
 var currentLogonID = systemLogonID
 
+// logonUnknown marks a registration whose OS logon ID could not be queried,
+// keeping it distinct from legacy records (LogonID == "") that use bootTime.
+const logonUnknown = "unknown"
+
 // bootTime is when this machine started; zero: unknown (legacy fallback; a test sets it).
 var bootTime = systemBoot
 
@@ -387,6 +391,8 @@ func openSessions(dir string) (*sessionRegistry, error) {
 	for _, s := range list {
 		s.Inbox = false // its address was in memory only
 		switch {
+		case s.LogonID == logonUnknown:
+			// Registered when OS logon ID was unavailable: keep live, do not fall back to bootTime.
 		case s.LogonID != "":
 			if logon != "" && s.LogonID != logon {
 				s.TTLSec = 0 // its process ended with the last logon: out of contact until its next event
@@ -621,6 +627,8 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 		s.LastSeen, s.Model = now, cmp.Or(req.Model, s.Model)
 		if logon != "" {
 			s.LogonID = logon
+		} else if s.LogonID == "" {
+			s.LogonID = logonUnknown
 		}
 		err := r.saveLocked(now)
 		out := r.withPrimaryLocked(*s, now)
@@ -652,6 +660,8 @@ func (n *Node) RegisterSession(req SessionRequest) (Session, error) {
 	s.Provider, s.Folder, s.Area, s.Wake, s.TTLSec, s.LastSeen = req.Provider, filepath.Clean(req.Folder), area, req.Wake, ttl, now
 	if logon != "" {
 		s.LogonID = logon
+	} else if s.LogonID == "" {
+		s.LogonID = logonUnknown
 	}
 	switch {
 	case !req.Heartbeat:

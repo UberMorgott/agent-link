@@ -2,6 +2,7 @@ package codexqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +15,9 @@ import (
 
 // The test binary doubles as a fake codex: with FAKE_CODEX_VERSION set it
 // answers `--version` with that version, and `queue ...` writes its arguments
-// and CODEX_HOME to FAKE_CODEX_OUT (FAKE_CODEX_FAIL: fails instead).
+// and CODEX_HOME to FAKE_CODEX_OUT (FAKE_CODEX_FAIL: fails instead;
+// FAKE_CODEX_DAEMON: fails as codex does when it misses the running daemon,
+// unless --remote names it).
 func TestMain(m *testing.M) {
 	if v := os.Getenv("FAKE_CODEX_VERSION"); v != "" && len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-test.") {
 		os.Exit(fakeCodex(v, os.Args[1:]))
@@ -32,9 +35,22 @@ func fakeCodex(version string, args []string) int {
 			fmt.Fprintln(os.Stderr, "thread not found")
 			return 1
 		}
+		if os.Getenv("FAKE_CODEX_DAEMON") != "" && !strings.HasSuffix(strings.Join(args, " "), " --remote unix://") {
+			fmt.Fprintln(os.Stderr, "warning: unexpected EOF on startup")
+			fmt.Fprintln(os.Stderr, "Error: cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote")
+			return 1
+		}
 		line := strings.Join(args, "|") + "|home=" + os.Getenv("CODEX_HOME")
 		if err := os.WriteFile(os.Getenv("FAKE_CODEX_OUT"), []byte(line), 0o600); err != nil {
 			return 2
+		}
+		if os.Getenv("FAKE_CODEX_HANG") != "" {
+			time.Sleep(time.Minute)
+		}
+		if os.Getenv("FAKE_CODEX_LOST") != "" {
+			fmt.Println(daemonMissed)
+			fmt.Fprintln(os.Stderr, "response lost:", daemonMissed)
+			return 1
 		}
 		return 0
 	}
@@ -80,18 +96,51 @@ func TestQueueWake(t *testing.T) {
 		t.Fatal("a thread id like a flag was queued")
 	}
 
-	// A failed wake: not Ready until downFor passes.
+	// A failed wake: not Ready until its backoff passes, which grows up to the
+	// last of downFor and starts over after a wake that worked.
+	clock := time.Now()
+	q.now = func() time.Time { return clock }
+	fail := func(wait time.Duration) {
+		t.Helper()
+		if err := q.Wake(context.Background(), "", "thread-1", "hi"); err == nil || errors.Is(err, ErrUnconfirmed) || !strings.Contains(err.Error(), "thread not found") {
+			t.Fatalf("failed wake: %v", err)
+		}
+		clock = clock.Add(wait - time.Second)
+		if q.Ready() {
+			t.Fatalf("ready before %v passed", wait)
+		}
+		clock = clock.Add(time.Second)
+		if !q.Ready() {
+			t.Fatalf("not ready after %v", wait)
+		}
+	}
 	t.Setenv("FAKE_CODEX_FAIL", "1")
-	if err := q.Wake(context.Background(), "", "thread-1", "hi"); err == nil || !strings.Contains(err.Error(), "thread not found") {
-		t.Fatalf("failed wake: %v", err)
+	for _, wait := range downFor {
+		fail(wait)
 	}
-	if q.Ready() {
-		t.Fatal("ready right after a failed wake")
+	fail(downFor[len(downFor)-1])
+	t.Setenv("FAKE_CODEX_FAIL", "")
+	if err := q.Wake(context.Background(), "", "thread-1", "hi"); err != nil {
+		t.Fatal(err)
 	}
-	later := time.Now().Add(downFor + time.Second)
-	q.now = func() time.Time { return later }
+	t.Setenv("FAKE_CODEX_FAIL", "1")
+	fail(downFor[0])
+}
+
+// Codex that misses the running daemon is run again with the daemon named.
+func TestQueueWakeDaemonMissed(t *testing.T) {
+	q, out := fake(t, "0.180.0")
+	t.Setenv("FAKE_CODEX_DAEMON", "1")
+	home := t.TempDir()
+	if err := q.Wake(context.Background(), home, "thread-1", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(out) //nolint:gosec // G304: the test's own temp file
+	if want := "queue|--thread|thread-1|--message|hi|--remote|unix://|home=" + home; string(got) != want {
+		t.Fatalf("codex ran with %q, want %q", got, want)
+	}
 	if !q.Ready() {
-		t.Fatal("not ready after downFor")
+		t.Fatal("not ready after a wake that worked")
 	}
 }
 
@@ -166,5 +215,59 @@ func TestQueueWakeImages(t *testing.T) {
 		if err := q.WakeImages(context.Background(), "", "thread-1", "look", []string{bad}); err == nil {
 			t.Fatalf("image %q queued", bad)
 		}
+	}
+}
+
+func TestQueueLostResponseDoesNotResubmit(t *testing.T) {
+	q, out := fake(t, "0.180.0")
+	t.Setenv("FAKE_CODEX_LOST", "1")
+	err := q.Wake(t.Context(), t.TempDir(), "thread-1", "hi")
+	if !errors.Is(err, ErrUnconfirmed) || !q.Ready() {
+		t.Fatalf("lost response: %v", err)
+	}
+	got, err := os.ReadFile(out) //nolint:gosec // G304: the test's own output file
+	if err != nil || strings.Contains(string(got), "--remote") {
+		t.Fatalf("unexpected submission %q: %v", got, err)
+	}
+}
+
+func TestQueueFailureClassification(t *testing.T) {
+	for _, msg := range []string{"Error: thread not found", "Error: connection refused", "SQLite error: database locked", "error: invalid argument"} {
+		if responseLost(msg) || daemonRefused(msg) {
+			t.Errorf("ordinary failure: %s", msg)
+		}
+	}
+	for _, msg := range []string{"Error: EOF", "unexpected EOF", "broken pipe", "lost response", "connection reset by peer"} {
+		if !responseLost(msg) {
+			t.Errorf("possible submission: %s", msg)
+		}
+	}
+	for _, msg := range []string{"prefix " + daemonMissed, daemonMissed + " suffix", daemonMissed + "\nError: other", "error: other\r\n" + daemonMissed} {
+		if daemonRefused(msg) {
+			t.Errorf("unsafe daemon retry: %s", msg)
+		}
+	}
+}
+
+func TestQueueCanceledAfterSubmit(t *testing.T) {
+	q, out := fake(t, "0.180.0")
+	t.Setenv("FAKE_CODEX_HANG", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- q.Wake(ctx, "", "thread-1", "hi") }()
+	for {
+		if _, err := os.Stat(out); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("queue stopped before submission: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, ErrUnconfirmed) {
+		t.Fatalf("canceled after submission: %v", err)
 	}
 }

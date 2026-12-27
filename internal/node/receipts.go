@@ -280,7 +280,7 @@ func (n *Node) unreadHeld(folder, session, after string, limit int, held heldPic
 				w := um
 				w.WakeToken = c.token
 				woken = append(woken, w)
-				if c.held(live) {
+				if c.holds(time.Now(), true) { // session asks: live, if only in another context
 					return
 				}
 			}
