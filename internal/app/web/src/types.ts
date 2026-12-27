@@ -324,7 +324,7 @@ export interface LocalChatView {
 export type AutonomyMode = 'off' | 'asked' | 'full'
 
 // AutonomyView: the mode, the hop limit in effect (0: none; _default: it
-// follows the mode) and this member's manual pause.
+// is not set) and this member's manual pause.
 export interface AutonomyView {
   mode: AutonomyMode
   stopped?: boolean // this member manually paused agents in this project
@@ -333,7 +333,7 @@ export interface AutonomyView {
 }
 
 // AutonomyRequest changes a project's autonomy (absent: kept); a negative
-// max_auto_depth follows the mode again.
+// max_auto_depth is the default again.
 export interface AutonomyRequest {
   autonomy?: AutonomyMode
   max_auto_depth?: number

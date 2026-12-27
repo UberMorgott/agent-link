@@ -23,7 +23,7 @@ type AutonomyView struct {
 	// or this project's pause is on).
 	Halted bool `json:"halted,omitempty"`
 	// MaxAutoDepth is the hop limit in effect (0: none); Default reports that
-	// it follows the mode (none set).
+	// it is the default (none set).
 	MaxAutoDepth        int  `json:"max_auto_depth"`
 	MaxAutoDepthDefault bool `json:"max_auto_depth_default"`
 }
@@ -108,7 +108,7 @@ func autonomyViewOf(b settings.ProjectBinding, c *appContext) *AutonomyView {
 }
 
 // autonomyRequest is the autonomy part of POST projects/{pid}/binding
-// (absent: kept). A negative max_auto_depth follows the mode again.
+// (absent: kept). A negative max_auto_depth is the default again.
 type autonomyRequest struct {
 	Autonomy     *string `json:"autonomy"`
 	MaxAutoDepth *int    `json:"max_auto_depth"`

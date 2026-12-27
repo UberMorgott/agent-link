@@ -71,7 +71,7 @@ func deliveryPair(t *testing.T, dir string, p InboxPoster, l SessionLauncher) (*
 	}
 	if l != nil {
 		a.SetLauncher(l, "")
-		a.SetAutonomy(Autonomy{Mode: AutonomyAsked, MaxDepth: -1})
+		a.SetAutonomy(Autonomy{Mode: AutonomyAsked, MaxDepth: MaxAutoDepth})
 	}
 	a.wakeEvery = time.Hour
 	a.start(t)
@@ -365,14 +365,14 @@ func TestLaunchLadderEligibility(t *testing.T) {
 	waitAttempts(t, b, deep, AttemptNeedsHuman)
 
 	// Off: nothing opens.
-	a.SetAutonomy(Autonomy{Mode: AutonomyOff, MaxDepth: -1})
+	a.SetAutonomy(Autonomy{Mode: AutonomyOff, MaxDepth: MaxAutoDepth})
 	m2 := ask(t, a, b, "no agent here")
 	a.launchDue(ctx, time.Now().Add(launchGrace+time.Second))
 	if len(l.all()) != 0 {
 		t.Fatal("launched with auto-open off")
 	}
 	waitAttempts(t, b, m2, AttemptHeld+":"+HoldAutonomyOff)
-	a.SetAutonomy(Autonomy{Mode: AutonomyAsked, MaxDepth: -1})
+	a.SetAutonomy(Autonomy{Mode: AutonomyAsked, MaxDepth: MaxAutoDepth})
 	l.mu.Lock()
 	l.err = ErrNoAgent
 	l.mu.Unlock()
@@ -408,7 +408,7 @@ func TestLaunchHeldOffAndNextEvent(t *testing.T) {
 	dir := t.TempDir()
 	a, b := deliveryPair(t, dir, nil, l)
 	ctx := context.Background()
-	a.SetAutonomy(Autonomy{Mode: AutonomyOff, MaxDepth: -1})
+	a.SetAutonomy(Autonomy{Mode: AutonomyOff, MaxDepth: MaxAutoDepth})
 	chat, err := b.CreateChat([]string{"a"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -422,7 +422,7 @@ func TestLaunchHeldOffAndNextEvent(t *testing.T) {
 	a.launchDue(ctx, time.Now().Add(launchGrace+time.Second))
 	waitAttempts(t, b, deep, AttemptNeedsHuman)
 
-	a.SetAutonomy(Autonomy{Mode: AutonomyAsked, MaxDepth: -1})
+	a.SetAutonomy(Autonomy{Mode: AutonomyAsked, MaxDepth: MaxAutoDepth})
 	if _, err := a.RegisterSession(SessionRequest{SessionID: "s-n", Provider: "codex", Folder: dir, Wake: WakeNextEvent, Idle: true}); err != nil {
 		t.Fatal(err)
 	}

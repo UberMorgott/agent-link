@@ -102,7 +102,7 @@ func (f *fakeChats) ClaimRun(m node.Message) (bool, string, error) {
 	return true, "", nil
 }
 
-func (f *fakeChats) AutoHeld(m node.Message) bool { return m.Held() }
+func (f *fakeChats) AutoHeld(m node.Message) bool { return m.AutoDepth > 8 }
 
 func (f *fakeChats) LiveSession(area string) bool {
 	f.mu.Lock()
@@ -499,7 +499,7 @@ func TestChatLeftToSessions(t *testing.T) {
 			t.Fatalf("auto-answer off answered: %+v (claims %d)", all, chats.claims)
 		}
 		deep := ask(chats, id2, "peer", "again")
-		deep.AutoDepth = node.MaxAutoDepth + 1
+		deep.AutoDepth = 9
 		if err := w.Accept(deep); err != nil {
 			t.Fatal(err)
 		}
@@ -512,7 +512,7 @@ func TestChatLeftToSessions(t *testing.T) {
 		rec, send := chatRecorder(chats)
 		w := chatWorker(t, chats, send, t.TempDir(), t.TempDir(), Options{Agent: func() Command { return fakeAgent(t, "echo") }})
 		deep := ask(chats, id1, "peer", "again")
-		deep.AutoDepth = node.MaxAutoDepth + 1
+		deep.AutoDepth = 9
 		accept(t, w, deep)
 		if _, ok := w.Job(id1); ok || chats.claims != 0 || len(rec.filter(func(node.Message) bool { return true })) != 0 {
 			t.Fatal("automatic chain continued or published a hold")

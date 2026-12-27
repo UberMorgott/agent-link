@@ -42,7 +42,7 @@ import (
 //     give no reply to spends its own tries only (maxLeaseAttempts).
 //   - Agents asking each other form an automatic chain like any other
 //     (inheritChain; a seat's message continues the one it was asked by):
-//     past MaxAutoDepth a request waits for a person (Paused), so two seats
+//     past the project's hop limit, if it has one, a request waits for a person (Paused), so two seats
 //     never talk forever. It is unanswered work: a person's reply in its chain
 //     or the owner's Start lets it run (releasePaused).
 //   - The setup turn of a new seat (its introduction alone) posts nothing: the
@@ -1244,7 +1244,7 @@ func (n *Node) queueSeats(id string, list []seatTo) (queued bool, err error) {
 }
 
 // seatPaused reports whether a seat's pending message waits for a person: it
-// asks, past the hop limit (MaxAutoDepth unless the project sets another), and
+// asks, past the hop limit (Autonomy.MaxDepth), and
 // no person released it (releasePaused).
 func (n *Node) seatPaused(p SeatPending, m Message) bool {
 	return p.Ask && !p.Released && n.overDepth(m)
@@ -2070,7 +2070,7 @@ func (n *Node) endTurn(seat string, msgs []UnreadMessage, missing []string, err 
 // their order, at most one of them an ask, as the turn gives one final answer
 // (answerSeatAsks). The first message picks the chat, so none starves; what
 // follows a second ask waits with it. Left out: a paused message (past
-// MaxAutoDepth: it waits for a person) and one the turn cannot take now
+// the hop limit: it waits for a person) and one the turn cannot take now
 // (claimed, or its lease failed or another owner's), so it holds up no other.
 func (n *Node) seatBatch(seat Seat) []UnreadMessage {
 	st, now := n.seats, time.Now()

@@ -63,6 +63,7 @@ func newProjectNodeAt(t *testing.T, name string, p testProject, dir string, ln n
 	if err != nil {
 		t.Fatal(err)
 	}
+	n.auto.cfg.MaxDepth = MaxAutoDepth
 	n.resendAfter, n.resendTick = 300*time.Millisecond, 50*time.Millisecond
 	n.backoffMin, n.backoffMax = 20*time.Millisecond, 200*time.Millisecond
 	n.handshakeTimeout, n.meshEvery = 3*time.Second, 50*time.Millisecond

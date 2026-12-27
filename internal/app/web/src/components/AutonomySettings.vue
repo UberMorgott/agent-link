@@ -89,7 +89,7 @@ function setMode(p: ProjectView, ev: Event) {
 }
 
 function setLimit(p: ProjectView, field: 'max_auto_depth', ev: Event) {
-  // An empty hop limit follows the mode again (-1).
+  // An empty hop limit is the default again (-1).
   const value = number(ev, -1)
   if (Number.isNaN(value)) {
     notes[p.id] = t("error.autonomy")

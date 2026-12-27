@@ -62,6 +62,7 @@ func newTestNode(t *testing.T, name, secret string, areas []string, dataDir stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	n.auto.cfg.MaxDepth = MaxAutoDepth
 	n.resendAfter = 300 * time.Millisecond
 	n.resendTick = 50 * time.Millisecond
 	n.backoffMin = 20 * time.Millisecond

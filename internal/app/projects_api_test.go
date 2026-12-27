@@ -146,7 +146,7 @@ func TestProjectsAPI(t *testing.T) {
 	// limit; a set limit is kept in the settings and applied. The removed budget
 	// fields of an older page are ignored.
 	binding := func() settings.ProjectBinding { return h.app.Settings().Bindings[h.app.bindingIndex(site.ID)] }
-	if a := v.Autonomy; a == nil || a.Mode != settings.AutonomyOff || a.MaxAutoDepth != 8 || !a.MaxAutoDepthDefault ||
+	if a := v.Autonomy; a == nil || a.Mode != settings.AutonomyOff || a.MaxAutoDepth != 0 || !a.MaxAutoDepthDefault ||
 		h.app.projects[site.ID].n.Autonomy().Mode != node.AutonomyOff {
 		t.Fatalf("autonomy not off by default: %+v", v.Autonomy)
 	}
@@ -162,7 +162,7 @@ func TestProjectsAPI(t *testing.T) {
 		t.Fatalf("autonomy hop limit: %d %s", code, raw)
 	}
 	if code, raw := h.api(t, http.MethodPost, "projects/"+site.ID+"/binding", map[string]any{"autonomy": "asked", "max_auto_depth": -1}, &v); code != http.StatusOK ||
-		v.Autonomy.Mode != "asked" || v.Autonomy.MaxAutoDepth != 8 || binding().MaxAutoDepth != nil || h.app.projects[site.ID].n.Autonomy().MaxDepth != 8 {
+		v.Autonomy.Mode != "asked" || v.Autonomy.MaxAutoDepth != 0 || binding().MaxAutoDepth != nil || h.app.projects[site.ID].n.Autonomy().MaxDepth != 0 {
 		t.Fatalf("autonomy asked: %d %s", code, raw)
 	}
 	h.wantError(t, http.MethodPost, "projects/"+site.ID+"/binding", map[string]any{"autonomy": "always"}, http.StatusBadRequest, "autonomy")

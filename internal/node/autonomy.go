@@ -21,8 +21,8 @@ import (
 //   - AutonomyFull: a message that only informs this node (no ask) opens one
 //     too, within the hop limit. Nothing counts or bounds its autonomous
 //     turns: the owner's stop (Stopped) is the only brake.
-//   - MaxDepth is the hop limit of an automatic chain (MaxAutoDepth by
-//     default, 0 = none): past it a request waits for a person (Paused).
+//   - MaxDepth is the hop limit of an automatic chain (0, the default: none):
+//     past it a request waits for a person (Paused).
 //   - Stopped: no wake, launch or seat turn, and no automatic lease at all
 //     (leaseBook.stop): the active ones are released without counting a
 //     failure and running turns end. Messages stay unread; the hooks of a
@@ -65,7 +65,7 @@ type autonomy struct {
 }
 
 func newAutonomy(dir string) *autonomy {
-	a := &autonomy{cfg: Autonomy{Mode: AutonomyOff, MaxDepth: MaxAutoDepth}}
+	a := &autonomy{cfg: Autonomy{Mode: AutonomyOff}}
 	if dir != "" {
 		a.path = filepath.Join(dir, autonomyFile)
 	}
@@ -87,16 +87,14 @@ func (a *autonomy) dropBudgetState() error {
 }
 
 // SetAutonomy sets the project's autonomy; it may change while the node runs.
-// An unknown mode is AutonomyOff and a negative MaxDepth MaxAutoDepth.
+// An unknown mode is AutonomyOff and a negative MaxDepth none.
 func (n *Node) SetAutonomy(cfg Autonomy) {
 	switch cfg.Mode {
 	case AutonomyAsked, AutonomyFull:
 	default:
 		cfg.Mode = AutonomyOff
 	}
-	if cfg.MaxDepth < 0 {
-		cfg.MaxDepth = MaxAutoDepth
-	}
+	cfg.MaxDepth = max(cfg.MaxDepth, 0)
 	a := n.auto
 	a.mu.Lock()
 	a.cfg = cfg
@@ -195,7 +193,7 @@ func (n *Node) overDepth(m Message) bool {
 }
 
 // held reports whether m asks for answers (members or seats) past the hop
-// limit (Message.Held with this project's limit): it is kept, and no handler
+// limit: it is kept, and no handler
 // runs for it.
 func (n *Node) held(m Message) bool { return m.asksAnyone() && n.overDepth(m) }
 

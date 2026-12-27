@@ -1020,7 +1020,7 @@ func (n *Node) continueLegacy(peer string, s ChatSend) (Message, error) {
 // yet. A person's message starts a new chain at itself. Any other message
 // continues the chain of its base, one hop further, so the depth counts the
 // agent hops since a person last wrote, whichever nodes, sessions and seats
-// the agents run in, and MaxAutoDepth bounds every conversation of agents
+// the agents run in, and a hop limit (Autonomy.MaxDepth) bounds every conversation of agents
 // alone. The base is the deeper of:
 //   - the message m replies to, and
 //   - the author's active base (activeChainBase): what reached it since it

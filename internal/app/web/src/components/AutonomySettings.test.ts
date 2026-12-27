@@ -87,7 +87,7 @@ describe('agent autonomy settings', () => {
     await change(mode, 'asked')
     const binding = '/ui/api/projects/' + SITE + '/binding'
     expect(bodies(requests, binding)).toEqual([{ autonomy: 'asked' }])
-    expect(useProjectsStore().byID(SITE)!.autonomy!.max_auto_depth).toBe(8)
+    expect(useProjectsStore().byID(SITE)!.autonomy!.max_auto_depth).toBe(0)
 
     const depth = card().querySelector<HTMLInputElement>('.autonomy-depth input, input.autonomy-depth')!
     await change(depth, '12')

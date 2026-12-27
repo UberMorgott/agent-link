@@ -32,7 +32,7 @@ func TestLocalProjectInheritsNetworkAutonomy(t *testing.T) {
 	if local.Autonomy == nil || local.Autonomy.Mode != node.AutonomyFull || local.Autonomy.MaxAutoDepth != 0 {
 		t.Fatalf("local view %+v", local.Autonomy)
 	}
-	if got := h.app.projects[alone.ID].n.Autonomy(); got.Mode != node.AutonomyOff || got.MaxDepth != node.MaxAutoDepth {
+	if got := h.app.projects[alone.ID].n.Autonomy(); got.Mode != node.AutonomyOff || got.MaxDepth != 0 {
 		t.Fatalf("unrelated local autonomy %+v", got)
 	}
 	// The owner changes the network project: the local one follows.

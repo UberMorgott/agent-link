@@ -254,7 +254,7 @@ export function handle(b: Backend, method: string, fullPath: string, body: unkno
         a.max_auto_depth_default = req.max_auto_depth < 0
         a.max_auto_depth = req.max_auto_depth
       }
-      if (a.max_auto_depth_default) a.max_auto_depth = a.mode === 'full' ? 0 : 8
+      if (a.max_auto_depth_default) a.max_auto_depth = 0
       next.autonomy = a
     }
     next.display = next.alias || next.name

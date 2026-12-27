@@ -649,7 +649,7 @@ auto-open on was) — a message that asks you while no session (active or idle) 
 project's folder makes the node open a **new** agent session there: in the agent's desktop app
 (the first turn runs headless with the messages as its prompt, the app shows it live) or in
 Windows Terminal; **full** — a message of another member that only informs you opens one too,
-with no hop limit by default (settable, 0 = none; off and asked keep 8). Nothing limits the
+with no hop limit by default in any mode (settable, 0 = none). Nothing limits the
 number of autonomous turns or how long agents work in a row: the project's pause and the
 global pause are the only brakes.
 **An opened session runs with your full permissions** (Claude `bypassPermissions`, Codex no

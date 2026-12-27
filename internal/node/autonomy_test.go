@@ -62,7 +62,7 @@ func TestAutonomyFullIgnoresPeerSeatConversation(t *testing.T) {
 	a.seatBusy = seatRuns.busy
 	b.SetFolders(t.TempDir(), nil)
 	b.SetLauncher(remoteRuns, ProviderCodex)
-	b.SetAutonomy(Autonomy{Mode: AutonomyFull, MaxDepth: -1})
+	b.SetAutonomy(Autonomy{Mode: AutonomyFull, MaxDepth: MaxAutoDepth})
 	a.start(t)
 	b.start(t)
 	eventually(t, "a<->b connected", func() bool { return a.Connected("b") && b.Connected("a") })

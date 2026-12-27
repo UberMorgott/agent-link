@@ -595,7 +595,7 @@ The items below are about Claude Code and Codex; Gemini has [its own section](#a
   `POST /ui/api/projects/{pid}/binding {"autonomy": "off|asked|full"}`, settings key
   `project_bindings[].autonomy`) is `asked` or `full`; `full` also opens one for a chat message
   of another member that only informs this member, within the hop limit (`max_auto_depth`:
-  unset follows the mode, 8 for off/asked and none for full; 0 = none). Autonomous turns (a
+  unset or 0 = none, in every mode). Autonomous turns (a
   wake, a launch, a seat's turn) are not counted or limited, per hour or in a row (the
   `turns_per_hour` / `max_run_minutes` budgets, their pause and `autonomy/resume` were removed
   2026-10-13; old settings fields are ignored and a leftover `autonomy.json` is deleted at

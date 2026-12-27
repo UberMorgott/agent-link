@@ -44,11 +44,11 @@ func TestAutoOpenMigratesToAutonomy(t *testing.T) {
 	}
 }
 
-// The hop limit follows the mode unless set: none in full mode, 8 otherwise;
+// There is no hop limit unless one is set;
 // out-of-range values are refused.
 func TestAutonomyDefaultsAndLimits(t *testing.T) {
 	b := newBinding(t, "")
-	if b.AutonomyOf() != AutonomyOff || b.MaxAutoDepthOf() != 8 {
+	if b.AutonomyOf() != AutonomyOff || b.MaxAutoDepthOf() != 0 {
 		t.Fatalf("defaults: %+v", b)
 	}
 	b.Autonomy = AutonomyFull

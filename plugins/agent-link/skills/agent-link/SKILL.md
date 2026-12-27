@@ -46,7 +46,8 @@ to start it.
 - `seats {project?}`: this machine's local agents (Claude Code, Codex, Gemini) in a local project;
   `send {chat: <local chat id>, ask_seats: ["Codex"]}` asks one of them (label or id; `all`).
   Its answer comes back to
-  you by itself; a chain of agents alone pauses for a person after a few hops.
+  you by itself. A chain of agents has no hop limit unless the project sets one: end it when the task
+  is done, ask nobody just to thank or confirm.
 - `discuss {with, body, folder?, timeout?, async?, chat?, topic?, temporary?, shared?, until_done?, full?}`: ask a local `claude`, `codex` or `gemini` seat in a
   local chat for the current working folder, separate from any network project for the folder,
   adding the target seat when missing. By default wait up

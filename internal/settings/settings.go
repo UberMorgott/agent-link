@@ -139,8 +139,7 @@ type ProjectBinding struct {
 	// permissions.
 	Autonomy string `json:"autonomy,omitempty"`
 	// MaxAutoDepth is the hop limit of an automatic chain of agents: past it a
-	// request waits for a person. nil follows the mode (DefaultMaxAutoDepth,
-	// in full mode none); 0 is none.
+	// request waits for a person. nil (the default) and 0 are none.
 	MaxAutoDepth *int `json:"max_auto_depth,omitempty"`
 	// LaunchMode is where such a session opens (node.SetLaunchMode):
 	// "desktop" (the default, "") the agent's desktop app when installed,
@@ -260,13 +259,8 @@ const (
 	AutonomyFull  = "full"
 )
 
-// Autonomy defaults and limits.
-const (
-	// DefaultMaxAutoDepth is the hop limit of the off and asked modes
-	// (node.MaxAutoDepth).
-	DefaultMaxAutoDepth = 8
-	MaxMaxAutoDepth     = 250
-)
+// MaxMaxAutoDepth is the greatest hop limit that can be set.
+const MaxMaxAutoDepth = 250
 
 // AutonomyOf is b's autonomy mode.
 func (b ProjectBinding) AutonomyOf() string {
@@ -277,16 +271,12 @@ func (b ProjectBinding) AutonomyOf() string {
 	return AutonomyOff
 }
 
-// MaxAutoDepthOf is b's hop limit (0: none): the set one, else none in full
-// mode and DefaultMaxAutoDepth otherwise.
+// MaxAutoDepthOf is b's hop limit; 0, the default, is none.
 func (b ProjectBinding) MaxAutoDepthOf() int {
-	switch {
-	case b.MaxAutoDepth != nil:
+	if b.MaxAutoDepth != nil {
 		return *b.MaxAutoDepth
-	case b.AutonomyOf() == AutonomyFull:
-		return 0
 	}
-	return DefaultMaxAutoDepth
+	return 0
 }
 
 // validAutonomy reports valid autonomy fields.
