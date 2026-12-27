@@ -312,7 +312,7 @@ answered, the `answer` text).
 - `no_news_min` on an unanswered plain request means the peer has said nothing about it for
   that many minutes (5+) or is disconnected. The request is not lost (it is resent until ACKed).
   A worker agent that prints nothing for 10 minutes fails by itself (reply body
-  `agentlink: агент завис …`); one that keeps working is stopped only after 60 minutes in total.
+  `agentlink: агент завис …`); one that keeps working has no time limit.
 
 ### Chat details
 

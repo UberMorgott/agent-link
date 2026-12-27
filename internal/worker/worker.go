@@ -1,17 +1,17 @@
 // Package worker answers inbound requests by running a local coding agent
-// headless with full permissions, up to MaxJobs at a time, and sending its final text
-// back as a reply.
+// headless with full permissions, each as it comes (Options.MaxJobs may limit how
+// many run at once), and sending its final text back as a reply.
 //
 // The job queue is durable: every request is recorded in <state dir>/jobs
 // before the node ACKs it, and moves queued -> running -> completed | failed.
-// Jobs start in arrival order; with several slots they may finish in any
-// order. With Options.Agent the agent runs detached (see Proc): quitting,
+// Jobs start in arrival order and may finish in any order.
+// With Options.Agent the agent runs detached (see Proc): quitting,
 // restarting or updating the app leaves it running and the next start
 // reattaches to it, or finalizes it from its output, or resumes its session
 // when it died mid-run. A job interrupted while running without a way to
 // continue runs once more after restart; a second interruption fails it.
-// Timeouts (idle: no output from the agent, or the generous total cap) and
-// agent errors fail at once and kill the agent's process tree. A request
+// A run is not limited in total: only the idle timeout (no output from the
+// agent) and agent errors fail it, at once, and kill the agent's process tree. A request
 // answered on this node another way (Answered) stops its job without a failure
 // reply. The sender
 // gets status updates (queued, running, then running with the agent's current
@@ -42,15 +42,8 @@ import (
 
 // Defaults of Options.
 const (
-	// DefaultTimeout bounds one agent run in total; a long turn that keeps
-	// working is stopped by it only as a last resort.
-	DefaultTimeout = 60 * time.Minute
 	// DefaultIdleTimeout fails a run whose agent printed nothing for this long.
 	DefaultIdleTimeout = 10 * time.Minute
-	// DefaultMaxJobs is how many agents run at once.
-	DefaultMaxJobs = 2
-	// MaxMaxJobs is the largest MaxJobs the settings accept.
-	MaxMaxJobs = 4
 	// DefaultActivityEvery is the least time between two activity updates.
 	DefaultActivityEvery = 3 * time.Second
 	// DefaultActivityRefresh re-sends an unchanged activity this often, so the
@@ -77,10 +70,7 @@ const (
 	ErrAnswered = "answered on this node"
 )
 
-var (
-	errHardTimeout = errors.New("hard timeout")
-	errIdleTimeout = errors.New("idle timeout")
-)
+var errIdleTimeout = errors.New("idle timeout")
 
 // Runner runs an agent in dir with prompt and returns its final text. It
 // calls progress (never concurrently) for everything the agent prints: with
@@ -97,9 +87,9 @@ type Options struct {
 	Agent func() Command
 	// Project resolves a request's Area to the project directory it runs in.
 	// An empty dir (no project for that area) keeps the work directory.
-	Project         func(area string) (dir string)
-	Timeout         time.Duration
-	IdleTimeout     time.Duration
+	Project     func(area string) (dir string)
+	IdleTimeout time.Duration
+	// MaxJobs limits how many jobs run at once; 0 for no limit.
 	MaxJobs         int
 	ActivityEvery   time.Duration
 	ActivityRefresh time.Duration
@@ -122,14 +112,8 @@ type Options struct {
 }
 
 func (o Options) withDefaults() Options {
-	if o.Timeout <= 0 {
-		o.Timeout = DefaultTimeout
-	}
 	if o.IdleTimeout <= 0 {
 		o.IdleTimeout = DefaultIdleTimeout
-	}
-	if o.MaxJobs <= 0 {
-		o.MaxJobs = DefaultMaxJobs
 	}
 	if o.ActivityEvery <= 0 {
 		o.ActivityEvery = DefaultActivityEvery
@@ -176,7 +160,7 @@ type Job struct {
 
 func (j *Job) terminal() bool { return j.Status == node.JobCompleted || j.Status == node.JobFailed }
 
-// Worker is a durable job queue in front of a Runner with MaxJobs slots.
+// Worker is a durable job queue in front of a Runner.
 type Worker struct {
 	run         Runner // nil: no handler, pending jobs fail
 	send        SendFunc
@@ -331,8 +315,7 @@ func (w *Worker) Accept(m node.Message) error {
 	return nil
 }
 
-// wake lets one idle slot look for a queued job. A slot that takes a job
-// wakes the next one, so a burst of requests fills every free slot.
+// wake lets dispatch look for a job that may run now.
 func (w *Worker) wake() {
 	select {
 	case w.kick <- struct{}{}:
@@ -363,8 +346,8 @@ func (w *Worker) Job(id string) (Job, bool) {
 }
 
 // Run recovers jobs left by a previous run, then runs queued jobs, starting
-// them in acceptance order on MaxJobs slots, until ctx is cancelled; it
-// returns when every slot has stopped. A job running at cancellation is left
+// them in acceptance order as slots allow, until ctx is cancelled; it returns
+// when every job has stopped. A job running at cancellation is left
 // running on disk and retried by the next Run. Without a runner, Run fails
 // the pending jobs and returns once their ends are saved and replied. A job
 // end that failed to save or whose final reply failed to send is retried
@@ -378,13 +361,11 @@ func (w *Worker) Run(ctx context.Context) {
 		w.retry(ctx, true)
 		return
 	}
-	var slots sync.WaitGroup
-	for range w.opt.MaxJobs {
-		slots.Go(func() { w.slot(ctx) })
-	}
-	slots.Go(func() { w.retry(ctx, false) })
-	slots.Wait()
-	// Reattached jobs no slot got to stay running on disk for the next start;
+	var running sync.WaitGroup
+	running.Go(func() { w.dispatch(ctx, &running) })
+	running.Go(func() { w.retry(ctx, false) })
+	running.Wait()
+	// Reattached jobs dispatch did not get to stay running on disk for the next start;
 	// the shared slots they held are free again.
 	w.mu.Lock()
 	for id, release := range w.reattach {
@@ -408,13 +389,15 @@ func (w *Worker) Reattach(ctx context.Context) {
 	}
 }
 
-// slot runs jobs one after another until ctx is cancelled: a reattached job
-// in the slot Reattach holds for it, a new one in a slot of the shared pool.
-func (w *Worker) slot(ctx context.Context) {
+// dispatch starts every job in running until ctx is cancelled: a reattached one
+// in the slot Reattach holds for it, a new one once the shared pool has a slot.
+func (w *Worker) dispatch(ctx context.Context, running *sync.WaitGroup) {
 	for ctx.Err() == nil {
 		if j, release := w.claimReattach(); j != nil {
-			w.runJob(ctx, j, true)
-			release()
+			running.Go(func() {
+				defer release()
+				w.runJob(ctx, j, true)
+			})
 			continue
 		}
 		if w.next() == nil {
@@ -438,11 +421,13 @@ func (w *Worker) slot(ctx context.Context) {
 			case <-ctx.Done():
 			case <-time.After(time.Second):
 			}
-		case j == nil: // another slot took it
+		case j == nil: // answered meanwhile
 			release()
 		default:
-			w.runJob(ctx, j, false)
-			release()
+			running.Go(func() {
+				defer release()
+				w.runJob(ctx, j, false)
+			})
 		}
 	}
 }
@@ -454,10 +439,8 @@ func (w *Worker) runJob(ctx context.Context, j *Job, reattach bool) {
 		// Queued before the close arrived: no new work in a closed chat.
 		w.finish(j, node.JobFailed, "", ErrChatClosed)
 	case w.opt.Agent != nil:
-		w.wake()
 		w.handleDetached(ctx, j, reattach)
 	default:
-		w.wake()
 		w.handle(ctx, j)
 	}
 }
@@ -662,7 +645,7 @@ func (w *Worker) nextLocked() *Job {
 }
 
 // handle runs a claimed job. The run is cancelled (its process tree killed)
-// after Timeout, or after IdleTimeout without any output from the agent.
+// after IdleTimeout without any output from the agent.
 func (w *Worker) handle(ctx context.Context, j *Job) {
 	m := j.Request
 	cancelled := make(chan struct{})
@@ -687,14 +670,13 @@ func (w *Worker) handle(ctx context.Context, j *Job) {
 		prompt, _ = w.chatInput(m, 0, false)
 	}
 
-	idleCtx, cancelIdle := context.WithCancelCause(ctx)
-	jobCtx, cancel := context.WithTimeoutCause(idleCtx, w.opt.Timeout, errHardTimeout)
-	idle := time.AfterFunc(w.opt.IdleTimeout, func() { cancelIdle(errIdleTimeout) })
+	jobCtx, cancel := context.WithCancelCause(ctx)
+	idle := time.AfterFunc(w.opt.IdleTimeout, func() { cancel(errIdleTimeout) })
 	go func() {
 		select {
 		case <-cancelled:
-			cancelIdle(errCancelled)
-		case <-idleCtx.Done():
+			cancel(errCancelled)
+		case <-jobCtx.Done():
 		}
 	}()
 	relay := w.relay(m, "activity-"+strconv.Itoa(attempt))
@@ -705,11 +687,10 @@ func (w *Worker) handle(ctx context.Context, j *Job) {
 	idle.Stop()
 	relay.stop()
 	cause := context.Cause(jobCtx)
-	cancel()
-	cancelIdle(nil)
+	cancel(nil)
 	body := strings.TrimSpace(out)
 	done := err == nil && body != "" // a timer that fired after the run ended does not count
-	if !done && ctx.Err() != nil && !errors.Is(cause, errHardTimeout) && !errors.Is(cause, errIdleTimeout) && !errors.Is(cause, errCancelled) {
+	if !done && ctx.Err() != nil && !errors.Is(cause, errIdleTimeout) && !errors.Is(cause, errCancelled) {
 		w.log.Info("handler interrupted, will retry on restart", "id", m.ID, "attempt", attempt)
 		return
 	}
@@ -720,8 +701,6 @@ func (w *Worker) handle(ctx context.Context, j *Job) {
 		w.finish(j, node.JobFailed, "", ErrCancelled)
 	case errors.Is(cause, errIdleTimeout):
 		w.finish(j, node.JobFailed, "", fmt.Sprintf("%s (нет активности %s)", ErrIdle, minutes(w.opt.IdleTimeout)))
-	case errors.Is(cause, errHardTimeout):
-		w.finish(j, node.JobFailed, "", fmt.Sprintf("handler timed out after %s", w.opt.Timeout))
 	case err != nil:
 		w.finish(j, node.JobFailed, "", fmt.Sprintf("handler failed: %v", err))
 	default:

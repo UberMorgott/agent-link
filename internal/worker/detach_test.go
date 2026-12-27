@@ -156,6 +156,31 @@ func TestDetachedFailure(t *testing.T) {
 	}
 }
 
+// A run has no total time limit: one that started hours ago, by the job file a
+// previous app left, goes on after a reattach while its agent prints.
+func TestReattachedOldRunIsNotCut(t *testing.T) {
+	agent := fakeAgent(t, "slow-stream")
+	agent.Format = FormatClaude
+	rec, state := newRecorder(), t.TempDir()
+	w := detachedWorker(t, agent, rec, state, Options{})
+	stop := start(t, w)
+	accept(t, w, msg(id1, "long"))
+	agentPID(t, w, id1)
+	stop()
+	w.mu.Lock()
+	j := w.jobs[id1]
+	j.StartedAt = j.StartedAt.Add(-24 * time.Hour)
+	err := w.save(j)
+	w.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, detachedWorker(t, agent, rec, state, Options{}))
+	if got := rec.wait(t, 1)[0]; got.JobStatus != node.JobCompleted {
+		t.Fatalf("reply = %+v", got)
+	}
+}
+
 // The idle timeout still kills a detached agent.
 func TestDetachedIdleTimeoutKills(t *testing.T) {
 	rec := newRecorder()

@@ -6,24 +6,24 @@ import (
 )
 
 // Slots is the pool of job slots that every worker of the app shares, so all
-// contexts together run at most MaxJobs agents (docs/plans/projects-v1.md
-// §3.5). It starts closed: the app first lets every worker Reattach, which
-// Holds a slot for each job still running from before (never blocking, even
+// contexts together run at most MaxJobs agents, or any number without a limit
+// (docs/plans/projects-v1.md §3.5). It starts closed: the app first lets every
+// worker Reattach, which Holds a slot for each job still running from before (never blocking, even
 // past the capacity), and only then Opens it, so no new job takes the slot of
 // one that is reattaching. Acquire waits until the pool is open and a slot is
 // free. Lowering the capacity never stops a running job; it only makes new
 // ones wait.
 type Slots struct {
 	mu     sync.Mutex
-	cap    int
+	cap    int // 0: no limit
 	used   int
 	open   bool
 	change chan struct{} // closed and replaced on every change
 }
 
-// NewSlots returns a closed pool of capacity slots (at least one).
+// NewSlots returns a closed pool of capacity slots; 0 for no limit.
 func NewSlots(capacity int) *Slots {
-	return &Slots{cap: max(capacity, 1), change: make(chan struct{})}
+	return &Slots{cap: capacity, change: make(chan struct{})}
 }
 
 // changedLocked wakes every waiter. The caller holds s.mu.
@@ -63,7 +63,7 @@ func (s *Slots) Hold() (release func()) {
 func (s *Slots) Acquire(ctx context.Context) (release func(), ok bool) {
 	for {
 		s.mu.Lock()
-		if s.open && s.used < s.cap {
+		if s.open && (s.cap <= 0 || s.used < s.cap) {
 			s.used++
 			s.mu.Unlock()
 			return s.releaser(), true

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -37,11 +38,33 @@ func (b *blockingRun) run(ctx context.Context, _, prompt string, _ func(string))
 
 func sharedWorker(t *testing.T, run Runner, rec *recorder, slots *Slots, state string) *Worker {
 	t.Helper()
-	w, err := New(run, rec.send, state, t.TempDir(), Options{MaxJobs: 2, Slots: slots}, nil)
+	w, err := New(run, rec.send, state, t.TempDir(), Options{Slots: slots}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return w
+}
+
+// Without a limit every request starts at once, but still only after the pool opened.
+func TestNoLimitStartsEveryJob(t *testing.T) {
+	slots := NewSlots(0)
+	b := newBlockingRun()
+	rec := newRecorder()
+	w := sharedWorker(t, b.run, rec, slots, t.TempDir())
+	start(t, w)
+	const n = 20
+	for i := range n {
+		accept(t, w, msg(fmt.Sprintf("%032x", i+1), "x"))
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := b.running.Load(); got != 0 {
+		t.Fatalf("%d jobs started before the slots opened", got)
+	}
+	slots.Open()
+	eventually(t, "every job running", func() bool { return b.running.Load() == n })
+	close(b.release)
+	rec.wait(t, n)
+	eventually(t, "slots free", func() bool { return slots.InUse() == 0 })
 }
 
 // Two workers on one pool of one slot never run two jobs at once.

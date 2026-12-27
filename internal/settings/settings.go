@@ -61,8 +61,7 @@ type Settings struct {
 	Projects map[string]Project `json:"projects,omitempty"`
 	// Discovery looks for members on the local networks (UDP beacons); nil means on.
 	Discovery *bool `json:"discovery,omitempty"`
-	// MaxJobs is how many requests the agent answers at once, 1..worker.MaxMaxJobs;
-	// 0 means worker.DefaultMaxJobs.
+	// MaxJobs limits how many requests the agent answers at once; 0 for no limit.
 	MaxJobs int `json:"max_jobs,omitempty"`
 	// AutoAnswer («Автоответ агентом, если сессия не открыта») lets the handler's
 	// agent answer a request headless when no live agent session is registered
@@ -796,7 +795,7 @@ func (s Settings) validate(checkHost bool) error {
 	if s.API != "" && !config.IsLoopbackAddr(s.API) {
 		return problem("api")
 	}
-	if s.MaxJobs < 0 || s.MaxJobs > worker.MaxMaxJobs {
+	if s.MaxJobs < 0 {
 		return problem("max_jobs")
 	}
 	for _, a := range s.Areas {

@@ -72,11 +72,7 @@ func (a *App) startHubLocked(ctx context.Context) error {
 	hctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	hub := node.NewHub(ln, node.HubConfig{Discovery: a.s.DiscoveryOn() && a.Discovery, MaxContexts: settings.MaxBindings, Log: a.log})
 	hub.Start(hctx)
-	jobs := a.s.MaxJobs
-	if jobs <= 0 {
-		jobs = worker.DefaultMaxJobs
-	}
-	a.hub, a.hubCtx, a.hubStop, a.slots = hub, hctx, cancel, worker.NewSlots(jobs)
+	a.hub, a.hubCtx, a.hubStop, a.slots = hub, hctx, cancel, worker.NewSlots(a.s.MaxJobs)
 	a.projects = map[string]*appContext{}
 	a.log.Info("hub started", "listen", ln.Addr())
 	return nil

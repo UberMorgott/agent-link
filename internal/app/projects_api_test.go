@@ -15,7 +15,6 @@ import (
 	"github.com/UberMorgott/agent-link/internal/config"
 	"github.com/UberMorgott/agent-link/internal/node"
 	"github.com/UberMorgott/agent-link/internal/settings"
-	"github.com/UberMorgott/agent-link/internal/worker"
 )
 
 // projectsHarness is a configured app without a legacy network, listening
@@ -284,7 +283,7 @@ func TestProjectsAPI(t *testing.T) {
 func TestProjectsAPIRefusals(t *testing.T) {
 	on := true
 	h := projectsHarness(t, "alice", "", func(a *App) { a.s.HandlerCommand = []string{"agentlink-test-no-such-agent"} })
-	if code, raw := h.api(t, http.MethodPost, "settings", map[string]any{"node": "alice", "listen": "127.0.0.1:0", "handler": "claude", "auto_answer": on}, nil); code != http.StatusOK {
+	if code, raw := h.api(t, http.MethodPost, "settings", map[string]any{"node": "alice", "listen": "127.0.0.1:0", "handler": "claude", "auto_answer": on, "max_jobs": 1}, nil); code != http.StatusOK {
 		t.Fatalf("save: %d %s", code, raw)
 	}
 	var p ProjectView
@@ -294,9 +293,7 @@ func TestProjectsAPIRefusals(t *testing.T) {
 	h.app.mu.Lock()
 	c, slots := h.app.projects[p.ID], h.app.slots
 	h.app.mu.Unlock()
-	for range worker.DefaultMaxJobs {
-		defer slots.Hold()()
-	}
+	defer slots.Hold()()
 	const id = "0123456789abcdef0123456789abcdef"
 	if err := c.w.Accept(node.Message{ID: id, From: "bob", To: "alice", Body: "hi", CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
