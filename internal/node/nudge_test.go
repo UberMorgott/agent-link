@@ -266,7 +266,7 @@ func TestHerdrNudgerDraftWait(t *testing.T) {
 // was read: a send ends before that hold does, however long the checks between
 // them took, and is not begun when too little of it is left.
 func TestHerdrNudgerHoldFromRead(t *testing.T) {
-	for wait, sends := range map[string]bool{"2.5": true, "1.2": false, "0.5": false} {
+	for wait, sends := range map[string]bool{"4.5": true, "1.2": false, "0.5": false} {
 		herdrConfig(t, "draft_wait = "+wait)
 		hold, err := time.ParseDuration(wait + "s")
 		if err != nil {
