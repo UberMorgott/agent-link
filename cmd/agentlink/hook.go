@@ -773,21 +773,9 @@ func (h *hookSession) collect(stop, actionable bool, proof func() string) (hookB
 }
 
 // hookMCP reports whether client provably has the agentlink MCP server loaded:
-// Gemini's hooks always pair with it, and Claude Code's bundled plugin ships
-// .mcp.json alongside its hooks and exports CLAUDE_PLUGIN_ROOT.
-func hookMCP(client string) bool {
-	if client == hookAgy {
-		return true
-	}
-	if client == hookClaude {
-		if root := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_ROOT")); root != "" {
-			if _, err := os.Stat(filepath.Join(root, ".mcp.json")); err == nil {
-				return true
-			}
-		}
-	}
-	return false
-}
+// Gemini's hooks always pair with it. A Claude Code plugin's .mcp.json proves
+// nothing: its server may be off or have failed, and the CLI is the way then.
+func hookMCP(client string) bool { return client == hookAgy }
 
 // provenWoken is the woken messages proof verifiably carries (node.WokenBy:
 // that wake's token and the id). None when the agent does not say what the

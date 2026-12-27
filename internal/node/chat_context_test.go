@@ -248,6 +248,56 @@ func TestSeatChainContextUnseenAndBounds(t *testing.T) {
 		t.Fatalf("all-seen chain should omit context: %+v\n%s", found.ChainContext, FormatUnread(*found))
 	}
 
+	// Pending messages it has without a receipt are no context either: in its
+	// wake's prompt, in its turn, or read while paused. A pointer names none.
+	has := send(SendRequest{Body: "ask it has", AuthorKind: AuthorAgent, Seat: codex.ID, ReplyTo: allSeen.ID, AskSeats: []string{gemini.ID}})
+	next := send(SendRequest{Body: "next ask", AuthorKind: AuthorAgent, Seat: codex.ID, ReplyTo: has.ID, AskSeats: []string{gemini.ID}})
+	inContext := func(mark *hold, shown bool) bool {
+		t.Helper()
+		st := a.seats
+		st.mu.Lock()
+		delete(st.marks, seatKey(gemini.ID, has.ID))
+		if mark != nil {
+			st.marks[seatKey(gemini.ID, has.ID)] = *mark
+		}
+		var pend SeatPending
+		s := st.getLocked(gemini.ID)
+		for i := range s.Pending {
+			if s.Pending[i].ID == has.ID {
+				s.Pending[i].Shown = shown
+			}
+			if s.Pending[i].ID == next.ID {
+				pend = s.Pending[i]
+			}
+		}
+		st.mu.Unlock()
+		um, _, ok := a.seatMessage(gemini.ID, pend)
+		if !ok {
+			t.Fatal("no pending ask")
+		}
+		um.AsksYou = true // whatever the hop limit
+		msgs := []UnreadMessage{um}
+		a.attachChainContext(gemini.ID, msgs)
+		return slices.ContainsFunc(msgs[0].ChainContext, func(e ChainExcerpt) bool { return e.ID == has.ID })
+	}
+	now := time.Now()
+	for _, c := range []struct {
+		name  string
+		mark  *hold
+		shown bool
+		want  bool
+	}{
+		{"unseen", nil, false, true},
+		{"pointer wake", &hold{kind: holdWake, token: "p-0123456789abcdef", at: now}, false, true},
+		{"wake prompt", &hold{kind: holdWake, token: "tok", at: now}, false, false},
+		{"node's turn", &hold{kind: holdTurn, at: now}, false, false},
+		{"read while paused", nil, true, false},
+	} {
+		if got := inContext(c.mark, c.shown); got != c.want {
+			t.Errorf("%s: in the context %v, want %v", c.name, got, c.want)
+		}
+	}
+
 	// seatBatch also populates SeatLabels, AskSeatLabels, and ChainContext.
 	claudeSeat := seatByLabel(t, a, "Claude")
 	batch := a.seatBatch(claudeSeat.Seat)

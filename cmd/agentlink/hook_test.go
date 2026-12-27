@@ -1590,25 +1590,20 @@ func TestHookMCPProvable(t *testing.T) {
 	if hookMCP(hookClaude) {
 		t.Fatal("hookClaude without CLAUDE_PLUGIN_ROOT should not claim provable MCP")
 	}
-	noMCP := t.TempDir()
-	t.Setenv("CLAUDE_PLUGIN_ROOT", noMCP)
-	if hookMCP(hookClaude) {
-		t.Fatal("hookClaude without .mcp.json in CLAUDE_PLUGIN_ROOT should not claim provable MCP")
-	}
 	withMCP := t.TempDir()
 	if err := os.WriteFile(filepath.Join(withMCP, ".mcp.json"), []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CLAUDE_PLUGIN_ROOT", withMCP)
-	if !hookMCP(hookClaude) {
-		t.Fatal("hookClaude with .mcp.json in CLAUDE_PLUGIN_ROOT should prove MCP")
+	if hookMCP(hookClaude) {
+		t.Fatal("a plugin's .mcp.json does not prove that its server runs")
 	}
-	// End-to-end delivery through hookRun drops CLI fallback and SessionStart CLI hint.
+	// End to end: the delivery and SessionStart keep the CLI way.
 	c := newHookCase(t)
 	c.env.exe = `C:\Apps\agentlink.exe`
 	c.f.add(chatMsg("c1", "KPECTIK", "agent", "check mcp", true))
 	ctx := parseOut(t, c.run(hookClaude, evSessionStart)).HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, "MCP agentlink.send") || strings.Contains(ctx, "CLI (pwsh &)") || strings.Contains(ctx, "agent-link CLI") {
-		t.Fatalf("provable Claude plugin MCP delivery leaked CLI:\n%s", ctx)
+	if !strings.Contains(ctx, "MCP agentlink.send") || !strings.Contains(ctx, "CLI (pwsh &)") || !strings.Contains(ctx, "agent-link CLI") {
+		t.Fatalf("Claude plugin delivery without its CLI way:\n%s", ctx)
 	}
 }

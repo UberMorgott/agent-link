@@ -1365,23 +1365,39 @@ func (n *Node) contextAuthor(m Message) string {
 }
 
 // attachChainContext populates ChainContext for each ask in msgs with prior
-// chain turns that seat has not seen yet, excluding messages in msgs itself.
+// chain turns that seat has not seen yet: not those in msgs itself, nor pending
+// ones it has without a receipt (read while paused, in its wake's prompt or in
+// its turn).
 func (n *Node) attachChainContext(seat string, msgs []UnreadMessage) {
 	if len(msgs) == 0 {
 		return
 	}
-	inBatch := make(map[string]bool, len(msgs))
+	has := make(map[string]bool, len(msgs))
 	for _, m := range msgs {
-		inBatch[m.ID] = true
+		has[m.ID] = true
+	}
+	st := n.seats
+	st.mu.Lock()
+	var pend []SeatPending
+	if s := st.getLocked(seat); s != nil {
+		pend = slices.Clone(s.Pending)
+	}
+	st.mu.Unlock()
+	for _, p := range pend {
+		token, woke, turn := st.held(seat, p.ID)
+		// A pointer's prompt names no message.
+		if p.Shown || turn || woke && !pointerToken(token) {
+			has[p.ID] = true
+		}
 	}
 	for i := range msgs {
-		msgs[i].ChainContext = n.seatChainContext(seat, msgs[i], inBatch)
+		msgs[i].ChainContext = n.seatChainContext(seat, msgs[i], has)
 	}
 }
 
 // seatChainContext returns bounded prior messages from m's chain that seat has
-// not seen yet (excluding own messages, current batch, SeatRead, LeaseAcked).
-func (n *Node) seatChainContext(seat string, m UnreadMessage, inBatch map[string]bool) []ChainExcerpt {
+// not seen yet (excluding own messages, those it has, SeatRead, LeaseAcked).
+func (n *Node) seatChainContext(seat string, m UnreadMessage, has map[string]bool) []ChainExcerpt {
 	if !m.AsksYou || (m.ReplyTo == "" && m.RootID == "") {
 		return nil
 	}
@@ -1395,7 +1411,7 @@ func (n *Node) seatChainContext(seat string, m UnreadMessage, inBatch map[string
 		if r.Message.From == n.cfg.Node && r.Message.Agent != nil && r.Message.Agent.Seat == seat {
 			continue
 		}
-		if inBatch[r.Message.ID] {
+		if has[r.Message.ID] {
 			continue
 		}
 		if _, read := r.SeatRead[seat]; read {
