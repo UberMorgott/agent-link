@@ -198,8 +198,8 @@ By default an own chat closes when its owner ends: about 90 s after its session 
 TTL lapses) or, for a subagent's chat, after the subagent stops, its seats are removed (a running
 agent turn is cancelled) and the chat leaves (data to `.left`); an unread reply keeps it, hidden
 (`retired`), until it is read. A session back within that grace (a resumed session) keeps its
-chats. Headless agent turns of all local chats run at most 4 at once; the rest wait in line
-(`turn_queued` on the seat). A seat asked past the hop limit is `paused`: the ask stays pending until a
+chats. Headless agent turns of different seats all run at once, without a cap; one seat runs one
+turn at a time. A seat asked past the hop limit is `paused`: the ask stays pending until a
 person replies to that seat in the same chain or presses «Запустить»; other paused chains keep waiting.
 
 `--chat <id>` continues any local chat by the `chat` id an earlier call returned (the way to
@@ -208,7 +208,7 @@ continue a temporary chat from another session). A temporary chat using idle exp
 turn, an unread reply) and it was idle for 24 hours.
 
 **Any** local chat, a shared topic and an `--until-done` one too, is removed 7 days after its last use
-(a message, a session joining, a turn) unless a turn or job runs in it, a turn waits in line or a
+(a message, a session joining, a turn) unless a turn or job runs in it, a turn is due or a
 `discuss` caller waits. Unread replies, messages waiting for a person and open sessions do not hold it:
 a session loses its seat there, its window stays open, and it may join again. The folder's local project
 goes with its last chat 7 days after its own last use, unless a session is live in it or a person set
@@ -620,7 +620,8 @@ The items below are about Claude Code and Codex; Gemini has [its own section](#a
   acknowledges the messages as that session's (`launch_confirmed`; an ack that still fails
   after 3 tries keeps them claimed by that session, delivered to no other session, hook or
   launch, and is retried every 30 s until it succeeds, then `launch_confirmed`). A turn that started and
-  then fails, is interrupted or runs out of its 60 minutes (its whole process tree is killed)
+  then fails, is interrupted or prints nothing for 60 minutes (its whole process tree is
+  killed; a turn that keeps printing has no time limit, and its messages stay leased to it)
   drops the claim and reports `launch_failed:<reason>` (`turn_error`, `interrupted`,
   `timeout`) plus `needs_human`: it may have acted in part, so nothing is opened again for
   those messages; they stay unread for a session's hooks or a person (only the automatic

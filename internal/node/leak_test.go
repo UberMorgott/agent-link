@@ -13,6 +13,9 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv(fakeAgyEnv); mode != "" {
 		os.Exit(fakeAgy(mode, os.Args[1:]))
 	}
+	if mode := os.Getenv(fakeTurnEnv); mode != "" {
+		os.Exit(fakeTurn(mode, os.Args[1:]))
+	}
 	clearAgentEnv()
 	goleak.VerifyTestMain(m, goleak.Cleanup(testenv.Isolate()))
 }

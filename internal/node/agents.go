@@ -31,7 +31,7 @@ const (
 	AgentReading   = "read"        // reads or searches code, or the web
 	AgentWaiting   = "waiting"     // waits for another agent's answer (discuss)
 	AgentSubagents = "subagents"   // its turn ended, its subagents still run
-	AgentQueued    = "queued"      // its turn waits for a free slot
+	AgentQueued    = "queued"      // its turn waits for a free slot (sent by older peers only)
 	AgentIdle      = "idle"        // live, waits for a question (a message wakes it)
 	AgentPaused    = "paused"      // the project's (or every) agent is paused
 	AgentStopped   = "stopped"     // a seat the person stopped
@@ -227,7 +227,7 @@ func (n *Node) AgentStatuses(area string) []AgentStatus {
 	}
 	st := n.seats
 	st.mu.Lock()
-	doing, lent := maps.Clone(st.doing), maps.Clone(st.lent)
+	doing := maps.Clone(st.doing)
 	st.mu.Unlock()
 	out := make([]AgentStatus, 0, len(seats)+len(loose))
 	for _, seat := range seats {
@@ -238,14 +238,9 @@ func (n *Node) AgentStatuses(area string) []AgentStatus {
 			a.State = AgentPaused
 		case seat.Status == SeatStopped:
 			a.State = AgentStopped
-		case seat.Status == SeatRunning && seat.TurnQueued:
-			a.State = AgentQueued
 		case seat.Status == SeatRunning:
 			d := doing[seat.ID]
 			a.State, a.Since, a.Subagents = cmp.Or(d.kind, AgentThinking), d.at, d.subs
-			if lent[seat.ID] {
-				a.State = AgentWaiting
-			}
 		case live:
 			a = sessionAgent(s, now)
 			a.Seat = seat.Label

@@ -535,6 +535,23 @@ func (b *leaseBook) start(owner, newOwner, token string, ids []string, now time.
 	return out, b.saveLocked()
 }
 
+// renew extends the active leases by via of keys to turnLease from now (once
+// half of it is gone, so a long turn rarely writes the book): the node still
+// runs the turn that has them.
+func (b *leaseBook) renew(keys []string, via string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, k := range keys {
+		l := b.m[k]
+		if l == nil || l.Via != via || l.Hold || (l.State != LeaseLeased && l.State != LeaseRunning) {
+			continue
+		}
+		if l.Deadline.Sub(now) < turnLease/2 {
+			l.Deadline, l.At, b.dirty = now.Add(turnLease), now, true
+		}
+	}
+}
+
 // hold keeps ids running for session with no deadline, their ack pending
 // (holdForAck).
 func (b *leaseBook) hold(session string, ids []string, now time.Time) error {

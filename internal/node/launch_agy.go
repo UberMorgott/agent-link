@@ -48,7 +48,7 @@ func AgyArgs(spec LaunchSpec, logFile string) []string {
 }
 
 func runAgy(ctx context.Context, bin string, spec LaunchSpec, started func(string)) error {
-	// Checked again: the turn may have waited for a TurnGate slot since seatsDue.
+	// Checked again: a person may have opened it since seatsDue.
 	// The race that remains: agy takes the conversation's lock itself, a moment
 	// after this check, and offers no way to take it only when it is free. A
 	// person who opens the conversation in between gets a second writer, and one
@@ -76,7 +76,7 @@ func runAgy(ctx context.Context, bin string, spec LaunchSpec, started func(strin
 	cmd.Stderr = &stderr
 	hideWindow(cmd)
 	killTreeOnCancel(ctx, cmd)
-	out, err := cmd.StdoutPipe()
+	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
@@ -91,6 +91,7 @@ func runAgy(ctx context.Context, bin string, spec LaunchSpec, started func(strin
 			spec.Ran(model, effort)
 		}
 	}
+	out := spec.heard(pipe)
 	answer, err := readAgyStream(out, started, spec.Doing, ran)
 	_, _ = io.Copy(io.Discard, out)
 	werr := cmd.Wait()

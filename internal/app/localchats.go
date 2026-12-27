@@ -83,7 +83,7 @@ type LocalChatView struct {
 	// hidden from the sidebar, its reply shows as needs_human.
 	Retired bool `json:"retired,omitempty"`
 	// Waiting: a discuss caller waits for a reply, or an asked agent's turn
-	// runs or is queued (SeatView.TurnQueued).
+	// runs or is due.
 	Waiting bool `json:"waiting,omitempty"`
 	// LastActive is the chat's last message or use.
 	LastActive time.Time `json:"last_active,omitzero"`
@@ -883,7 +883,7 @@ type chatState struct {
 	// used is last, or when it was made, a seat was added or joined, or a turn of
 	// one ended, if later.
 	used time.Time
-	// waiting: an asked seat's turn runs or is queued.
+	// waiting: an asked seat's turn runs or is due.
 	waiting bool
 	// runs: likewise, not counting messages that wait for a person (seatRuns).
 	runs bool
@@ -939,12 +939,12 @@ func localChatState(c *appContext, lc *settings.LocalChat) chatState {
 }
 
 // seatWaits reports whether seat s has work that runs by itself: a turn
-// running or queued, or messages a turn will take. Messages whose turns failed
+// running, or messages a turn will take. Messages whose turns failed
 // or that wait past the hop limit (needs_human, paused) wait for a person, so
 // they keep no chat live.
 func seatWaits(s node.SeatView) bool {
 	switch {
-	case s.Status == node.SeatRunning || s.TurnQueued:
+	case s.Status == node.SeatRunning:
 		return true
 	case s.Joined && s.Status == node.SeatOffline:
 		return false // its session is gone: nothing runs for it
@@ -958,7 +958,7 @@ func seatWaits(s node.SeatView) bool {
 // unlike for seatWaits, messages for a joined session, a stopped seat or in a
 // stopped project wait for their person.
 func seatRuns(s node.SeatView, stopped bool) bool {
-	return s.Status == node.SeatRunning || s.TurnQueued || !stopped && !s.Stopped && !s.Joined && seatWaits(s)
+	return s.Status == node.SeatRunning || !stopped && !s.Stopped && !s.Joined && seatWaits(s)
 }
 
 // liveMark is the live state of a local binding last seen by checkLive.

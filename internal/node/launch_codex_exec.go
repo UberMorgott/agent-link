@@ -38,7 +38,7 @@ func runCodexSeat(ctx context.Context, bin string, spec LaunchSpec, started func
 			return err
 		}
 		var err error
-		id, err = readCodexSeat(r, spec, started)
+		id, err = readCodexSeat(spec.heard(r), spec, started)
 		return err
 	})
 	if id != "" && (spec.Ran != nil || spec.Turn != nil) {

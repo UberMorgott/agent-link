@@ -475,7 +475,7 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 		return SeatDelivery{}, false
 	}
 	p := s.Pending[at]
-	c, running, queued, busy, failure := *s, st.run[seat] != nil, st.queued[seat], st.busy[seat], st.errs[seat]
+	c, running, busy, failure := *s, st.run[seat] != nil, st.busy[seat], st.errs[seat]
 	st.mu.Unlock()
 	d = SeatDelivery{Seat: seat, Label: c.Label, State: SeatDeliveryQueued}
 	l, _ := n.leases.get(leaseKey(seat, m.ID))
@@ -499,8 +499,6 @@ func (n *Node) seatPendingState(seat string, m Message) (d SeatDelivery, ok bool
 		if l.State == LeaseRetry && l.Reason == "wake_failed" && (d.Reason == whyPerson || d.Reason == nudgeWaits) {
 			d.Reason = whyWake
 		}
-	case queued:
-		d.Reason = whySlot
 	case running && (l.State == LeaseLeased || l.State == LeaseRunning):
 		d.Reason = whyRunning
 	case running:

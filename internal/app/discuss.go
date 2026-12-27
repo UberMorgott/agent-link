@@ -374,12 +374,7 @@ func (a *App) discussReply(w http.ResponseWriter, r *http.Request) {
 	}
 	a.changed(pid)
 	a.liveChanged()
-	if ask.Agent != nil {
-		// The asking seat's turn waits here: its turn slot goes to the seats
-		// of its chain meanwhile (LendTurn).
-		defer c.n.LendTurn(ask.Agent.Seat)()
-	}
-	// And no one in that chain asks it back meanwhile (DiscussSeat).
+	// No one in its chain asks the author back meanwhile (DiscussSeat).
 	defer c.n.WaitForReply(ask.Message)()
 	sub := a.events.subscribe()
 	defer sub.close()

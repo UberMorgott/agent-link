@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -28,8 +29,8 @@ import (
 // that session's (launch_confirmed; an ack that keeps failing keeps them
 // claimed by that session and is retried until it succeeds, launch_state.go).
 // A turn that
-// started and then failed, was interrupted or timed out drops the claim (the
-// hooks deliver them again), is launch_failed:<reason> and needs_human: it may
+// started and then failed, was interrupted or fell silent (turnSilence) drops
+// the claim (the hooks deliver them again), is launch_failed:<reason> and needs_human: it may
 // have acted in part, so nothing opens again for them. Only a launch that
 // failed before its turn started falls back to Terminal, once.
 //
@@ -104,7 +105,7 @@ var (
 	ErrNoTerminal = errors.New("no_terminal")
 	// ErrNoAgent: the agent's program (claude, codex, agy) is not found.
 	ErrNoAgent = errors.New("no_agent")
-	// ErrTurnTimeout: a desktop launch's first turn ran out of time.
+	// ErrTurnTimeout: a turn's agent gave no sign of life for turnSilence.
 	ErrTurnTimeout = errors.New("timeout")
 	// ErrTurnInterrupted: a desktop launch's first turn was interrupted.
 	ErrTurnInterrupted = errors.New("interrupted")
@@ -146,6 +147,16 @@ type LaunchSpec struct {
 	// Log, when set, gets what a direct turn notes on its way (a Codex thread
 	// it could not resume).
 	Log *slog.Logger
+	// alive hears the agent's signs of life (DesktopLauncher.Run).
+	alive func()
+}
+
+// heard is the agent's output r with its signs of life told to s.alive.
+func (s LaunchSpec) heard(r io.Reader) io.Reader {
+	if s.alive == nil {
+		return r
+	}
+	return aliveReader{r, s.alive}
 }
 
 func (s LaunchSpec) logInfo(msg string, args ...any) {

@@ -169,13 +169,12 @@ func TestSeatWaitsSkipsFailedAndPaused(t *testing.T) {
 		{node.SeatView{Pending: pend, Status: node.SeatOffline}, true},
 		{node.SeatView{Pending: pend, Status: node.SeatBusy}, true},
 		{node.SeatView{Status: node.SeatRunning}, true},
-		{node.SeatView{Status: node.SeatActive, TurnQueued: true}, true},
 		{node.SeatView{Pending: pend, Status: node.SeatNeedsHuman}, false},
 		{node.SeatView{Pending: pend, Status: node.SeatPaused}, false},
 	} {
 		if got := seatWaits(tc.v); got != tc.want {
-			t.Errorf("seatWaits(status %s, pending %d, queued %v) = %v, want %v",
-				tc.v.Status, len(tc.v.Pending), tc.v.TurnQueued, got, tc.want)
+			t.Errorf("seatWaits(status %s, pending %d) = %v, want %v",
+				tc.v.Status, len(tc.v.Pending), got, tc.want)
 		}
 	}
 }

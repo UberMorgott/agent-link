@@ -20,7 +20,7 @@ Persisted in `leases.json` (data dir) next to `sessions.json`.
 | `token` | wake token the prompt carries (`WakeMarker`) |
 | `attempts` | automatic leases so far (every via but `hook`) |
 | `fails` | failed leases per owner |
-| `deadline` | leased: proof due by; running: ack due by |
+| `deadline` | leased: proof due by; running: ack due by (`leaseSweep` renews that of a turn the node runs, `renewTurns`) |
 | `next_at` | retry: earliest next node wake (bounded backoff) |
 
 ## Transitions

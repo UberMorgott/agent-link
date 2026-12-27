@@ -90,14 +90,6 @@ func TestAgentStatuses(t *testing.T) {
 		t.Fatalf("agents\n got %+v\nwant %+v", rows, want)
 	}
 
-	// The running seat's turn waits for a discuss answer (it lent its slot).
-	n.seats.mu.Lock()
-	n.seats.lent["s1"] = true
-	n.seats.mu.Unlock()
-	if a := n.AgentStatuses("")[0]; a.State != AgentWaiting {
-		t.Fatalf("lent seat: %+v", a)
-	}
-
 	n.SetStopped(true)
 	for _, a := range n.AgentStatuses("") {
 		if a.State != AgentPaused {

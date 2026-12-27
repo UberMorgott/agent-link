@@ -597,7 +597,6 @@ var uiStrings = map[string]string{ //nolint:gosec // G101: UI sentences; keys li
 	"project.agents.status.active":      "работает",
 	"project.agents.status.idle":        "ждёт",
 	"project.agents.status.running":     "отвечает",
-	"project.agents.status.queued":      "ждёт очереди",
 	"project.agents.status.retry":       "прошлая попытка не дала ответа — повтор в {at}",
 	"project.agents.status.closed":      "не открыт — ответит, когда его спросят",
 	"project.agents.status.stopped":     "остановлен",

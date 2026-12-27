@@ -2,6 +2,7 @@ package node
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,8 +32,8 @@ import (
 //     (then codex://threads/<id>); the process is kept until turn/completed
 //     (the turn runs in it). Only status "completed" is a success.
 //
-// A turn that runs out of time (desktopTurnTimeout) ends with its whole
-// process tree (killTree).
+// A turn has no time limit; one whose agent prints nothing for turnSilence
+// ends with its whole process tree (killTree).
 //
 // Later wakes go the usual way (the session's inbox, `codex queue`).
 
@@ -49,6 +50,8 @@ type DesktopLauncher struct {
 	// Threads is the app's record of its seats' Codex threads: only its own are
 	// archived or deleted, and nil means none.
 	Threads *ThreadRecord
+	// silence replaces turnSilence when set (tests).
+	silence time.Duration
 }
 
 func (l DesktopLauncher) program(provider string) string {
@@ -60,8 +63,24 @@ func (l DesktopLauncher) program(provider string) string {
 	return provider
 }
 
-// desktopTurnTimeout bounds one headless first turn.
-const desktopTurnTimeout = 60 * time.Minute
+// turnSilence is how long a headless turn's agent may print nothing before it
+// counts as hung.
+const turnSilence = 60 * time.Minute
+
+// aliveReader calls alive for all its reader gives: an agent's output is its
+// sign of life.
+type aliveReader struct {
+	io.Reader
+	alive func()
+}
+
+func (r aliveReader) Read(p []byte) (int, error) {
+	k, err := r.Reader.Read(p)
+	if k > 0 {
+		r.alive()
+	}
+	return k, err
+}
 
 // Launch opens spec in Terminal.
 func (l DesktopLauncher) Launch(ctx context.Context, spec LaunchSpec) error {
@@ -100,8 +119,14 @@ func (l DesktopLauncher) Run(ctx context.Context, spec LaunchSpec, started func(
 	if spec.Seat != "" {
 		base = ctx
 	}
-	ctx, cancel := context.WithTimeout(base, desktopTurnTimeout)
-	defer cancel()
+	silence := cmp.Or(l.silence, turnSilence)
+	ctx, cancel := context.WithCancelCause(base)
+	hung := time.AfterFunc(silence, func() { cancel(ErrTurnTimeout) })
+	defer func() {
+		hung.Stop()
+		cancel(nil)
+	}()
+	spec.alive = func() { hung.Reset(silence) }
 	// The app shows the session live, as soon as its id is known.
 	var openErr error
 	seen := func(id string) {
@@ -125,7 +150,7 @@ func (l DesktopLauncher) Run(ctx context.Context, spec LaunchSpec, started func(
 		err = fmt.Errorf("%w: unknown provider %q", ErrNoAgent, spec.Provider)
 	}
 	switch {
-	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case err != nil && errors.Is(context.Cause(ctx), ErrTurnTimeout):
 		return fmt.Errorf("%w: %w", ErrTurnTimeout, err)
 	case err != nil:
 		return err
@@ -166,13 +191,14 @@ func runClaude(ctx context.Context, bin string, spec LaunchSpec, started func(st
 	cmd.Stderr = &stderr
 	hideWindow(cmd)
 	killTreeOnCancel(ctx, cmd)
-	out, err := cmd.StdoutPipe()
+	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
 	}
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
+	out := spec.heard(pipe)
 	id, serr := readClaudeStream(out, started, spec.Doing, spec.Ran, spec.Answer)
 	_, _ = io.Copy(io.Discard, out)
 	werr := cmd.Wait()
@@ -299,7 +325,7 @@ func (l DesktopLauncher) runCodex(ctx context.Context, bin string, spec LaunchSp
 	var id string
 	err := runCodexProcess(ctx, cmd, func(r io.Reader, w io.WriteCloser) error {
 		var terr error
-		id, terr = CodexTurn(ctx, r, w, spec, l.Version, started)
+		id, terr = CodexTurn(ctx, spec.heard(r), w, spec, l.Version, started)
 		return terr
 	})
 	if errors.Is(err, errCodexSeatNeedsThread) {

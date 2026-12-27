@@ -172,7 +172,6 @@ func TestSeatRuns(t *testing.T) {
 		{node.SeatView{Seat: stoppedSeat, Status: node.SeatStopped}, false, false},
 		{node.SeatView{Seat: joined, Status: node.SeatIdle}, false, false},
 		{node.SeatView{Status: node.SeatRunning}, true, true},
-		{node.SeatView{TurnQueued: true}, true, true},
 	} {
 		if got := seatRuns(tc.v, tc.stopped); got != tc.want {
 			t.Errorf("%d: %+v runs %v", i, tc.v, got)

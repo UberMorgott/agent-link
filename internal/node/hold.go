@@ -14,7 +14,7 @@ const (
 	// inboxWakeGrace while the session lives.
 	holdWake
 	// holdLaunch: a desktop launch's first turn has it (launchClaim); it holds
-	// for launchHold, no session being live yet.
+	// until the turn ends (runDirect), no session being live yet.
 	holdLaunch
 	// holdAck: a launched session took it and its ack is pending
 	// (holdForAck): it holds until released, delivered to nobody.
@@ -43,10 +43,8 @@ type hold struct {
 // session is live (a seat's mark does not depend on it: pass true).
 func (h hold) holds(now time.Time, live bool) bool {
 	switch h.kind {
-	case holdAck, holdTurn:
+	case holdLaunch, holdAck, holdTurn:
 		return true
-	case holdLaunch:
-		return now.Sub(h.at) < launchHold
 	case holdWake:
 		return live && now.Sub(h.at) < inboxWakeGrace
 	case holdHook:

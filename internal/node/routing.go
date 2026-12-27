@@ -396,7 +396,7 @@ func (n *Node) claimLocked(session string, want []string, via, token string, liv
 	deadline := now.Add(claimTTL)
 	switch via {
 	case ViaLaunch:
-		deadline = now.Add(launchHold)
+		deadline = now.Add(turnLease)
 	case ViaInbox, ViaQueue, ViaWaiter:
 		deadline = now.Add(inboxWakeGrace)
 	}

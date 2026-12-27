@@ -124,9 +124,6 @@ type SeatView struct {
 	// Error is why the node's last turn of it failed; it runs again at RetryAt,
 	// for a new message or at Start.
 	Error string `json:"error,omitempty"`
-	// TurnQueued: its turn (Status running) waits for a slot of the node's
-	// turn cap (TurnGate).
-	TurnQueued bool `json:"turn_queued,omitempty"`
 }
 
 // SeatRequest is the body of adding a seat.
@@ -149,11 +146,10 @@ type seatStore struct {
 	// its session is open in the agent's app (seatOccupied); quiet: its turn
 	// is its setup alone, which posts nothing; deferred: added with Defer and not
 	// started yet, so seatsDue leaves it to StartSeat.
-	run    map[string]context.CancelFunc
-	queued map[string]bool // a turn in run waits for a TurnGate slot
-	errs   map[string]string
-	busy   map[string]bool
-	quiet  map[string]bool
+	run   map[string]context.CancelFunc
+	errs  map[string]string
+	busy  map[string]bool
+	quiet map[string]bool
 	// reword: seats whose last posted answer to an agent was not English: their
 	// next turn is told so (memory only: a restart forgets it).
 	reword   map[string]bool
@@ -165,9 +161,6 @@ type seatStore struct {
 	// handling: per seat, the messages the node's running turn of it handles:
 	// the base of the chain of its messages without a reply (seatTurnBase).
 	handling map[string][]Message
-	// gated: seats whose running turn holds a TurnGate slot; lent: the ones
-	// that lent it while they wait for a discuss answer (LendTurn).
-	gated, lent map[string]bool
 	// doing: what each running node turn does (its agent's stream: setSeatDoing).
 	doing map[string]agentDoing
 	// left: the labels of the seats removed since the start: a message sent
@@ -189,9 +182,9 @@ type seatStore struct {
 func seatKey(seat, id string) string { return seat + "/" + id }
 
 func openSeats(dir string) (*seatStore, error) {
-	st := &seatStore{path: filepath.Join(dir, "seats.json"), run: map[string]context.CancelFunc{}, queued: map[string]bool{}, errs: map[string]string{},
+	st := &seatStore{path: filepath.Join(dir, "seats.json"), run: map[string]context.CancelFunc{}, errs: map[string]string{},
 		busy: map[string]bool{}, quiet: map[string]bool{}, reword: map[string]bool{}, deferred: map[string]bool{}, marks: map[string]hold{}, pauseLogged: map[string]bool{},
-		handling: map[string][]Message{}, gated: map[string]bool{}, lent: map[string]bool{}, doing: map[string]agentDoing{}, left: map[string]string{}, evicted: map[string]*Seat{}, ran: map[string]AgentRef{}}
+		handling: map[string][]Message{}, doing: map[string]agentDoing{}, left: map[string]string{}, evicted: map[string]*Seat{}, ran: map[string]AgentRef{}}
 	if _, err := readRecord(st.path, &st.seats, &st.bad); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -249,7 +242,7 @@ func (n *Node) Seats() []SeatView {
 	for _, s := range st.seats {
 		c := *s
 		c.Pending = slices.Clone(s.Pending)
-		v := SeatView{Seat: c, Error: st.errs[s.ID], TurnQueued: st.queued[s.ID]}
+		v := SeatView{Seat: c, Error: st.errs[s.ID]}
 		l := sess[s.SessionID]
 		switch {
 		case s.Stopped:
@@ -1266,7 +1259,7 @@ func (n *Node) seatUnread(sid string, filter bool, area string, actionable bool)
 		st.mu.Unlock()
 		return nil, nil
 	}
-	seat, pend, running := s.ID, slices.Clone(s.Pending), st.run[s.ID] != nil && !st.queued[s.ID]
+	seat, pend, running := s.ID, slices.Clone(s.Pending), st.run[s.ID] != nil
 	st.mu.Unlock()
 	for _, p := range pend {
 		um, chatArea, ok := n.seatMessage(seat, p)
@@ -1811,44 +1804,12 @@ func (n *Node) seatTurn(ctx context.Context, dl DirectLauncher, id string, intro
 	defer func() {
 		st.mu.Lock()
 		delete(st.run, id)
-		delete(st.queued, id)
 		delete(st.quiet, id)
 		delete(st.handling, id)
 		delete(st.doing, id)
 		st.mu.Unlock()
 		n.changed("seats")
 	}()
-	// Past the gate's cap the turn waits for a slot, marked running (no
-	// second turn of the seat starts) and queued; Stop or Remove ends the wait.
-	if g := n.turnGate; g != nil {
-		if !g.tryAcquire() {
-			st.mu.Lock()
-			st.queued[id] = true
-			st.mu.Unlock()
-			n.changed("seats")
-			if !g.acquire(ctx) {
-				return false
-			}
-			st.mu.Lock()
-			delete(st.queued, id)
-			st.mu.Unlock()
-		}
-		st.mu.Lock()
-		st.gated[id] = true
-		st.mu.Unlock()
-		defer func() {
-			// A slot lent while the turn waits for a discuss answer is not the
-			// turn's any more (LendTurn).
-			st.mu.Lock()
-			lent := st.lent[id]
-			delete(st.lent, id)
-			delete(st.gated, id)
-			st.mu.Unlock()
-			if !lent {
-				g.release()
-			}
-		}()
-	}
 	n.ackReplied(id)
 	seat, ok := n.takeSeat(ctx, id)
 	return ok && n.runSeatTurn(ctx, dl, seat, intro, open)
@@ -1884,107 +1845,6 @@ func (n *Node) takeSeat(ctx context.Context, id string) (Seat, bool) {
 	}
 	return seat, ok
 }
-
-// MaxParallelTurns is the default cap of TurnGate: the node turns of seats
-// (headless agent processes) that run at once on this machine.
-const MaxParallelTurns = 4
-
-// TurnGate caps the seat turns that run at once across the nodes sharing it
-// (SetTurnGate); a turn past the cap waits for a slot. A turn waiting for a
-// discuss answer lends its slot (LendTurn), so a chain of seats asking each
-// other never waits on its own slots; the slot it takes back when the cap is
-// full is a debt the next release pays instead of freeing a slot.
-type TurnGate struct {
-	slots chan struct{}
-	mu    sync.Mutex
-	debt  int
-}
-
-// NewTurnGate is a gate of max slots (at least one).
-func NewTurnGate(maxTurns int) *TurnGate {
-	return &TurnGate{slots: make(chan struct{}, max(maxTurns, 1))}
-}
-
-func (g *TurnGate) tryAcquire() bool {
-	select {
-	case g.slots <- struct{}{}:
-		return true
-	default:
-		return false
-	}
-}
-
-// acquire waits for a slot; false when ctx ended first.
-func (g *TurnGate) acquire(ctx context.Context) bool {
-	select {
-	case g.slots <- struct{}{}:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-// release frees the slot of a turn (or pays a debt): the slots in the gate
-// plus the debt count the turns holding one, so a release never blocks.
-func (g *TurnGate) release() {
-	g.mu.Lock()
-	if g.debt > 0 {
-		g.debt--
-		g.mu.Unlock()
-		return
-	}
-	g.mu.Unlock()
-	<-g.slots
-}
-
-// lend frees the slot of a turn that keeps running (restore takes it back).
-func (g *TurnGate) lend() { g.release() }
-
-// restore takes back a lent slot: a free one, else a debt (the cap is
-// exceeded until the next release).
-func (g *TurnGate) restore() {
-	select {
-	case g.slots <- struct{}{}:
-	default:
-		g.mu.Lock()
-		g.debt++
-		g.mu.Unlock()
-	}
-}
-
-// LendTurn lends the TurnGate slot of seat's running node turn while the turn
-// waits for a discuss answer: the seats it asks (and any they ask in turn)
-// run even when the chain's waiting turns hold every slot. restore takes the
-// slot back; it does nothing when nothing was lent or the turn ended since.
-func (n *Node) LendTurn(seat string) (restore func()) {
-	g := n.turnGate
-	st := n.seats
-	if g == nil || seat == "" {
-		return func() {}
-	}
-	st.mu.Lock()
-	ok := st.gated[seat] && !st.lent[seat]
-	if ok {
-		st.lent[seat] = true
-		g.lend()
-	}
-	st.mu.Unlock()
-	if !ok {
-		return func() {}
-	}
-	return func() {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		if st.lent[seat] {
-			delete(st.lent, seat)
-			g.restore()
-		}
-	}
-}
-
-// SetTurnGate shares gate g's cap with this node's seat turns (nil: no cap).
-// It must be set before Run.
-func (n *Node) SetTurnGate(g *TurnGate) { n.turnGate = g }
 
 // claimTurn claims msgs of seat for the node's turn of it (a hook or wake of
 // its session does not take them meanwhile), leaving out the ones no longer
@@ -2127,7 +1987,7 @@ func (n *Node) runSeatTurn(ctx context.Context, dl DirectLauncher, seat Seat, in
 	for _, m := range msgs {
 		// The seat keeps its own retry (seatRetry); a message whose lease is
 		// failed (or acked) is not in the turn, like a launch's.
-		took, err := n.leases.take(m.ID, seat.ID, owner, ViaSeat, "", now.Add(launchHold), now)
+		took, err := n.leases.take(m.ID, seat.ID, owner, ViaSeat, "", now.Add(turnLease), now)
 		if err != nil {
 			n.log.Warn("save leases", "err", err)
 		}

@@ -37,8 +37,8 @@ func pinMark(a *testNode, seat, id, kind string, age time.Duration) {
 }
 
 // A session's claim holds by kind: a hook's for claimTTL and a wake's for
-// inboxWakeGrace while the session lives, a launch's for launchHold live or
-// not, an ack-pending one until it is released.
+// inboxWakeGrace while the session lives, a launch's and an
+// ack-pending one, live or not, until it is released.
 func TestHoldRuleSessionClaims(t *testing.T) {
 	const s = "s-1"
 	live, gone := map[string]bool{s: true}, map[string]bool{}
@@ -55,7 +55,7 @@ func TestHoldRuleSessionClaims(t *testing.T) {
 		{pinWake, 0, gone, false},
 		{pinWake, inboxWakeGrace + time.Second, live, false},
 		{pinLaunch, 0, gone, true},
-		{pinLaunch, launchHold + time.Second, gone, false},
+		{pinLaunch, 48 * time.Hour, gone, true},
 		{pinAck, 0, gone, true},
 		{pinAck, 48 * time.Hour, gone, true},
 	} {

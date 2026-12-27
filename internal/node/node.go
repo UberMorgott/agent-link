@@ -95,9 +95,6 @@ type Node struct {
 	seats    *seatStore
 	// seatExtra is added to the environment of seat turns (SetSeatEnv).
 	seatExtra []string
-	// turnGate caps the seat turns that run at once, shared by the nodes of
-	// one app (SetTurnGate); nil: no cap.
-	turnGate *TurnGate
 	// waits: the discuss calls that wait for an answer (SetWaits).
 	waits   *WaitBook
 	folders folderMap

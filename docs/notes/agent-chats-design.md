@@ -16,8 +16,8 @@ only live temporary chats grouped per project.
 - A binding has at most one seat per provider; the first discuss adds it
   (`discuss.go:92-108`). A seat = one agent thread: `Seat.SessionID` (`internal/node/seats.go:72-86`),
   resumed headless each turn (`runSeatTurn` `seats.go:1013-1111`, `LaunchSpec.ResumeID` `:1081`;
-  Codex = `codex exec resume`, `internal/worker/command.go:141-149`; turn cap
-  `desktopTurnTimeout = 60m`, `internal/node/launch_desktop.go:58`).
+  Codex = `codex exec resume`, `internal/worker/command.go:141-149`; no time
+  limit, `turnSilence = 60m` without output ends it, `internal/node/launch_desktop.go`).
   => **Thread identity = (binding, provider).** Continuity is whatever key picks the binding.
 - `LocalChat` (`internal/settings/settings.go:156-170`): `Temporary|Topic`, `Project`, `Folder`,
   `Sessions` (creator first), `LastUsed`. Cap `MaxLocalChats = 64` (`settings.go:289`), `maxSeats = 8`
@@ -236,8 +236,8 @@ Order: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 (5 can run parallel to 2-4; 6 needs 5).
 
 ## Implemented (PR2-PR6) - final names
 
-Owner decisions taken: Q1 (a), Q2 (a), Q3 4 per machine (one `node.TurnGate` shared by every
-context of the app, since each local chat is its own node), Q5 yes.
+Owner decisions taken: Q1 (a), Q2 (a), Q3 4 per machine (removed 2026-12-27: seats' turns
+run without a cap), Q5 yes.
 
 - `settings.LocalChat`: `owner` (`LocalChatOwner {session, agent?, agent_type?, provider?}`),
   `retired` (time; set when the owner ended but an unread reply holds the chat), `unowned` (bool;
@@ -257,14 +257,13 @@ context of the app, since each local chat is its own node), Q5 yes.
   subagent among its live agents or never seen there), another session of `sessions` is live, a
   shared persistent chat (no owner, not temporary), or `waiting`, or a job/active chat runs.
   `waiting` = an open discuss waiter (one counter, `App.discussWaiters`, `discussWaiting` +-1 in
-  `discussReply`) or a seat's queue/turn (`pending`, status `running`, `turn_queued`). An unread
+  `discussReply`) or a seat's queue/turn (`pending`, status `running`). An unread
   reply alone never makes a chat live (it is the dashboard's needs_human); it only keeps a
   temporary or retired chat from GC (`localChatActivity`). Session start/end publishes `projects`.
 - Web (`web/src/lib/localChats.ts`, `LocalChatGroup.vue`): local bindings grouped by
   `local_chat.project` ("Без проекта" last); a temporary chat shows while `live` and for
   `HIDE_GRACE_MS = 60 s` after last live/`last_active`; `retired` chats never show; project chats
   and topics always. Label = `agent_type` / provider / main, plus topic.
-- `SeatView.turn_queued`: the seat's turn (status `running`) waits for a TurnGate slot.
 - Retire: `App.retireOwnedChats` every 15 s (gcLoop); owner gone = session live in no context
   (after it was seen live in this app run) or subagent missing from `Session.LiveAgents` (after it
   was seen there); after `RetireGrace = 90s` gone: `RemoveSeat` all seats (cancels turn ->

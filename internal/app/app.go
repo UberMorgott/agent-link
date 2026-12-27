@@ -109,9 +109,6 @@ type App struct {
 	// discussLocks serialize, per local binding (discussLock), the calls that
 	// add seats: discuss, join, invite, the page's own.
 	discussLocks [64]sync.Mutex
-	// turns caps the seat turns of every context that run at once
-	// (node.MaxParallelTurns); the rest wait in line.
-	turns *node.TurnGate
 	// waits is who waits in a discuss call, kept over restarts of a context.
 	waits *node.WaitBook
 	// threads records the Codex threads every context opened for seats: the
@@ -217,7 +214,7 @@ func New(path string, log *slog.Logger) (*App, error) {
 		Ifaces: settings.SystemIfaces, PickFolder: pickFolder, PickFile: pickFile,
 		Agents: settings.SystemFinder, zeroTier: true, Discovery: true,
 		Version: selfupdate.Version, Latest: latestRelease, Notes: selfupdate.Changelog,
-		events: newEventBroadcaster(), turns: node.NewTurnGate(node.MaxParallelTurns), waits: node.NewWaitBook(),
+		events: newEventBroadcaster(), waits: node.NewWaitBook(),
 		threads: node.OpenThreadRecord(filepath.Join(filepath.Dir(path), "data", "seat_threads.json"), log),
 	}, nil
 }

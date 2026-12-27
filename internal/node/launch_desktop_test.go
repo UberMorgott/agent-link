@@ -490,6 +490,37 @@ func TestLaunchDirectLeaseNotGone(t *testing.T) {
 	}
 }
 
+// A desktop launch's first turn far longer than a lease keeps its claim and
+// lease: nobody else gets its messages.
+func TestLongLaunchKeepsLease(t *testing.T) {
+	l := &fakeDirect{direct: true, session: "sess-l"}
+	dir := t.TempDir()
+	a, b := deliveryPair(t, dir, nil, l)
+	m := ask(t, a, b, "please look")
+	l.during = func() {
+		a.sess.claimMu.Lock()
+		c := a.sess.claims[m.ID]
+		c.at = c.at.Add(-10 * turnLease)
+		a.sess.claims[m.ID] = c
+		a.sess.claimMu.Unlock()
+		now := time.Now()
+		for range 10 {
+			now = now.Add(turnLease * 2 / 3)
+			a.leaseSweep(now)
+			a.launchDue(context.Background(), now)
+			if v, _ := a.leases.get(m.ID); v.State != LeaseRunning || v.Owner != "sess-l" || !v.Deadline.After(now) || !a.launchHeld()[m.ID] {
+				t.Errorf("lease of the running first turn: %+v", v)
+			}
+		}
+	}
+	a.launchDue(context.Background(), time.Now().Add(launchGrace+time.Second))
+	a.directWG.Wait()
+	waitAttempts(t, b, m, AttemptLaunchRequested, AttemptLaunchConfirmed)
+	if v, _ := a.leases.get(m.ID); v.State != LeaseAcked || v.Attempts != 1 || len(l.allRuns()) != 1 || len(a.launchHeld()) != 0 {
+		t.Fatalf("lease %+v, runs %d, held %v", v, len(l.allRuns()), a.launchHeld())
+	}
+}
+
 // In desktop mode the node claims the messages, runs the first turn itself
 // with them as its prompt and reads them as the opened session's only once
 // the turn succeeded; it is the area's last session from then on (its

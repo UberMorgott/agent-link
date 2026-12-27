@@ -171,7 +171,6 @@ export interface SeatView {
   // joined: an open session that joined the chat itself; the app never runs it.
   joined?: boolean
   status: string
-  turn_queued?: boolean // its turn (running) waits for a free slot
   error?: string
   retry_at?: string // the next try after a failed turn (year 1: none)
   pending?: { id: string; ask?: boolean }[]
@@ -283,7 +282,7 @@ export interface ProjectView {
 }
 
 // LocalActivityView (internal/app/localchats.go): a local project chat's use.
-// live: a caller waits or a turn runs (or is queued); live_ended_at: when it
+// live: a caller waits or a turn runs or is due; live_ended_at: when it
 // last stopped being live (absent while live, or never live).
 export interface LocalActivityView {
   live: boolean
@@ -303,7 +302,7 @@ export interface LocalChatOwner {
 }
 
 // LocalChatView (internal/app/localchats.go): a local agents' chat.
-// live: a caller waits or a turn runs or is queued; live_ended_at: when it last
+// live: a caller waits or a turn runs or is due; live_ended_at: when it last
 // stopped being live (absent while live, or never live). retired: its
 // owner ended and only an unread reply holds it (never live, never listed in
 // the sidebar). project: the folder's local project ("" none).

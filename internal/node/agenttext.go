@@ -118,7 +118,6 @@ const (
 	whyHuman     = "ходы не удались — нажмите «Запустить»"
 	whyStopped   = "агент остановлен"
 	whyPaused    = "агенты на паузе"
-	whySlot      = "ждёт свободного места для запуска"
 	whyRunning   = "агент уже работает над этим сообщением"
 	whyOther     = "агент занят другим сообщением"
 	whyUnsure    = "не удалось проверить, не открыт ли сеанс в другом окне — получит, когда это станет ясно"
@@ -139,7 +138,6 @@ var agentReasons = map[string]string{
 	whyStopped:              "agent stopped",
 	whyPaused:               "agents paused by owner",
 	HoldText(HoldAutoLimit): HoldNote(HoldAutoLimit),
-	whySlot:                 "waits for a free run slot",
 	whyRunning:              "agent is working on this message",
 	whyOther:                "agent is busy with another message",
 	whyUnsure:               "cannot tell if the session is open in another window: gets it once that is clear",

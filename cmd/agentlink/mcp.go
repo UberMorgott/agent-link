@@ -153,7 +153,7 @@ type mcpTools struct {
 
 // seatStatusNote tells an agent what a seat's status means for an ask.
 const seatStatusNote = "Status closed: standby, agent-link starts it when asked; closed + joined: offline, session not connected, messages wait. " +
-	"running + turn_queued: waits for a free run slot. paused: asked past the auto-hop limit, waits for a person. " +
+	"paused: asked past the auto-hop limit, waits for a person. " +
 	"needs_human: retries exhausted, owner must press Start."
 
 // newMCPTools builds the agentlink MCP server on the local API of cfg, its

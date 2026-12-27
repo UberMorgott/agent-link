@@ -1166,70 +1166,76 @@ func TestSeatMixedTurnChainBase(t *testing.T) {
 	}
 }
 
-// Q3: past the turn gate's cap a seat's turn waits in line, shown queued;
-// stopping the seat ends its wait, and no more turns than the cap run.
-func TestSeatTurnsWaitForTurnGate(t *testing.T) {
+// The turns of different seats all run at once: none waits for another's end.
+func TestSeatTurnsRunAtOnce(t *testing.T) {
+	const seats = 6
 	l := &seatLauncher{}
 	release := make(chan struct{})
-	var mu sync.Mutex
-	var now, peak int
-	count := func(d int) {
-		mu.Lock()
-		defer mu.Unlock()
-		now += d
-		peak = max(peak, now)
-	}
-	running := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
+	var running atomic.Int32
 	l.set(nil, func(LaunchSpec) {
-		count(1)
+		running.Add(1)
 		<-release
-		count(-1)
 	})
 	a := seatNode(t, t.TempDir(), t.TempDir(), l)
-	a.SetTurnGate(NewTurnGate(2))
-	for range 3 {
+	defer close(release)
+	for range seats {
 		if _, err := a.AddSeat(SeatRequest{Provider: ProviderCodex}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	queued := func() (ids []string) {
-		for _, s := range a.Seats() {
-			if s.TurnQueued && s.Status == SeatRunning {
-				ids = append(ids, s.ID)
-			}
-		}
-		return ids
-	}
-	eventually(t, "two turns run, one waits", func() bool { return running() == 2 && len(queued()) == 1 })
-	waiting := queued()[0]
-	if _, err := a.StopSeat(waiting); err != nil {
+	eventually(t, "every seat's turn runs at once", func() bool { return running.Load() == seats })
+}
+
+// A seat's turn far longer than a lease keeps its message: the sweeps renew the
+// lease, no second turn or session gets it, and the turn's end acknowledges it.
+func TestLongSeatTurnKeepsLease(t *testing.T) {
+	l := &seatLauncher{}
+	a := seatNode(t, t.TempDir(), t.TempDir(), l)
+	claude, _ := addSeats(t, a)
+	runs := len(l.all())
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	end := sync.OnceFunc(func() { close(release) })
+	defer end()
+	l.set(nil, func(spec LaunchSpec) {
+		started <- struct{}{}
+		<-release
+		spec.Answer("done")
+	})
+	chat, _ := a.NewProjectChat(nil)
+	m, err := a.SendRequest(SendRequest{ChatID: chat.ID, Body: "review", AuthorKind: AuthorHuman, AskSeats: []string{claude.ID}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "stop ends the wait", func() bool {
-		s, err := a.seatView(waiting)
-		return err == nil && s.Status == SeatStopped && !s.TurnQueued
+	a.seatsDue(t.Context(), time.Now())
+	<-started
+	key, now := leaseKey(claude.ID, m.ID), time.Now()
+	for range 10 {
+		now = now.Add(turnLease * 2 / 3)
+		a.leaseSweep(now)
+		a.seatsDue(t.Context(), now)
+		if v, _ := a.leases.get(key); v.State != LeaseRunning || v.Owner != seatOwner(claude.ID) || !v.Deadline.After(now) || v.Attempts != 1 {
+			t.Fatalf("lease of the running turn at +%v: %+v", time.Until(now), v)
+		}
+	}
+	if _, ok := a.seatClaim(claude.SessionID, m.ID, false, ""); ok {
+		t.Fatal("a hook took the running turn's message")
+	}
+	end()
+	eventually(t, "the turn's end acknowledges", func() bool {
+		v, _ := a.leases.get(key)
+		return v.State == LeaseAcked && seatByLabel(t, a, "Claude").Status != SeatRunning
 	})
-	if _, err := a.StartSeat(waiting, false); err != nil {
+	if n := len(l.all()) - runs; n != 1 {
+		t.Fatalf("%d turns for one message", n)
+	}
+	// Nobody runs the turn any more: such a lease lapses.
+	if _, err := a.leases.take("m-dead", claude.ID, seatOwner(claude.ID), ViaSeat, "", now.Add(turnLease), now); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "started again: waits again", func() bool { return len(queued()) == 1 })
-	close(release)
-	eventually(t, "every turn ran", func() bool {
-		for _, s := range a.Seats() {
-			if s.SessionID == "" || s.Status == SeatRunning {
-				return false
-			}
-		}
-		return true
-	})
-	mu.Lock()
-	defer mu.Unlock()
-	if peak != 2 {
-		t.Fatalf("%d turns ran at once under a cap of 2", peak)
+	now = now.Add(turnLease)
+	a.renewTurns(now)
+	if ends := a.leases.due(now, func(string) bool { return false }, func(string) time.Time { return now }); len(ends) != 1 || ends[0].id != "m-dead" || ends[0].reason != "deadline" {
+		t.Fatalf("lease of a turn nobody runs: %+v", ends)
 	}
 }
 

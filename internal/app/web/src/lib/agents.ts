@@ -13,7 +13,7 @@ import type { AgentCounts, AgentStatus, SeatView } from '@/types'
 export const AGENT_STATUS_VERSION = '0.6.42'
 
 // States at work (a green dot; they count on the agents button): the main
-// agent's own, and waiting for its subagents or for a free slot.
+// agent's own, and waiting for its subagents (queued: an older peer's, for a free slot).
 export const BUSY_STATES = ['thinking', 'edit', 'command', 'read', 'waiting', 'subagents', 'queued']
 // States of an agent open but doing nothing (a yellow dot).
 const IDLE_STATES = ['idle']
@@ -44,9 +44,8 @@ export function providerName(provider: string): string {
 export function seatStatusText(seat: SeatView): string {
   if (seat.joined) return t('project.agents.joined') + ' · ' + t('project.agents.status.' + (seat.status === 'closed' ? 'away' : seat.status))
   if (seat.status === 'closed' && Date.parse(seat.retry_at || '') > 0) return fmt('project.agents.status.retry', { at: clock(seat.retry_at) })
-  return t('project.agents.status.' + (waitsForSlot(seat) ? 'queued' : seat.status))
+  return t('project.agents.status.' + seat.status)
 }
-function waitsForSlot(seat: SeatView): boolean { return seat.status === 'running' && !!seat.turn_queued }
 
 // seatStartable: the owner can start the seat: it is stopped, or the app runs
 // it and it waits for a person, failed or never ran.
@@ -58,7 +57,7 @@ export function seatStartable(seat: SeatView): boolean {
 const SEAT_STATE: Record<string, string> = {
   running: 'thinking', active: 'thinking', idle: 'idle', closed: 'off', stopped: 'stopped', busy: 'idle', needs_human: 'needs_human', paused: 'paused',
 }
-export function seatState(seat: SeatView): string { return waitsForSlot(seat) ? 'queued' : SEAT_STATE[seat.status] || 'idle' }
+export function seatState(seat: SeatView): string { return SEAT_STATE[seat.status] || 'idle' }
 // seatDoing is what the seat does, in words: a seat is paused by the hop limit
 // alone (the owner's pause is not a seat's status).
 export function seatDoing(seat: SeatView): string {

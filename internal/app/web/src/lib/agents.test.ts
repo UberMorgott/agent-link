@@ -45,7 +45,6 @@ const AGENT_STRINGS: Record<string, string> = {
   'inbox.agents.dur.d': '{n} дн',
   'project.agents.joined': 'открытая сессия',
   'project.agents.status.running': 'отвечает',
-  'project.agents.status.queued': 'ждёт очереди',
   'project.agents.status.retry': 'прошлая попытка не дала ответа — повтор в {at}',
   'project.agents.status.closed': 'не открыт — ответит, когда его спросят',
   'project.agents.status.away': 'не на связи — сообщения подождут',
@@ -96,14 +95,13 @@ describe('agent rows', () => {
     expect(worstState([])).toBe('none')
   })
 
-  it('format seat status, queued turns, retry time, hop-limit wording and startability', () => {
+  it('format seat status, retry time, hop-limit wording and startability', () => {
     const now = Date.parse('2026-09-29T10:00:00Z')
     vi.useFakeTimers({ now, toFake: ['Date'] })
     onTestFinished(() => { vi.useRealTimers() })
     const seat = (extra: Partial<SeatView>): SeatView => ({ id: 's1', provider: 'codex', label: 'Codex', status: 'closed', session_id: 'sid', ...extra })
-    expect(seatState(seat({ status: 'running', turn_queued: true }))).toBe('queued')
-    expect(seatStatusText(seat({ status: 'running', turn_queued: true }))).toBe('ждёт очереди')
-    expect(seatDoing(seat({ status: 'running', turn_queued: true }))).toBe('ждёт очереди')
+    expect(seatState(seat({ status: 'running' }))).toBe('thinking')
+    expect(seatDoing(seat({ status: 'running' }))).toBe('думает')
     expect(seatStatusText(seat({ status: 'running' }))).toBe('отвечает')
     expect(seatStatusText(seat({ status: 'closed', retry_at: '2026-09-29T10:05:00Z' }))).toMatch(/^прошлая попытка не дала ответа — повтор в \d\d:\d\d$/)
     expect(seatStatusText(seat({ status: 'closed', retry_at: '0001-01-01T00:00:00Z' }))).toBe('не открыт — ответит, когда его спросят')

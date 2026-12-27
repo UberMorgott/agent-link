@@ -28,9 +28,10 @@ const (
 	// it sits in a dialog); its background waiter wakes it from then on. A
 	// wake's hold lasts as long.
 	inboxWakeGrace = 2 * time.Minute
-	// launchHold bounds a launch claim: the first turn's own timeout, plus the
-	// time to end it (runDirect drops or acknowledges it before that).
-	launchHold = desktopTurnTimeout + 5*time.Minute
+	// turnLease is the lease of a turn the node runs (a seat's, a desktop
+	// launch's first): leaseSweep renews it while the turn runs, however long,
+	// so it lapses only when nobody runs the turn any more.
+	turnLease = turnSilence + 5*time.Minute
 	// queuedOwnerMax bounds how long a session keeps a message whose wake
 	// prompt sits in its queue or inbox while it shows no activity (active: its
 	// last hook event, not a heartbeat): a session whose waiter hit its wake cap
@@ -63,7 +64,7 @@ const (
 	leaseBackoffMin = 15 * time.Second
 	leaseBackoffMax = 5 * time.Minute
 	// runningHold is how long a running lease waits for its ack.
-	runningHold = launchHold
+	runningHold = turnLease
 	// leaseHoldMax bounds a held lease whose ack keeps failing (holdForAck):
 	// then it is failed and the message is released to the hooks.
 	leaseHoldMax = time.Hour

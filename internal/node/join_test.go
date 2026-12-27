@@ -99,14 +99,12 @@ func TestJoinedCodexThreadNotArchived(t *testing.T) {
 	}
 }
 
-// A joined seat is never run headless: not when due, started by a person, past
-// the turn gate, with its session's TTL over, nor after a restart. Its message
-// waits with a reason and its status is closed.
+// A joined seat is never run headless: not when due, started by a person, with
+// its session's TTL over, nor after a restart. Its message waits with a reason and its status is closed.
 func TestJoinedSeatNeverRunsHeadless(t *testing.T) {
 	l := &seatLauncher{}
 	data, dir, p := t.TempDir(), t.TempDir(), newTestProject(t)
 	a := seatNodeOf(t, p, data, dir, l)
-	a.SetTurnGate(NewTurnGate(1))
 	s := joinLive(t, a, ProviderClaude, "s-1", dir)
 	chat, _ := a.NewProjectChat(nil)
 	if err := a.EndSession("s-1"); err != nil {

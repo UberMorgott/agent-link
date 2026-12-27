@@ -1,97 +1,12 @@
 package app
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 
 	"github.com/UberMorgott/agent-link/internal/node"
 )
-
-// blockingSeatRunner holds every turn open until gate is closed or ctx ends.
-type blockingSeatRunner struct {
-	mu      sync.Mutex
-	started int
-	gate    chan struct{}
-}
-
-func (*blockingSeatRunner) Launch(context.Context, node.LaunchSpec) error { return nil }
-func (*blockingSeatRunner) Direct(string) bool                            { return true }
-func (r *blockingSeatRunner) Run(ctx context.Context, spec node.LaunchSpec, started func(string)) error {
-	r.mu.Lock()
-	r.started++
-	r.mu.Unlock()
-	started(cmpOr(spec.ResumeID, spec.Provider+"-1"))
-	select {
-	case <-r.gate:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return nil
-}
-
-// POST /join propagates turn_queued from a seat waiting for a TurnGate slot.
-func TestJoinPropagatesTurnQueued(t *testing.T) {
-	runner := &blockingSeatRunner{gate: make(chan struct{})}
-	h := projectsHarness(t, "alice", "", func(a *App) {
-		a.Launcher = runner
-		a.turns = node.NewTurnGate(1)
-	})
-	t.Cleanup(func() { close(runner.gate) })
-	dir := repoDir(t)
-	first := joinAs(t, h, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir})
-	base := "projects/" + first.Project + "/seats"
-	var claude, codex node.SeatView
-	if code, raw := h.api(t, http.MethodPost, base, map[string]any{"provider": "claude"}, &claude); code != http.StatusOK {
-		t.Fatalf("add claude: %d %s", code, raw)
-	}
-	eventuallyApp(t, "claude holds the single turn slot", func() bool {
-		runner.mu.Lock()
-		defer runner.mu.Unlock()
-		return runner.started == 1
-	})
-	if code, raw := h.api(t, http.MethodPost, base, map[string]any{"provider": "codex"}, &codex); code != http.StatusOK {
-		t.Fatalf("add codex: %d %s", code, raw)
-	}
-	eventuallyApp(t, "codex waits for a slot", func() bool {
-		for _, s := range h.app.projects[first.Project].n.Seats() {
-			if s.ID == codex.ID {
-				return s.Status == node.SeatRunning && s.TurnQueued
-			}
-		}
-		return false
-	})
-	code, raw := h.do(t, http.MethodPost, "/join", jsonOf(t, map[string]any{"session_id": "s-1", "source": "claude", "folder": dir}), nil)
-	var got joinResult
-	if err := json.Unmarshal([]byte(raw), &got); code != http.StatusOK || err != nil {
-		t.Fatalf("re-join: %d %s (%v)", code, raw, err)
-	}
-	if !strings.Contains(raw, `"turn_queued":true`) {
-		t.Fatalf("raw join lacks turn_queued: %s", raw)
-	}
-	var foundClaude, foundCodex bool
-	for _, p := range got.Participants {
-		switch p.Seat {
-		case claude.ID:
-			foundClaude = true
-			if p.Status != node.SeatRunning || p.TurnQueued {
-				t.Fatalf("running seat marked queued: %+v", p)
-			}
-		case codex.ID:
-			foundCodex = true
-			if p.Status != node.SeatRunning || !p.TurnQueued {
-				t.Fatalf("queued seat missing turn_queued: %+v", p)
-			}
-		}
-	}
-	if !foundClaude || !foundCodex {
-		t.Fatalf("participants %+v", got.Participants)
-	}
-}
 
 // POST .../seats/{sid}/start releases paused asks (ResumeSeat), while discuss's
 // automatic StartSeat does not.

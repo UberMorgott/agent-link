@@ -1,7 +1,6 @@
 package node
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -137,9 +136,7 @@ func TestAgyTurnFailures(t *testing.T) {
 		}
 	})
 	t.Run("timeout", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		defer cancel()
-		if err := (DesktopLauncher{}).Run(ctx, agySpec(t, "hang"), func(string) {}); !errors.Is(err, ErrTurnTimeout) {
+		if err := (DesktopLauncher{silence: 3 * time.Second}).Run(t.Context(), agySpec(t, "hang"), func(string) {}); !errors.Is(err, ErrTurnTimeout) {
 			t.Fatalf("timeout: %v", err)
 		}
 	})

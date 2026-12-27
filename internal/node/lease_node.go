@@ -167,13 +167,37 @@ func (n *Node) queuedTurns(active map[string]time.Time, now time.Time) {
 	}
 }
 
-// leaseSweep ends the leases that lost their owner (a session that is not
-// live any more, here or in another context: Hub.ownerGone) or passed their
-// deadline without proof, fails the ones whose session stayed silent on a
+// renewTurns keeps the leases of the turns this node runs now (seats' turns and
+// desktop launches' first turns) from lapsing, however long they take.
+func (n *Node) renewTurns(now time.Time) {
+	var seats, launches []string
+	st := n.seats
+	st.mu.Lock()
+	for k, m := range st.marks {
+		if m.kind == holdTurn {
+			seats = append(seats, k)
+		}
+	}
+	st.mu.Unlock()
+	n.deliv.mu.Lock()
+	for _, p := range n.deliv.pending {
+		if p.direct {
+			launches = append(launches, p.ids...)
+		}
+	}
+	n.deliv.mu.Unlock()
+	n.leases.renew(seats, ViaSeat, now)
+	n.leases.renew(launches, ViaLaunch, now)
+}
+
+// leaseSweep renews the leases of the node's own running turns, ends the
+// leases that lost their owner (a session that is not live any more, here or
+// in another context: Hub.ownerGone) or passed their deadline without proof, fails the ones whose session stayed silent on a
 // queued wake for queuedOwnerMax (queued_stale: a person decides; a turn its
 // rollout shows running is no silence, queuedTurns), saves what is not saved
 // and prunes the book.
 func (n *Node) leaseSweep(now time.Time) {
+	n.renewTurns(now)
 	live := n.sess.liveIDs(now)
 	active := n.sess.activeAts()
 	n.queuedTurns(active, now) // before due: no rollout is read under the book's lock
