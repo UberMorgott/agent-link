@@ -27,18 +27,17 @@ var agentErrors = map[string]string{
 	"error.discuss_not_explicit": "only a discussion created with until_done can be finished this way",
 
 	// Codes the UI's calls answer too (errorCode).
-	"error.bad_request":       "bad request: an argument is missing, invalid or excludes another",
-	"error.dir":               "folder must be the absolute path of an existing directory",
-	"error.dir_taken":         "folder is bound to another project",
-	"error.empty_body":        "body is empty",
-	"error.not_found":         "no such chat or project here: gone, or it did not start",
-	"error.unknown_chat":      "no such chat",
-	"error.chat_closed":       "chat closed: start a new one",
-	"error.not_running":       "project is not running: a person must check agent-link",
-	"error.not_configured":    "agent-link is not set up: a person must fill in its settings",
-	"error.too_many_projects": "limit reached: 32 projects or 64 temporary and local chats; idle local projects close by themselves, else a person must leave a project or close a chat",
-	"error.project_binding":   "a project's entry in the settings file is damaged: a person must leave that project and join it again",
-	"error.internal":          "internal error: details in agentlink.log",
+	"error.bad_request":     "bad request: an argument is missing, invalid or excludes another",
+	"error.dir":             "folder must be the absolute path of an existing directory",
+	"error.dir_taken":       "folder is bound to another project",
+	"error.empty_body":      "body is empty",
+	"error.not_found":       "no such chat or project here: gone, or it did not start",
+	"error.unknown_chat":    "no such chat",
+	"error.chat_closed":     "chat closed: start a new one",
+	"error.not_running":     "project is not running: a person must check agent-link",
+	"error.not_configured":  "agent-link is not set up: a person must fill in its settings",
+	"error.project_binding": "a project's entry in the settings file is damaged: a person must leave that project and join it again",
+	"error.internal":        "internal error: details in agentlink.log",
 }
 
 // agentText is the text of code for an agent, vars ("{name}", value, …) filled

@@ -114,7 +114,7 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 		lc = a.s.Bindings[i].Chat
 		if err == nil {
 			// Hold the binding live until the request reaches its seat so a
-			// concurrent eviction or GC cannot drop it before SendRequest.
+			// concurrent GC cannot drop it before SendRequest.
 			a.discussWaitingLocked(pid, 1)
 			defer a.discussWaiting(pid, -1)
 		}

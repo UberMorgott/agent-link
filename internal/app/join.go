@@ -65,7 +65,7 @@ type chatPlace struct {
 	chat, seat string
 	dir        string // the folder it joined from, "" when it took part already
 	// record saves a caller that just joined among the chat's sessions, which
-	// keep the chat (localChatEvictTierLocked): before the call succeeds, once
+	// keep the chat (chatHasLiveSession): before the call succeeds, once
 	// nothing refuses it. nil when it took part already.
 	record func() error
 }

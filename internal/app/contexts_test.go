@@ -135,14 +135,12 @@ func TestLeaveProject(t *testing.T) {
 	b := newBinding(t, t.TempDir())
 	on := true
 	a := startApp(t, settings.Settings{Handler: worker.HandlerClaude, HandlerCommand: []string{"agentlink-test-no-such-agent"},
-		AutoAnswer: &on, Bindings: []settings.ProjectBinding{b}})
+		AutoAnswer: &on, MaxJobs: 1, Bindings: []settings.ProjectBinding{b}})
 	a.mu.Lock()
 	c, slots := a.projects[b.ID], a.slots
 	a.mu.Unlock()
-	// Every shared slot is taken: a new job stays queued, so the worker is busy.
-	for range worker.DefaultMaxJobs {
-		defer slots.Hold()()
-	}
+	// The only shared slot is taken: a new job stays queued, so the worker is busy.
+	defer slots.Hold()()
 	if err := c.w.Accept(node.Message{ID: "0123456789abcdef0123456789abcdef", From: "bob", To: "alice", Body: "hi", CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}

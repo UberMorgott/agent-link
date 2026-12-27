@@ -170,9 +170,9 @@ func (r *recorder) quiet(t *testing.T) {
 	}
 }
 
-func newWorker(t *testing.T, run Runner, rec *recorder, state string, timeout time.Duration) *Worker {
+func newWorker(t *testing.T, run Runner, rec *recorder, state string, idle time.Duration) *Worker {
 	t.Helper()
-	w, err := New(run, rec.send, state, t.TempDir(), Options{Timeout: timeout}, nil)
+	w, err := New(run, rec.send, state, t.TempDir(), Options{IdleTimeout: idle}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestTimeoutFailsWithoutRetry(t *testing.T) {
 	began := time.Now()
 	accept(t, w, msg(id1, "hang"))
 	got := rec.wait(t, 1)[0]
-	if !strings.Contains(got.Body, "timed out") || got.ReplyTo != id1 || got.JobStatus != node.JobFailed {
+	if !strings.Contains(got.Body, ErrIdle) || got.ReplyTo != id1 || got.JobStatus != node.JobFailed {
 		t.Fatalf("reply = %+v", got)
 	}
 	if d := time.Since(began); d > 10*time.Second {
@@ -471,7 +471,7 @@ func TestIdleTimeoutKillsStalledAgent(t *testing.T) {
 }
 
 // An agent that keeps streaming past the idle window is not idle; it finishes
-// under the hard timeout with its streamed answer.
+// with its streamed answer.
 func TestSteadyStreamOutlivesIdleWindow(t *testing.T) {
 	rec := newRecorder()
 	steady := fakeAgent(t, "stream-steady")
@@ -489,7 +489,7 @@ func TestSteadyStreamOutlivesIdleWindow(t *testing.T) {
 	}
 	// The idle window must exceed the 1s a -race binary sleeps before it exits.
 	w, err := New(steady.Runner(), send, t.TempDir(), t.TempDir(),
-		Options{IdleTimeout: 1500 * time.Millisecond, Timeout: 20 * time.Second, ActivityEvery: every}, nil)
+		Options{IdleTimeout: 1500 * time.Millisecond, ActivityEvery: every}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

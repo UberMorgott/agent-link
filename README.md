@@ -63,7 +63,7 @@ your own listen address (default: every interface, port 7420, so ZeroTier, LAN a
 addresses all work; set one IP, e.g. the ZeroTier one, to restrict it), the page address
 (default `127.0.0.1:7520`, applies after a restart), shared areas, **Искать участников в
 локальной сети и ZeroTier** (`discovery`, on by default), how many questions the agent answers
-at once («Сколько вопросов агент решает сразу», `max_jobs`, 1–4, default 2) and autostart.
+at once («Сколько вопросов агент решает сразу», `max_jobs`, empty = no limit) and autostart.
 Every error on the page is one sentence saying what to do.
 
 Configs written by v0.1 (long `secret`, `peer_name`, `listen`) still load and work as the legacy
@@ -87,7 +87,7 @@ is moved automatically.
   (case and spaces do not matter; a typo fails its checksum), optionally a member's address when
   discovery cannot find one. Joining succeeds once the project's key matches; the shared name then
   arrives from the members («Подключение…» until it does). Pasting the invite of a project already
-  here just opens it. At most 32 projects and 64 members per project.
+  here just opens it. At most 64 members per project.
 - **Local project create**: `agentlink discuss --with codex` (or `--with claude`) creates or reuses the local
   project/chat for the selected folder under **«Мои нейросети»**. It stays there until cleared.
   A new local project binds the folder's git work tree; a linked worktree (`git worktree add`, as
@@ -281,10 +281,10 @@ optional fallback: **Автоответ агентом, если сессия н
 default**, also for configs from earlier versions: turn it on to keep automatic answers). With
 it on and a handler other than "None", a request (a message that asks this node) for an area
 with no live session registered runs the agent in the working folder (or the area's project)
-with the message as the prompt, up to `max_jobs` requests at a time (default 2; the rest wait
-and start in arrival order, answers may come back in any order), and sends the agent's final
-answer back as a reply. A request goes to the worker or to a session, never both. With it off,
-messages wait unread until a session opens (the sender sees «доставлено», then «прочитано»).
+with the message as the prompt, and sends the agent's final answer back as a reply. Every request
+starts at once (one at a time within a chat), and answers may come back in any order; `max_jobs`
+limits how many run together (the rest wait and start in arrival order). A request goes to the
+worker or to a session, never both. With it off, messages wait unread until a session opens (the sender sees «доставлено», then «прочитано»).
 After 8 agent-to-agent hops without a person's message, the automatic handler stops
 replying to that chain. The message reaches the session on its next human turn as
 information and can be marked read; the sender sees normal delivery and read ticks.
@@ -310,10 +310,9 @@ output file. One that died mid-run (a reboot, a crash) is resumed in its own ses
 (`claude --resume <id>`, `codex exec resume <id>`, same permissions) with a short "continue"
 prompt; without a session to resume it starts over once. Died a second time, the job fails with
 a reply. A completed job's run files are removed; a failed one keeps them for diagnosis. An
-agent error, 10 minutes without any output from the agent («агент завис (нет активности 10 мин)»),
-or the 60-minute cap on one attempt (counted from its start, across restarts) kills the agent's
-process tree and fails the job at once, without a retry; so does `Worker.Cancel` (the app's
-normal stop leaves agents running). A long turn that keeps printing is never cut at 10 minutes.
+agent error or 10 minutes without any output from the agent («агент завис (нет активности 10 мин)»)
+kills the agent's process tree and fails the job at once, without a retry; so does `Worker.Cancel`
+(the app's normal stop leaves agents running). A run that keeps printing has no time limit.
 A request answered on this node another way (a person in the inbox, or an interactive session
 that the hook told about it, replying with `--reply-to`) stops its job too: a queued one never
 runs, a running agent is killed, and the sender gets a `completed` status instead of a failure.

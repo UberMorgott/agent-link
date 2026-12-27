@@ -67,8 +67,8 @@ export function settingsBody(f: SettingsFields, rows: ProjectsBody, saved: AppSe
     areas: f.areas.split(',').map((a) => a.trim()).filter(Boolean),
     projects: rows.valid ? rows.projects : (saved?.projects || {}),
     discovery: f.discovery,
-    // Empty is the default; anything that is not a whole number is sent as -1
-    // so the server names the field instead of silently using the default.
+    // Empty is no limit; anything that is not a whole number is sent as -1
+    // so the server names the field instead of silently dropping the limit.
     max_jobs: maxJobs === '' ? 0 : (/^\d+$/.test(maxJobs) ? Number(maxJobs) : -1),
     autostart: f.autostart,
     auto_answer: f.auto_answer,

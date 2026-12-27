@@ -729,9 +729,7 @@ watch(() => app.settings, (s) => { showSettings(s); void showHooks() }, { immedi
                   name="max_jobs"
                   type="number"
                   min="1"
-                  max="4"
                   step="1"
-                  placeholder="2"
                 /></label>
                 <p class="hint">
                   {{ t("settings.max_jobs.hint") }}

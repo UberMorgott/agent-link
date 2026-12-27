@@ -739,12 +739,11 @@ func TestInviteHoldsItsChat(t *testing.T) {
 		done <- code
 	}()
 	waitsForChat(t, h, in.Project)
-	h.app.mu.Lock()
-	removed := h.app.retireIdleLocalProjectLocked(time.Now())
-	h.app.mu.Unlock()
+	gcAt(h, time.Now().Add(LocalIdleTTL+time.Hour))
+	kept := hasBinding(h, in.Project)
 	unlock()
-	if code := <-done; removed || code != http.StatusOK || !hasBinding(h, in.Project) {
-		t.Fatalf("removed %v, invite %d", removed, code)
+	if code := <-done; !kept || code != http.StatusOK || !hasBinding(h, in.Project) {
+		t.Fatalf("kept %v, invite %d", kept, code)
 	}
 }
 

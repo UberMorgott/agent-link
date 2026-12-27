@@ -110,7 +110,7 @@ func TestValidateBindings(t *testing.T) {
 	if filepath.Separator == '\\' {
 		dupDir = strings.ToUpper(dirA)
 	}
-	many := make([]ProjectBinding, MaxProjects+1)
+	many := make([]ProjectBinding, 100)
 	for i := range many {
 		many[i] = newBinding(t, "")
 	}
@@ -136,7 +136,7 @@ func TestValidateBindings(t *testing.T) {
 			bs[0].Peers = []string{"127.0.0.1:7420"}
 			return bs
 		}, "project_binding"},
-		"too many":       {func([]ProjectBinding) []ProjectBinding { return many }, "too_many_projects"},
+		"many":           {func([]ProjectBinding) []ProjectBinding { return many }, ""},
 		"alias 64 runes": {func(bs []ProjectBinding) []ProjectBinding { bs[0].Alias = strings.Repeat("я", 64); return bs }, ""},
 	}
 	for name, c := range cases {
@@ -220,33 +220,6 @@ func TestValidateOwnedLocalChats(t *testing.T) {
 	}
 	if o := (&LocalChat{Topic: "api", Sessions: []string{"s1"}}).OwnerOf(); o != nil {
 		t.Fatalf("shared topic owned: %+v", o)
-	}
-}
-
-// CanAddBinding is the one cap check for a new binding: a project up to
-// MaxProjects, a local chat up to MaxLocalChats, each counted apart.
-func TestCanAddBinding(t *testing.T) {
-	var bs []ProjectBinding
-	for range MaxProjects {
-		bs = append(bs, newBinding(t, ""))
-	}
-	var p *Problem
-	if err := CanAddBinding(bs, false); !errors.As(err, &p) || p.Key != "too_many_projects" {
-		t.Fatalf("project past the cap: %v", err)
-	}
-	if err := CanAddBinding(bs, true); err != nil {
-		t.Fatalf("a chat beside full projects: %v", err)
-	}
-	for range MaxLocalChats {
-		b := newBinding(t, "")
-		b.Chat = &LocalChat{}
-		bs = append(bs, b)
-	}
-	if err := CanAddBinding(bs, true); !errors.As(err, &p) {
-		t.Fatalf("chat past the cap: %v", err)
-	}
-	if MaxBindings != MaxProjects+MaxLocalChats {
-		t.Fatal("MaxBindings")
 	}
 }
 

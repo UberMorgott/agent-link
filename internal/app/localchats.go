@@ -229,25 +229,12 @@ func (a *App) discussContextLocked(ctx context.Context, req discussRequest, dir 
 	}
 	owner := discussOwner(req)
 	needChat := owner != nil || req.Topic != "" || fresh || folderless
-	now := time.Now()
 	if pid == "" && !folderless {
 		// A new local project binds the whole work tree, whatever subfolder
 		// asks first, and a linked worktree its main checkout (a worktree is
 		// a working copy of that project, removed when its work is done); a
 		// project folder outside git binds itself.
 		root := cmp.Or(tree.Main, dir)
-		if needChat {
-			// When both caps are full, verify a chat slot can be freed before
-			// evicting an existing project for a request that would still fail.
-			if err := settings.CanAddBinding(a.s.Bindings, true); err != nil && !a.hasEvictableLocalChatLocked(now) {
-				return "", false, err
-			}
-		}
-		if err := settings.CanAddBinding(a.s.Bindings, false); err != nil {
-			if !a.retireIdleLocalProjectLocked(now) {
-				return "", false, err
-			}
-		}
 		if pid, err = a.addLocalLocked(ctx, root, nil, filepath.Base(root)); err != nil {
 			return "", false, err
 		}
@@ -279,11 +266,6 @@ func (a *App) discussContextLocked(ctx context.Context, req discussRequest, dir 
 		}
 		if best >= 0 {
 			return a.s.Bindings[best].ID, false, a.touchLocalChatLocked(best, req.SessionID)
-		}
-	}
-	if err := settings.CanAddBinding(a.s.Bindings, true); err != nil {
-		if !a.retireIdleLocalChatLocked(now) {
-			return pid, created, err
 		}
 	}
 	// A temporary chat of no owner says so, for an older build that takes
@@ -363,207 +345,6 @@ func chatHasLiveSession(lc *settings.LocalChat, live map[string]map[string]bool)
 		return live[o.Session][o.Agent]
 	}
 	return slices.ContainsFunc(lc.Sessions, func(s string) bool { _, ok := live[s]; return ok })
-}
-
-// localChatEvictTierLocked classifies local chat binding b for eviction at the
-// MaxLocalChats cap (or as a child of an evicted local project): lower tiers
-// leave first (0 dead clean, 1 dead unread/pending, 2 idle temporary, 3 idle
-// shared topic). Live, busy, active UntilDone, FinishRequested with fresh
-// unread or pending work, and healthy chats with a live session or
-// unread/pending work return ok=false.
-func (a *App) localChatEvictTierLocked(b settings.ProjectBinding, now time.Time, live *map[string]map[string]bool) (tier int, last time.Time, ok bool) {
-	lc := b.Chat
-	if lc == nil || b.ScopeOf() != settings.ProjectScopeLocal || (lc.UntilDone && !lc.FinishRequested) || a.retiring[b.ID] || a.discussWaiters[b.ID] > 0 {
-		return 0, time.Time{}, false
-	}
-	c := a.projects[b.ID]
-	if c == nil {
-		return 0, time.Time{}, false
-	}
-	st := localChatState(c, lc)
-	if st.waiting || st.running {
-		return 0, time.Time{}, false
-	}
-	retired := !lc.Retired.IsZero()
-	gone := folderGone(b.WorkDir())
-	pending := hasSeatPending(c)
-	age := a.idleAge(now)(st.last)
-	if lc.FinishRequested {
-		staleUnread := age >= StaleUnreadTTL
-		if (st.unread && !staleUnread) || (pending && (!gone || !staleUnread)) {
-			return 0, time.Time{}, false
-		}
-		if !st.unread && !pending {
-			return 0, st.last, true
-		}
-		return 1, st.last, true
-	}
-	sessionLive := false
-	if !retired {
-		if *live == nil {
-			*live = a.liveAgentsLocked()
-		}
-		sessionLive = chatHasLiveSession(lc, *live)
-	}
-	expired := lc.Temporary && !sessionLive && age >= TempChatIdle
-	dead := retired || gone || expired
-	switch {
-	case dead && !st.unread && !pending:
-		return 0, st.last, true
-	case dead:
-		return 1, st.last, true
-	case sessionLive || st.unread || pending:
-		return 0, time.Time{}, false
-	case lc.Temporary:
-		return 2, st.last, true
-	default:
-		return 3, st.last, true
-	}
-}
-
-// hasEvictableLocalChatLocked reports whether at least one local chat can be
-// evicted to free a MaxLocalChats slot.
-func (a *App) hasEvictableLocalChatLocked(now time.Time) bool {
-	var live map[string]map[string]bool
-	for _, b := range a.s.Bindings {
-		if _, _, ok := a.localChatEvictTierLocked(b, now, &live); ok {
-			return true
-		}
-	}
-	return false
-}
-
-// retireIdleLocalProjectLocked makes room for a new project at the MaxProjects
-// cap: folder_missing local projects leave first (childless clean, childless
-// unread/pending, then with only evictable children), then idle local projects
-// (seatless, then with idle seats, then with only evictable child chats),
-// tie-broken by least recently used (max activity of the project and its
-// children). A network project, a project with a live registered session,
-// waiting/running work, healthy unread/pending work, or any protected child
-// chat never leaves. When evicting a project with idle children, its children
-// leave first so no orphan child binding is ever left behind.
-func (a *App) retireIdleLocalProjectLocked(now time.Time) bool {
-	type cand struct {
-		pid      string
-		children []string
-		tier     int
-		last     time.Time
-	}
-	var live map[string]map[string]bool
-	var cs []cand
-	for _, b := range a.s.Bindings {
-		c := a.projects[b.ID]
-		if b.Chat != nil || b.ScopeOf() != settings.ProjectScopeLocal || c == nil || a.retiring[b.ID] || a.discussWaiters[b.ID] > 0 {
-			continue
-		}
-		st := localChatState(c, nil)
-		if st.waiting || st.running || len(c.n.Sessions()) > 0 {
-			continue
-		}
-		gone := folderGone(b.Dir)
-		pending := hasSeatPending(c)
-		if !gone && (st.unread || pending) {
-			continue
-		}
-		var children []string
-		blocked := false
-		last := st.last
-		for _, o := range a.s.Bindings {
-			if o.Chat == nil || o.Chat.Project != b.ID {
-				continue
-			}
-			_, clast, ok := a.localChatEvictTierLocked(o, now, &live)
-			if !ok {
-				blocked = true
-				break
-			}
-			children = append(children, o.ID)
-			if clast.After(last) {
-				last = clast
-			}
-		}
-		if blocked {
-			continue
-		}
-		var tier int
-		switch {
-		case gone && len(children) == 0 && !st.unread && !pending:
-			tier = 0
-		case gone && len(children) == 0:
-			tier = 1
-		case gone:
-			tier = 2
-		case len(children) == 0 && len(c.n.Seats()) == 0:
-			tier = 3
-		case len(children) == 0:
-			tier = 4
-		default:
-			tier = 5
-		}
-		cs = append(cs, cand{b.ID, children, tier, last})
-	}
-	slices.SortFunc(cs, func(x, y cand) int {
-		return cmp.Or(cmp.Compare(x.tier, y.tier), x.last.Compare(y.last))
-	})
-	for _, c := range cs {
-		childFailed := false
-		for _, cid := range c.children {
-			if err := a.leaveProjectLocked(cid); err != nil {
-				a.log.Warn("retire idle local project child", "project", c.pid, "child", cid, "err", err)
-				childFailed = true
-				break
-			}
-			a.forgetOwnerLocked(cid)
-			delete(a.chatLive, cid)
-			a.log.Info("idle local chat retired with project", "project", c.pid, "chat", cid)
-			go a.events.publish("projects", projectTopic(cid), "status")
-		}
-		if childFailed {
-			continue
-		}
-		if err := a.leaveProjectLocked(c.pid); err != nil {
-			a.log.Warn("retire idle local project", "project", c.pid, "err", err)
-			continue
-		}
-		a.forgetOwnerLocked(c.pid)
-		delete(a.chatLive, c.pid)
-		a.log.Info("idle local project retired to make room", "project", c.pid, "tier", c.tier)
-		go a.events.publish("projects", projectTopic(c.pid), "status")
-		return true
-	}
-	return false
-}
-
-// retireIdleLocalChatLocked makes room for a new local chat at the
-// MaxLocalChats cap (localChatEvictTierLocked). It reports whether one left.
-func (a *App) retireIdleLocalChatLocked(now time.Time) bool {
-	type cand struct {
-		pid  string
-		tier int
-		last time.Time
-	}
-	var live map[string]map[string]bool
-	var cs []cand
-	for _, b := range a.s.Bindings {
-		if tier, last, ok := a.localChatEvictTierLocked(b, now, &live); ok {
-			cs = append(cs, cand{b.ID, tier, last})
-		}
-	}
-	slices.SortFunc(cs, func(x, y cand) int {
-		return cmp.Or(cmp.Compare(x.tier, y.tier), x.last.Compare(y.last))
-	})
-	for _, c := range cs {
-		if err := a.leaveProjectLocked(c.pid); err != nil {
-			a.log.Warn("retire idle local chat", "project", c.pid, "err", err)
-			continue
-		}
-		a.forgetOwnerLocked(c.pid)
-		delete(a.chatLive, c.pid)
-		a.log.Info("idle local chat retired to make room", "project", c.pid, "tier", c.tier)
-		go a.events.publish("projects", projectTopic(c.pid), "status")
-		return true
-	}
-	return false
 }
 
 // localProjectOfLocked is the deepest local project holding folder dir, or "".
@@ -708,7 +489,7 @@ func (a *App) gcLoop(ctx context.Context) {
 //
 // Its data goes to .left, as a leave's. An unread reply whose session ended
 // (ChatInfo.NeedsHuman) keeps a dead binding for up to StaleUnreadTTL so a
-// person can read or reassign it without permanently pinning the cap.
+// person can read or reassign it, but not for ever.
 func (a *App) gcLocalChats(now time.Time) {
 	a.gcLeave(now, a.gcCandidates(now))
 }

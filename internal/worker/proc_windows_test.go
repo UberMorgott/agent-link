@@ -20,7 +20,7 @@ func TestTimeoutKillsProcessTree(t *testing.T) {
 	w := newWorker(t, fakeAgent(t, "tree").Runner(), rec, t.TempDir(), 2*time.Second)
 	start(t, w)
 	accept(t, w, msg(id1, "hang with a child"))
-	if got := rec.wait(t, 1)[0]; !strings.Contains(got.Body, "timed out") {
+	if got := rec.wait(t, 1)[0]; !strings.Contains(got.Body, ErrIdle) {
 		t.Fatalf("reply = %+v", got)
 	}
 	data, err := os.ReadFile(filepath.Clean(pidFile))

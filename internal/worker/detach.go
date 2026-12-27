@@ -294,12 +294,12 @@ func (w *Worker) lastMessage(id string, rec Proc) string {
 	return strings.TrimSpace(string(data))
 }
 
-// watch follows a detached run until it ends, times out, is cancelled, or
+// watch follows a detached run until it ends, goes idle, is cancelled, or
 // ctx is cancelled: then the agent keeps running and the job stays running on
 // disk for the next start to reattach.
 func (w *Worker) watch(ctx context.Context, j *Job, p *proc) {
 	w.mu.Lock()
-	m, attempt, started := j.Request, j.Attempts, j.StartedAt
+	m, attempt := j.Request, j.Attempts
 	j.Proc.Watches++
 	rec := *j.Proc
 	if err := w.save(j); err != nil {
@@ -337,8 +337,6 @@ func (w *Worker) watch(ctx context.Context, j *Job, p *proc) {
 	}()
 	idle := time.NewTimer(w.opt.IdleTimeout)
 	defer idle.Stop()
-	hard := time.NewTimer(time.Until(started.Add(w.opt.Timeout)))
-	defer hard.Stop()
 	read := func() {
 		if f == nil {
 			var err error
@@ -398,8 +396,6 @@ func (w *Worker) watch(ctx context.Context, j *Job, p *proc) {
 			return
 		case <-idle.C:
 			stop = errIdleTimeout
-		case <-hard.C:
-			stop = errHardTimeout
 		case <-cancelled:
 			stop = errCancelled
 		case <-tick.C:
@@ -413,12 +409,9 @@ func (w *Worker) watch(ctx context.Context, j *Job, p *proc) {
 	case <-time.After(10 * time.Second):
 	}
 	relay.stop()
-	switch {
-	case errors.Is(stop, errIdleTimeout):
+	if errors.Is(stop, errIdleTimeout) {
 		w.finish(j, node.JobFailed, "", fmt.Sprintf("%s (нет активности %s)", ErrIdle, minutes(w.opt.IdleTimeout)))
-	case errors.Is(stop, errHardTimeout):
-		w.finish(j, node.JobFailed, "", fmt.Sprintf("handler timed out after %s", w.opt.Timeout))
-	default:
+	} else {
 		w.finish(j, node.JobFailed, "", ErrCancelled)
 	}
 }

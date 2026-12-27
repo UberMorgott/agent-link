@@ -138,8 +138,8 @@ answer is sent to the other person. Consequences, which are rules:
   others' uncommitted work). Never route the prompt through a shell.
   Streaming output (`--output-format stream-json --verbose`, `codex exec --json`) is only parsed
   for activity lines and the answer; it does not change what the agent may do.
-- Every run is bounded: `max_jobs` (1–4, default 2) agents at once, a 10-minute hard timeout and
-  a 3-minute idle timeout (no stdout line), both kill the process tree.
+- Every request starts at once (one at a time per chat); `max_jobs` (empty = no limit) caps how many
+  run together. A run has no total time limit: 10 minutes without a stdout line kill its process tree.
 - Agents run detached and outlive the app (quit, restart, update, settings save); the next start
   reattaches, or resumes the agent's session if it died mid-run. Sessions are therefore
   persisted by the agent CLI (no `--no-session-persistence` / `--ephemeral`). A resume must keep
