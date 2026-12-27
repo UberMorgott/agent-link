@@ -643,54 +643,6 @@ func TestAutoLocalProjectBindsGitRoot(t *testing.T) {
 	}
 }
 
-// At the project cap the least recently used idle local project leaves to make
-// room: seatless first, then seated idle, then one with only idle child chats
-// (cascading its children first). Projects with a live registered session or a
-// protected child chat (UntilDone) stay.
-func TestRetireIdleLocalProjectPicksLeastRecentlyUsed(t *testing.T) {
-	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	project := func(dir string) localChatResult {
-		r := discussIn(t, h, map[string]any{"folder": dir})
-		seatThread(t, h, r.Project) // its turn ended: its last activity is now
-		time.Sleep(10 * time.Millisecond)
-		return r
-	}
-	old, newer, seated := project(repoDir(t)), project(repoDir(t)), project(repoDir(t))
-	chatDir, liveDir, protectedDir := repoDir(t), repoDir(t), repoDir(t)
-	withChat := project(chatDir)
-	childTopic := discussIn(t, h, map[string]any{"folder": chatDir, "topic": "t"})
-	seatThread(t, h, childTopic.Project)
-	withLiveSession := project(liveDir)
-	registerSession(t, h, "live-local-sess", liveDir)
-	withUntilDone := project(protectedDir)
-	udChild := discussIn(t, h, map[string]any{"folder": protectedDir, "until_done": true})
-	seatThread(t, h, udChild.Project)
-	for _, r := range []localChatResult{old, newer, withChat, withLiveSession, withUntilDone} {
-		removeSeats(t, h, r.Project)
-	}
-	retire := func() bool {
-		h.app.mu.Lock()
-		defer h.app.mu.Unlock()
-		return h.app.retireIdleLocalProjectLocked(time.Now())
-	}
-	if !retire() || hasBinding(h, old.Project) || !hasBinding(h, newer.Project) {
-		t.Fatalf("first: old %v newer %v", hasBinding(h, old.Project), hasBinding(h, newer.Project))
-	}
-	if !retire() || hasBinding(h, newer.Project) {
-		t.Fatal("second: newer kept")
-	}
-	if !retire() || hasBinding(h, seated.Project) || !hasBinding(h, withChat.Project) {
-		t.Fatalf("third: seated %v withChat %v", hasBinding(h, seated.Project), hasBinding(h, withChat.Project))
-	}
-	if !retire() || hasBinding(h, withChat.Project) || hasBinding(h, childTopic.Project) {
-		t.Fatalf("fourth: withChat %v childTopic %v", hasBinding(h, withChat.Project), hasBinding(h, childTopic.Project))
-	}
-	if retire() || !hasBinding(h, withLiveSession.Project) || !hasBinding(h, withUntilDone.Project) || !hasBinding(h, udChild.Project) {
-		t.Fatalf("fifth retired protected project: liveSession=%v withUntilDone=%v udChild=%v",
-			hasBinding(h, withLiveSession.Project), hasBinding(h, withUntilDone.Project), hasBinding(h, udChild.Project))
-	}
-}
-
 // A local project and chat whose folder was removed (an agent's git worktree)
 // are shown as folder_missing and collected once nothing waits in them; a
 // chat with an unread reply stays, and so does its project.
@@ -923,336 +875,41 @@ func TestGCExpiresStaleUnreadAndUnblocksMissingFolderProject(t *testing.T) {
 	}
 }
 
-// retireIdleLocalChatLocked evicts dead chats first (clean before unread), then
-// LRU idle temporary chats, then idle shared topics, while protecting UntilDone,
-// live-session, waiting, and healthy unread chats.
-func TestRetireIdleLocalChatPriorityAndProtection(t *testing.T) {
+// Neither projects nor local chats are limited, and a new one closes no idle one.
+func TestManyProjectsAndChats(t *testing.T) {
 	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	dir := repoDir(t)
-	discussIn(t, h, map[string]any{"folder": dir})
-	registerSession(t, h, "live-1", dir)
-
-	mk := func(req map[string]any) localChatResult {
-		t.Helper()
-		r := discussIn(t, h, req)
+	idleDir := repoDir(t)
+	idle := discussIn(t, h, map[string]any{"folder": idleDir})
+	idleChat := discussIn(t, h, map[string]any{"folder": idleDir, "topic": "old"})
+	for _, r := range []localChatResult{idle, idleChat} {
 		seatThread(t, h, r.Project)
-		time.Sleep(10 * time.Millisecond)
-		return r
-	}
-	replyUnread := func(r localChatResult) {
-		t.Helper()
-		n := h.app.projects[r.Project].n
-		if _, err := n.SendRequest(node.SendRequest{ChatID: r.Chat, ReplyTo: r.ID, Body: "answer", Seat: r.Seat, AuthorKind: node.AuthorAgent}); err != nil {
-			t.Fatal(err)
-		}
-		if !localChatState(h.app.projects[r.Project], nil).unread {
-			t.Fatalf("reply in %s is not unread", r.Project)
-		}
-	}
-	markRetired := func(pid string) {
-		t.Helper()
-		h.app.mu.Lock()
-		defer h.app.mu.Unlock()
-		i := h.app.bindingIndex(pid)
-		lc := *h.app.s.Bindings[i].Chat
-		lc.Retired = time.Now().UTC()
-		if err := h.app.saveLocalChatLocked(i, lc); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	deadClean := mk(map[string]any{"folder": dir, "temporary": true})
-	markRetired(deadClean.Project)
-	deadUnread := mk(map[string]any{"folder": dir, "session_id": "dead-unread"})
-	replyUnread(deadUnread)
-	markRetired(deadUnread.Project)
-	idleTemp := mk(map[string]any{"folder": dir, "temporary": true})
-	idleTopic := mk(map[string]any{"folder": dir, "topic": "design"})
-
-	untilDone := mk(map[string]any{"folder": dir, "until_done": true})
-	liveOwned := mk(map[string]any{"folder": dir, "session_id": "live-1"})
-	freshUnread := mk(map[string]any{"folder": dir, "session_id": "fresh-unread"})
-	replyUnread(freshUnread)
-	waiting := mk(map[string]any{"folder": dir, "temporary": true})
-	h.app.discussWaiting(waiting.Project, 1)
-	defer h.app.discussWaiting(waiting.Project, -1)
-
-	evict := func() bool {
-		h.app.mu.Lock()
-		defer h.app.mu.Unlock()
-		return h.app.retireIdleLocalChatLocked(time.Now())
-	}
-
-	for _, want := range []struct {
-		name string
-		pid  string
-	}{
-		{"deadClean", deadClean.Project},
-		{"deadUnread", deadUnread.Project},
-		{"idleTemp", idleTemp.Project},
-		{"idleTopic", idleTopic.Project},
-	} {
-		if !evict() || hasBinding(h, want.pid) {
-			t.Fatalf("expected %s (%s) to be evicted", want.name, want.pid)
-		}
-	}
-	if evict() {
-		t.Fatal("evicted a protected chat")
-	}
-	for name, pid := range map[string]string{
-		"untilDone": untilDone.Project, "liveOwned": liveOwned.Project,
-		"freshUnread": freshUnread.Project, "waiting": waiting.Project,
-	} {
-		if !hasBinding(h, pid) {
-			t.Fatalf("protected chat %s was evicted", name)
-		}
-	}
-}
-
-// At MaxLocalChats, discuss evicts a dead/idle local chat to make room; when
-// every slot is protected (UntilDone), discuss returns too_many_projects.
-func TestDiscussEvictsAtMaxLocalChats(t *testing.T) {
-	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	dir := repoDir(t)
-	discussIn(t, h, map[string]any{"folder": dir})
-
-	// Add 1 retired unread chat and fill the remaining MaxLocalChats-1 slots with UntilDone chats.
-	retired := discussIn(t, h, map[string]any{"folder": dir, "session_id": "retired-unread"})
-	seatThread(t, h, retired.Project)
-	if _, err := h.app.projects[retired.Project].n.SendRequest(node.SendRequest{
-		ChatID: retired.Chat, ReplyTo: retired.ID, Body: "answer", Seat: retired.Seat, AuthorKind: node.AuthorAgent,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !localChatState(h.app.projects[retired.Project], nil).unread {
-		t.Fatal("retired chat reply is not unread")
+		removeSeats(t, h, r.Project)
 	}
 	h.app.mu.Lock()
-	ri := h.app.bindingIndex(retired.Project)
-	rlc := *h.app.s.Bindings[ri].Chat
-	rlc.Retired = time.Now().UTC()
-	if err := h.app.saveLocalChatLocked(ri, rlc); err != nil {
-		h.app.mu.Unlock()
-		t.Fatal(err)
-	}
-	for range settings.MaxLocalChats - 1 {
-		b := newBinding(t, "")
-		b.Scope = settings.ProjectScopeLocal
-		b.Chat = &settings.LocalChat{Temporary: true, UntilDone: true, Folder: dir, LastUsed: time.Now().UTC()}
-		h.app.s.Bindings = append(h.app.s.Bindings, b)
-	}
-	h.app.mu.Unlock()
-
-	// Creating a new UntilDone chat succeeds by evicting the retired chat.
-	added := discussIn(t, h, map[string]any{"folder": dir, "until_done": true})
-	if hasBinding(h, retired.Project) || !hasBinding(h, added.Project) {
-		t.Fatalf("retired=%v added=%v", hasBinding(h, retired.Project), hasBinding(h, added.Project))
-	}
-
-	// Now all MaxLocalChats slots are UntilDone: another discuss returns 409 too_many_projects.
-	code, raw := h.do(t, http.MethodPost, "/discuss", jsonOf(t, map[string]any{
-		"folder": dir, "provider": node.ProviderCodex, "body": "question", "temporary": true,
-	}), nil)
-	if code != http.StatusConflict {
-		t.Fatalf("at full protected cap: %d %s, want 409", code, raw)
-	}
-}
-
-// Creating or joining a network project at MaxProjects retires an idle local
-// project to make room.
-func TestCreateAndJoinProjectRetiresIdleLocalProjectAtCap(t *testing.T) {
-	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	idle1 := discussIn(t, h, map[string]any{"folder": repoDir(t)})
-	seatThread(t, h, idle1.Project)
-	removeSeats(t, h, idle1.Project)
-	idle2 := discussIn(t, h, map[string]any{"folder": repoDir(t)})
-	seatThread(t, h, idle2.Project)
-	removeSeats(t, h, idle2.Project)
-
-	h.app.mu.Lock()
-	for len(h.app.s.Bindings) < settings.MaxProjects {
+	for range 40 {
 		h.app.s.Bindings = append(h.app.s.Bindings, newBinding(t, ""))
 	}
+	for range 80 {
+		b := newBinding(t, "")
+		b.Scope = settings.ProjectScopeLocal
+		b.Chat = &settings.LocalChat{Temporary: true, Folder: idleDir, LastUsed: time.Now().UTC()}
+		h.app.s.Bindings = append(h.app.s.Bindings, b)
+	}
+	before := len(h.app.s.Bindings)
 	h.app.mu.Unlock()
 
+	discussIn(t, h, map[string]any{"folder": repoDir(t), "topic": "new"}) // a project and its chat
 	var created ProjectView
-	if code, raw := h.api(t, http.MethodPost, "projects", map[string]any{"name": "Net1"}, &created); code != http.StatusOK {
-		t.Fatalf("create project at cap with idle local project: %d %s", code, raw)
+	if code, raw := h.api(t, http.MethodPost, "projects", map[string]any{"name": "Net"}, &created); code != http.StatusOK {
+		t.Fatalf("create: %d %s", code, raw)
 	}
-	if hasBinding(h, idle1.Project) || !hasBinding(h, created.ID) {
-		t.Fatalf("idle1=%v created=%v", hasBinding(h, idle1.Project), hasBinding(h, created.ID))
-	}
-
-	net2 := newBinding(t, "")
-	invite := config.FormatInvite(net2.ID, net2.Epoch, net2.Secret)
+	net := newBinding(t, "")
 	var joined JoinResult
-	if code, raw := h.api(t, http.MethodPost, "projects/join", map[string]any{"invite": invite}, &joined); code != http.StatusOK {
-		t.Fatalf("join project at cap with idle local project: %d %s", code, raw)
+	if code, raw := h.api(t, http.MethodPost, "projects/join", map[string]any{"invite": config.FormatInvite(net.ID, net.Epoch, net.Secret)}, &joined); code != http.StatusOK {
+		t.Fatalf("join: %d %s", code, raw)
 	}
-	if hasBinding(h, idle2.Project) || !hasBinding(h, net2.ID) {
-		t.Fatalf("idle2=%v joined=%v", hasBinding(h, idle2.Project), hasBinding(h, net2.ID))
-	}
-}
-
-// Regression (#45): at MaxProjects, idle local projects that kept their seat or
-// idle child topic chats still auto-evict instead of deadlocking discuss with
-// too_many_projects.
-func TestDiscussEvictsSeatedAndTopicLocalProjectsAtMaxProjects(t *testing.T) {
-	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	seated := discussIn(t, h, map[string]any{"folder": repoDir(t)})
-	seatThread(t, h, seated.Project)
-
-	topicDir := repoDir(t)
-	topicChild := discussIn(t, h, map[string]any{"folder": topicDir, "topic": "audit"})
-	seatThread(t, h, topicChild.Project)
-	h.app.mu.Lock()
-	topicProj := h.app.localProjectOfLocked(topicDir)
-	for settings.ProjectCount(h.app.s.Bindings) < settings.MaxProjects {
-		h.app.s.Bindings = append(h.app.s.Bindings, newBinding(t, ""))
-	}
-	h.app.mu.Unlock()
-
-	// First discuss in a new repo evicts the seated idle local project.
-	next1 := discussIn(t, h, map[string]any{"folder": repoDir(t)})
-	seatThread(t, h, next1.Project)
-	if hasBinding(h, seated.Project) || !hasBinding(h, next1.Project) {
-		t.Fatalf("seated=%v next1=%v", hasBinding(h, seated.Project), hasBinding(h, next1.Project))
-	}
-	// Make next1 busy so the next discuss must cascade-evict topicProj + topicChild.
-	h.app.discussWaiting(next1.Project, 1)
-	defer h.app.discussWaiting(next1.Project, -1)
-
-	next2 := discussIn(t, h, map[string]any{"folder": repoDir(t)})
-	if hasBinding(h, topicProj) || hasBinding(h, topicChild.Project) || !hasBinding(h, next2.Project) {
-		t.Fatalf("topicProj=%v topicChild=%v next2=%v", hasBinding(h, topicProj), hasBinding(h, topicChild.Project), hasBinding(h, next2.Project))
-	}
-}
-
-// When both MaxProjects and MaxLocalChats are full and every local chat is
-// protected, discuss in a new folder that needs a local chat returns 409
-// without evicting an idle local project.
-func TestDiscussDoesNotEvictProjectWhenChatCapProtected(t *testing.T) {
-	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	idle := discussIn(t, h, map[string]any{"folder": repoDir(t)})
-	seatThread(t, h, idle.Project)
-	dir := repoDir(t)
-
-	h.app.mu.Lock()
-	for settings.ProjectCount(h.app.s.Bindings) < settings.MaxProjects {
-		h.app.s.Bindings = append(h.app.s.Bindings, newBinding(t, ""))
-	}
-	for range settings.MaxLocalChats {
-		b := newBinding(t, "")
-		b.Scope = settings.ProjectScopeLocal
-		b.Chat = &settings.LocalChat{Temporary: true, UntilDone: true, Folder: dir, LastUsed: time.Now().UTC()}
-		h.app.s.Bindings = append(h.app.s.Bindings, b)
-	}
-	h.app.mu.Unlock()
-
-	code, raw := h.do(t, http.MethodPost, "/discuss", jsonOf(t, map[string]any{
-		"folder": dir, "provider": node.ProviderCodex, "body": "question", "topic": "new-topic",
-	}), nil)
-	if code != http.StatusConflict {
-		t.Fatalf("at full protected chat cap: %d %s, want 409", code, raw)
-	}
-	if !hasBinding(h, idle.Project) {
-		t.Fatal("idle local project was evicted even though chat cap could not be freed")
-	}
-}
-
-// When both MaxProjects and MaxLocalChats are full, a project whose only child
-// is the lone evictable chat cascade-evicts both and frees slots for the new
-// project and its chat.
-func TestDiscussEvictsProjectWithChildWhenBothCapsFull(t *testing.T) {
-	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	oldDir := repoDir(t)
-	oldChild := discussIn(t, h, map[string]any{"folder": oldDir, "topic": "old-topic"})
-	seatThread(t, h, oldChild.Project)
-
-	h.app.mu.Lock()
-	oldProj := h.app.localProjectOfLocked(oldDir)
-	for settings.ProjectCount(h.app.s.Bindings) < settings.MaxProjects {
-		h.app.s.Bindings = append(h.app.s.Bindings, newBinding(t, ""))
-	}
-	for len(h.app.s.Bindings)-settings.ProjectCount(h.app.s.Bindings) < settings.MaxLocalChats {
-		b := newBinding(t, "")
-		b.Scope = settings.ProjectScopeLocal
-		b.Chat = &settings.LocalChat{Temporary: true, UntilDone: true, Folder: oldDir, LastUsed: time.Now().UTC()}
-		h.app.s.Bindings = append(h.app.s.Bindings, b)
-	}
-	h.app.mu.Unlock()
-
-	added := discussIn(t, h, map[string]any{"folder": repoDir(t), "topic": "fresh-topic"})
-	if hasBinding(h, oldProj) || hasBinding(h, oldChild.Project) || !hasBinding(h, added.Project) {
-		t.Fatalf("oldProj=%v oldChild=%v added=%v", hasBinding(h, oldProj), hasBinding(h, oldChild.Project), hasBinding(h, added.Project))
-	}
-}
-
-// FinishRequested UntilDone chats stay protected while unread replies are fresh
-// (README contract), evict immediately once drained and read, and evict past
-// StaleUnreadTTL.
-func TestRetireIdleLocalChatFinishRequested(t *testing.T) {
-	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
-	dir := repoDir(t)
-	discussIn(t, h, map[string]any{"folder": dir})
-
-	finished := discussIn(t, h, map[string]any{"folder": dir, "until_done": true, "session_id": "ud-1"})
-	seatThread(t, h, finished.Project)
-	n := h.app.projects[finished.Project].n
-	reply, err := n.SendRequest(node.SendRequest{
-		ChatID: finished.Chat, ReplyTo: finished.ID, Body: "answer", Seat: finished.Seat, AuthorKind: node.AuthorAgent,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !localChatState(h.app.projects[finished.Project], nil).unread {
-		t.Fatal("reply in finished chat is not unread")
-	}
-	if code, raw := h.do(t, http.MethodPost, "/discuss/finish", jsonOf(t, map[string]string{"chat": finished.Chat}), nil); code != http.StatusOK {
-		t.Fatalf("finish: %d %s", code, raw)
-	}
-
-	evictAt := func(at time.Time) bool {
-		h.app.mu.Lock()
-		defer h.app.mu.Unlock()
-		return h.app.retireIdleLocalChatLocked(at)
-	}
-	// Fresh unread reply keeps the finished chat protected.
-	if evictAt(time.Now()) || !hasBinding(h, finished.Project) {
-		t.Fatal("FinishRequested chat with fresh unread reply was evicted")
-	}
-	// Once read, it evicts immediately at cap without waiting for the GC ticker.
-	if _, err := n.Ack(finished.Chat, node.AckRequest{IDs: []string{reply.ID}}); err != nil {
-		t.Fatal(err)
-	}
-	if !evictAt(time.Now()) || hasBinding(h, finished.Project) {
-		t.Fatal("drained and read FinishRequested chat was not evicted")
-	}
-
-	// Past StaleUnreadTTL, an unread FinishRequested chat evicts too.
-	stale := discussIn(t, h, map[string]any{"folder": dir, "until_done": true, "session_id": "ud-2"})
-	seatThread(t, h, stale.Project)
-	if _, err := h.app.projects[stale.Project].n.SendRequest(node.SendRequest{
-		ChatID: stale.Chat, ReplyTo: stale.ID, Body: "old answer", Seat: stale.Seat, AuthorKind: node.AuthorAgent,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !localChatState(h.app.projects[stale.Project], nil).unread {
-		t.Fatal("reply in stale chat is not unread")
-	}
-	if code, raw := h.do(t, http.MethodPost, "/discuss/finish", jsonOf(t, map[string]string{"chat": stale.Chat}), nil); code != http.StatusOK {
-		t.Fatalf("finish stale: %d %s", code, raw)
-	}
-	jumped := time.Now().Add(StaleUnreadTTL + time.Hour)
-	h.app.threads.Tick(jumped)
-	if evictAt(jumped) {
-		t.Fatal("evicted unread chat on a clock jump")
-	}
-	due := jumped.Add(StaleUnreadTTL)
-	ticks(h.app, jumped, due)
-	h.app.threads.Tick(due)
-	if !evictAt(due) || hasBinding(h, stale.Project) {
-		t.Fatal("FinishRequested chat past StaleUnreadTTL was not evicted")
+	if got := len(h.app.Settings().Bindings); got != before+4 || !hasBinding(h, idle.Project) || !hasBinding(h, idleChat.Project) {
+		t.Fatalf("%d bindings, want %d; idle project %v, idle chat %v", got, before+4, hasBinding(h, idle.Project), hasBinding(h, idleChat.Project))
 	}
 }
 
@@ -1289,8 +946,8 @@ func TestGCRemovesChildrenBeforeParentProject(t *testing.T) {
 	}
 }
 
-// A local project with a live registered session stays protected from both
-// cap eviction and GC even after its folder disappears from disk.
+// A local project with a live registered session stays protected from
+// the GC even after its folder disappears from disk.
 func TestGoneLocalProjectWithLiveSessionProtected(t *testing.T) {
 	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
 	goneDir := repoDir(t)
@@ -1303,31 +960,22 @@ func TestGoneLocalProjectWithLiveSessionProtected(t *testing.T) {
 	if err := os.RemoveAll(goneDir); err != nil {
 		t.Fatal(err)
 	}
-	h.app.mu.Lock()
-	evicted := h.app.retireIdleLocalProjectLocked(time.Now())
-	h.app.mu.Unlock()
-	if evicted || !hasBinding(h, proj.Project) || !hasBinding(h, child.Project) {
-		t.Fatalf("gone project with live session was evicted: evicted=%v proj=%v child=%v",
-			evicted, hasBinding(h, proj.Project), hasBinding(h, child.Project))
-	}
 	h.app.gcLocalChats(time.Now())
 	if !hasBinding(h, proj.Project) {
 		t.Fatal("gone project with live session was collected by GC")
 	}
 
-	// Once the session ends, both cap eviction and GC can reclaim the gone project.
+	// Once the session ends, the GC takes the gone project.
 	endSession(t, h, "gone-live-sess")
-	h.app.mu.Lock()
-	evicted = h.app.retireIdleLocalProjectLocked(time.Now())
-	h.app.mu.Unlock()
-	if !evicted || hasBinding(h, proj.Project) || hasBinding(h, child.Project) {
-		t.Fatalf("after session end: evicted=%v proj=%v child=%v",
-			evicted, hasBinding(h, proj.Project), hasBinding(h, child.Project))
+	h.app.gcLocalChats(time.Now())
+	if hasBinding(h, proj.Project) || hasBinding(h, child.Project) {
+		t.Fatalf("after session end: proj=%v child=%v",
+			hasBinding(h, proj.Project), hasBinding(h, child.Project))
 	}
 }
 
 // An in-flight POST /discuss holds its chosen binding via discussWaiters until
-// SendRequest finishes, so a concurrent eviction at MaxProjects cannot drop it.
+// SendRequest finishes, so a concurrent GC cannot drop it.
 func TestDiscussProtectsBindingDuringSend(t *testing.T) {
 	h := projectsHarness(t, "alice", "", func(a *App) { a.Launcher = &threadRunner{} })
 	dir := repoDir(t)
@@ -1350,12 +998,11 @@ func TestDiscussProtectsBindingDuringSend(t *testing.T) {
 		defer h.app.mu.Unlock()
 		return h.app.discussWaiters[first.Project] > 0
 	})
-	h.app.mu.Lock()
-	evicted := h.app.retireIdleLocalProjectLocked(time.Now())
-	h.app.mu.Unlock()
+	gcAt(h, time.Now().Add(LocalIdleTTL+time.Hour))
+	kept := hasBinding(h, first.Project)
 	dmu.Unlock()
-	if evicted || !hasBinding(h, first.Project) {
-		t.Fatalf("in-flight discuss binding was evicted: evicted=%v has=%v", evicted, hasBinding(h, first.Project))
+	if !kept {
+		t.Fatal("the binding of an in-flight discuss was removed")
 	}
 	if code := <-done; code != http.StatusOK {
 		t.Fatalf("in-flight discuss failed: %d", code)

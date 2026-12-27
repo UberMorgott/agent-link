@@ -26,7 +26,7 @@ var contractErrors = map[string]int{
 	"name": http.StatusBadRequest, "alias": http.StatusBadRequest, "dir": http.StatusBadRequest,
 	"dir_taken": http.StatusBadRequest, "invite": http.StatusBadRequest, "addr": http.StatusBadRequest,
 	"chat_participants": http.StatusBadRequest, "empty_body": http.StatusBadRequest, "bad_request": http.StatusBadRequest,
-	"too_many_projects": http.StatusConflict, "conflict_secret": http.StatusConflict, "legacy_exists": http.StatusConflict,
+	"conflict_secret": http.StatusConflict, "legacy_exists": http.StatusConflict,
 	"legacy_rename": http.StatusConflict, "project_busy": http.StatusConflict, "legacy_invite_unavailable": http.StatusConflict,
 	"chat_legacy": http.StatusConflict, "chat_closed": http.StatusConflict, "work_dir": http.StatusBadRequest,
 	"project_needs_folder": http.StatusConflict, "folder_not_in_project": http.StatusConflict, "seats_local_only": http.StatusConflict,

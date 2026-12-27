@@ -227,18 +227,6 @@ func (b ProjectBinding) WorkDir() string {
 	return b.Dir
 }
 
-// ProjectCount counts the bindings that are projects, not local chats
-// (MaxProjects).
-func ProjectCount(bs []ProjectBinding) int {
-	n := 0
-	for _, b := range bs {
-		if b.Chat == nil {
-			n++
-		}
-	}
-	return n
-}
-
 const (
 	ProjectScopeNetwork = "network"
 	ProjectScopeLocal   = "local"
@@ -309,24 +297,6 @@ const (
 // Version is the settings file format this build writes. Version 2 added
 // Bindings; a file without a version is version 1.
 const Version = 2
-
-// MaxProjects caps the bindings that are projects, MaxLocalChats those that
-// are local chats; MaxBindings is both (every binding runs one context).
-const (
-	MaxProjects   = 32
-	MaxLocalChats = 64
-	MaxBindings   = MaxProjects + MaxLocalChats
-)
-
-// CanAddBinding reports whether bs has room for one more binding: a local
-// chat when chat, else a project (a Problem too_many_projects when not).
-func CanAddBinding(bs []ProjectBinding, chat bool) error {
-	projects := ProjectCount(bs)
-	if (chat && len(bs)-projects >= MaxLocalChats) || (!chat && projects >= MaxProjects) {
-		return problem("too_many_projects")
-	}
-	return nil
-}
 
 // maxAlias caps a binding's Alias, in runes.
 const maxAlias = 64
@@ -838,9 +808,6 @@ func validProgramPath(path string, checkHost bool) bool {
 // validateBindings checks every binding and permits one local and one network
 // chat per folder (one folder may still hold another).
 func validateBindings(bs []ProjectBinding) error {
-	if n := ProjectCount(bs); n > MaxProjects || len(bs)-n > MaxLocalChats {
-		return problem("too_many_projects")
-	}
 	ids, dirs := map[string]bool{}, map[string]bool{}
 	for _, b := range bs {
 		switch {

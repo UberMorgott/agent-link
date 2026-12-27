@@ -41,7 +41,6 @@ type Hub struct {
 	sessMu      sync.Mutex
 	sessions    int // live sessions over all contexts
 	maxSessions int
-	maxContexts int // HubConfig.MaxContexts
 
 	mu      sync.Mutex
 	ctx     context.Context // set by Start
@@ -69,11 +68,7 @@ type HubConfig struct {
 	Discovery bool
 	// DiscoveryPort replaces BeaconPort; 0 keeps it.
 	DiscoveryPort int
-	// MaxContexts caps the project contexts (the legacy one aside); 0 for no
-	// cap. The app sets it to what its settings allow (settings.MaxBindings),
-	// so no binding it saves is left without a context.
-	MaxContexts int
-	Log         *slog.Logger
+	Log           *slog.Logger
 }
 
 // Hub limits.
@@ -91,7 +86,6 @@ const (
 var (
 	ErrHubNotRunning    = errors.New("hub is not running")
 	ErrContextExists    = errors.New("context already runs on the hub")
-	ErrTooManyProjects  = errors.New("too many projects")
 	errUnknownProjectID = errors.New("hello for a project this hub does not run")
 )
 
@@ -114,7 +108,6 @@ func NewHub(ln net.Listener, cfg HubConfig) *Hub {
 		beacons: beaconSocket{port: port, group: net.ParseIP(BeaconGroup).To4(), every: BeaconEvery,
 			ifaces: beaconInterfaces, log: log},
 		maxSessions: maxHubSessions,
-		maxContexts: cfg.MaxContexts,
 		nodes:       map[string]*hubEntry{},
 	}
 }
@@ -156,18 +149,6 @@ func (h *Hub) Add(n *Node) error {
 	if h.nodes[pid] != nil {
 		h.mu.Unlock()
 		return fmt.Errorf("%w: %q", ErrContextExists, pid)
-	}
-	if pid != "" && h.maxContexts > 0 {
-		count := 0
-		for p, e := range h.nodes {
-			if p != "" && !e.stopping { // a context that stops frees its slot
-				count++
-			}
-		}
-		if count >= h.maxContexts {
-			h.mu.Unlock()
-			return ErrTooManyProjects
-		}
 	}
 	n.hub = h
 	ctx, cancel := context.WithCancel(h.ctx)

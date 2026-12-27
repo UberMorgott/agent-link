@@ -3,11 +3,9 @@ package app
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -279,7 +277,7 @@ func TestProjectsAPI(t *testing.T) {
 }
 
 // A busy worker refuses a folder change and a leave; the legacy network with
-// a long secret has no invite; the 33rd project is refused.
+// a long secret has no invite.
 func TestProjectsAPIRefusals(t *testing.T) {
 	on := true
 	h := projectsHarness(t, "alice", "", func(a *App) { a.s.HandlerCommand = []string{"agentlink-test-no-such-agent"} })
@@ -308,28 +306,6 @@ func TestProjectsAPIRefusals(t *testing.T) {
 
 	long := newHarness(t, func(a *App) { a.s.Code, a.s.Secret = "", strings.Repeat("s", 32) })
 	long.wantError(t, http.MethodPost, "projects/legacy/invite", nil, http.StatusConflict, "legacy_invite_unavailable")
-
-	full := newHarness(t, func(a *App) {
-		a.s.Code = ""
-		for range settings.MaxProjects {
-			a.s.Bindings = append(a.s.Bindings, newBinding(t, ""))
-		}
-	})
-	full.wantError(t, http.MethodPost, "projects", map[string]any{"name": "x"}, http.StatusConflict, "too_many_projects")
-	id2, _ := config.NewProjectID()
-	secret, _ := config.NewProjectSecret()
-	full.wantError(t, http.MethodPost, "projects/join", map[string]any{"invite": config.FormatInvite(id2, config.ProjectEpoch, secret)},
-		http.StatusConflict, "too_many_projects")
-	// The text names both caps, which kinds count where, and what to do (#43).
-	text := uiStrings["error.too_many_projects"]
-	for _, want := range []string{"проектов (сетевых и локальных) не больше " + strconv.Itoa(settings.MaxProjects),
-		"временных и локальных чатов — не больше " + strconv.Itoa(settings.MaxLocalChats), "считаются отдельно",
-		fmt.Sprintf("%d из %d или %d из %d", settings.MaxProjects, settings.MaxProjects, settings.MaxLocalChats, settings.MaxLocalChats),
-		"Выйдите из ненужного проекта или закройте ненужный чат"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("too_many_projects text lacks %q: %s", want, text)
-		}
-	}
 }
 
 // Two apps on loopback through the web API: create, invite, join with the

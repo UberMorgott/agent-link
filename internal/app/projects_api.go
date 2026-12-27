@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/UberMorgott/agent-link/internal/config"
 	"github.com/UberMorgott/agent-link/internal/node"
@@ -302,8 +301,6 @@ func (a *App) failure(what string, err error) (status int, code string) {
 func errorCode(err error) (status int, code string) {
 	var p *settings.Problem
 	switch {
-	case errors.As(err, &p) && p.Key == "too_many_projects":
-		return http.StatusConflict, p.Key
 	case errors.As(err, &p):
 		return http.StatusBadRequest, p.Key
 	case errors.Is(err, worker.ErrBusy):
@@ -460,11 +457,6 @@ func (a *App) createProject(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	err = a.checkDirLocked("", dir, settings.ProjectScopeNetwork)
 	if err == nil {
-		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && a.retireIdleLocalProjectLocked(time.Now()) {
-			err = nil
-		}
-	}
-	if err == nil {
 		b := settings.ProjectBinding{ID: pid, Epoch: config.ProjectEpoch, Secret: secret, Alias: alias, Dir: filepathClean(dir)}
 		err = a.addProjectLocked(r.Context(), b, name)
 	}
@@ -536,9 +528,6 @@ func (a *App) joinByInvite(w http.ResponseWriter, r *http.Request, inv config.In
 		return
 	case i >= 0:
 	default:
-		if err = settings.CanAddBinding(a.s.Bindings, false); err != nil && !a.retireIdleLocalProjectLocked(time.Now()) {
-			break
-		}
 		b := settings.ProjectBinding{ID: inv.ProjectID, Epoch: inv.Epoch, Secret: inv.Secret}
 		if addr != "" {
 			b.Peers = []string{addr}
