@@ -36,7 +36,7 @@ func TestDiscussUntilDone(t *testing.T) {
 	body := map[string]any{"folder": dir, "session_id": "owner", "source": node.ProviderClaude, "provider": node.ProviderCodex, "body": "question"}
 	code, raw := h.do(t, http.MethodPost, "/discuss/until-done", jsonOf(t, body), nil)
 	var first localChatResult
-	if code != http.StatusOK || json.Unmarshal([]byte(raw), &first) != nil || first.Chat == project.Chat || !first.ExpiresAt.IsZero() {
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &first) != nil || first.Chat == project.Chat || time.Until(first.ExpiresAt) < LocalIdleTTL-time.Minute {
 		t.Fatalf("start explicit discussion: %d %s", code, raw)
 	}
 	thread := seatThread(t, h, first.Project)

@@ -136,7 +136,7 @@ func TestJoinedAskReadAfterFailures(t *testing.T) {
 	if !a.SeatAsk(s.ID, m.ID, now).Stuck || a.SeatAsk(s.ID, next.ID, now).Stuck {
 		t.Fatal("the failure must belong to the first pending ask only")
 	}
-	if got, err := a.Deliver(s.SessionID, []string{m.ID, next.ID}); err != nil || len(got) != 2 {
+	if got, err := a.Deliver(s.SessionID, []string{m.ID, next.ID}, nil); err != nil || len(got) != 2 {
 		t.Fatalf("fetch: %v %v", got, err)
 	}
 	if st := a.SeatAsk(s.ID, m.ID, now); st.Stuck {
@@ -164,7 +164,7 @@ func TestManagedAskReadAfterFailure(t *testing.T) {
 	if _, err := a.RegisterSession(SessionRequest{SessionID: "managed", Provider: ProviderCodex, Folder: dir}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := a.Deliver("managed", []string{m.ID}); err != nil || len(got) != 1 {
+	if got, err := a.Deliver("managed", []string{m.ID}, nil); err != nil || len(got) != 1 {
 		t.Fatal("ask not acknowledged")
 	}
 	if st := a.SeatAsk(s.ID, m.ID, now); st != (SeatAskState{}) {

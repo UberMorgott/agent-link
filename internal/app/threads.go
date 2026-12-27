@@ -53,14 +53,16 @@ type threadDeleter interface {
 	DeleteSession(ctx context.Context, id string, still func() bool) (bool, error)
 }
 
-// threadSweepLoop sweeps the seats' threads threadSweepDelay after start and
-// every threadSweepEvery, until ctx ends.
+// threadSweepLoop sweeps the seats' threads, and then the data of left projects
+// (sweepLeft), threadSweepDelay after start and every threadSweepEvery, until
+// ctx ends.
 func (a *App) threadSweepLoop(ctx context.Context) {
 	if _, ok := a.Launcher.(orphanArchiver); !ok {
 		return
 	}
 	t := time.NewTimer(threadSweepDelay)
 	defer t.Stop()
+	var kept leftSweep
 	for {
 		select {
 		case <-ctx.Done():
@@ -69,6 +71,7 @@ func (a *App) threadSweepLoop(ctx context.Context) {
 		}
 		a.sweepSeatThreads(ctx, time.Now())
 		a.deleteDeadThreads(ctx, time.Now)
+		kept = a.logLeft(a.sweepLeft(ctx, time.Now), kept)
 		t.Reset(threadSweepEvery)
 	}
 }
@@ -117,10 +120,11 @@ func (a *App) deleteDeadThreads(ctx context.Context, now func() time.Time) []str
 	if !ok {
 		return nil
 	}
-	start := now().Round(0) // the clock's own time shows its jumps
-	if !a.threads.Tick(start) {
+	sample := now()
+	if !a.threads.Tick(sample) {
 		return nil
 	}
+	start := sample.Round(0)
 	threads, err := a.threads.Threads()
 	if err != nil {
 		return nil // sweepSeatThreads said so

@@ -712,7 +712,7 @@ func TestQueueLostResponseKeepsPointer(t *testing.T) {
 		t.Fatalf("unproven pointer: %+v, %d calls", v, q.w.count())
 	}
 	waitAttempts(t, q.b, m, AttemptWakeRequested, AttemptNeedsHuman)
-	if got, err := q.a.Deliver("s-q", []string{m.ID}); err != nil || len(got) != 1 {
+	if got, err := q.a.Deliver("s-q", []string{m.ID}, nil); err != nil || len(got) != 1 {
 		t.Fatalf("next fetch: %v %v", got, err)
 	}
 }

@@ -104,7 +104,7 @@ type (
 		Topic   string `json:"topic,omitempty" jsonschema:"named chat: this session's own thread of that name (with shared: the project's persistent chat of that name)"`
 		// Temporary starts a new chat; later calls pass its id as chat.
 		Temporary bool `json:"temporary,omitempty" jsonschema:"start a new temporary chat, removed when this session ends; pass its id as chat afterwards"`
-		UntilDone bool `json:"until_done,omitempty" jsonschema:"start a private task discussion that survives idle time and restarts; reuse chat for follow-ups and call finish_discussion when the entire task is done"`
+		UntilDone bool `json:"until_done,omitempty" jsonschema:"start a private task discussion that survives restarts and up to 7 days without use; reuse chat for follow-ups and call finish_discussion when the entire task is done"`
 		// Shared asks in the project's shared chat instead of the session's own.
 		Shared bool `json:"shared,omitempty" jsonschema:"ask in the folder's shared project chat (or the topic's shared chat) instead of this session's own chat"`
 		// Full answers with the whole result instead of the compact one.

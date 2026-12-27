@@ -213,8 +213,8 @@ func (a *App) discuss(w http.ResponseWriter, r *http.Request) {
 	}
 	a.changed(pid)
 	view := localChatViewOf(lc)
-	if lc != nil && lc.Temporary && !lc.UntilDone {
-		view.ExpiresAt = time.Now().UTC().Add(TempChatIdle) // counted from this message
+	if lc != nil {
+		view.ExpiresAt = time.Now().UTC().Add(localChatTTL(lc)) // counted from this message
 	}
 	writeJSON(w, struct {
 		Project string `json:"project"`

@@ -18,6 +18,7 @@ import (
 )
 
 type harness struct {
+	ticked    time.Time // the last look at the clock of gcAt
 	app       *App
 	srv       *httptest.Server
 	path      string

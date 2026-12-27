@@ -85,6 +85,8 @@ type Seat struct {
 	// Joined: an open session of a person that joined the chat itself
 	// (JoinSeat): the node never runs, resumes or archives it.
 	Joined bool `json:"joined,omitempty"`
+	// JoinedAt is when it joined last; joining again counts as use.
+	JoinedAt time.Time `json:"joined_at,omitzero"`
 	// Pending are the messages for it not yet acknowledged, oldest first; an ask
 	// its turn gave no reply to goes to the end (endTurn).
 	Pending []SeatPending `json:"pending,omitempty"`
