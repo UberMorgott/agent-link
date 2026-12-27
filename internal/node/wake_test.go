@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/UberMorgott/agent-link/internal/codexqueue"
 )
 
 // fakeWaker records the wakes a node queues.
@@ -650,5 +652,67 @@ func TestPresenceQueueSession(t *testing.T) {
 	}
 	if p := a.presenceFor(nil); p[0].Session != WakeRewake {
 		t.Fatalf("presence %+v", p)
+	}
+}
+
+// A queue wake that fails is tried again while the session stays idle, after
+// the lease's backoff, until maxLeaseAttempts; one that works ends it.
+func TestWakeIdleRetriesFailedQueueWake(t *testing.T) {
+	for _, tries := range []int{maxLeaseAttempts, 4} { // failures before codex works again
+		w := &fakeWaker{ready: true, err: errors.New("boom")}
+		a, b := wakePair(t, w)
+		if _, err := a.RegisterSession(SessionRequest{SessionID: "s-q", Provider: "codex", Folder: t.TempDir(), Wake: WakeQueue, Idle: true, CodexHome: t.TempDir()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.SendRequest(SendRequest{To: "a", Body: "wake up", AuthorKind: AuthorAgent}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "a has the request", func() bool { p, _ := a.Unread("", "", 10); return p.Total == 1 })
+		wake := func() {
+			a.syncQueueWake()
+			a.wakeIdle(context.Background())
+		}
+		for i := 1; i <= tries; i++ {
+			wake()
+			wake() // in the backoff: nothing
+			if w.count() != i {
+				t.Fatalf("after failure %d: %d wakes", i, w.count())
+			}
+			a.leases.mu.Lock()
+			for _, l := range a.leases.m {
+				l.NextAt = time.Now()
+			}
+			a.leases.mu.Unlock()
+		}
+		w.mu.Lock()
+		w.err = nil
+		w.mu.Unlock()
+		wake()
+		want := min(tries+1, maxLeaseAttempts)
+		if woken := a.Sessions()[0].Woken; w.count() != want || woken != (tries < maxLeaseAttempts) {
+			t.Fatalf("%d failures: %d wakes, want %d, woken %v", tries, w.count(), want, woken)
+		}
+	}
+}
+
+func TestQueueLostResponseKeepsPointer(t *testing.T) {
+	q := newStaleQueue(t)
+	m := q.send("may be queued")
+	q.w.mu.Lock()
+	q.w.err = codexqueue.ErrUnconfirmed
+	q.w.mu.Unlock()
+	q.pass()
+	token := wakeTokenOf(q.lastWake())
+	q.age(inboxWakeGrace + time.Second)
+	if q.w.count() != 1 || !q.covers(token, m) {
+		t.Fatalf("lost the original pointer, %d calls", q.w.count())
+	}
+	q.age(queuedOwnerMax + time.Second)
+	if v := leaseViewOf(t, q.a, m.ID); v.State != LeaseFailed || v.Reason != "queued_stale" || q.w.count() != 1 {
+		t.Fatalf("unproven pointer: %+v, %d calls", v, q.w.count())
+	}
+	waitAttempts(t, q.b, m, AttemptWakeRequested, AttemptNeedsHuman)
+	if got, err := q.a.Deliver("s-q", []string{m.ID}); err != nil || len(got) != 1 {
+		t.Fatalf("next fetch: %v %v", got, err)
 	}
 }

@@ -34,11 +34,25 @@ const MaxMessage = 12000
 const (
 	// recheck: how long a lookup (found or not) is trusted.
 	recheck = 10 * time.Minute
-	// downFor: after a failed wake no session is woken this way for this long.
-	downFor = 10 * time.Minute
-	// runTimeout bounds one codex run.
+	// runTimeout bounds the codex runs of one wake.
 	runTimeout = 30 * time.Second
 )
+
+// downFor: after the nth failed wake in a row no session is woken this way for
+// this long (the last one for every further failure).
+var downFor = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute, 10 * time.Minute}
+
+// daemonMissed is in the error `codex queue` ends with, before it queues
+// anything, when it did not connect to the running local app-server daemon but
+// then found it. Codex blames configuration overrides, but it needs none: its
+// first look at the daemon's socket gives up after 50 ms (codex-rs/tui/src/lib.rs,
+// AUTO_CONNECT_DAEMON_CONNECT_TIMEOUT, 0.180.0), and a failed connection falls
+// back to the embedded server too.
+const daemonMissed = "Error: cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote"
+
+// ErrUnconfirmed means the CLI ran and may have submitted the message.
+// The caller must keep observing that wake instead of sending another.
+var ErrUnconfirmed = errors.New("queue outcome unknown")
 
 // Queue finds the codex binary and queues messages with it. The zero value is
 // not usable: use New.
@@ -52,6 +66,7 @@ type Queue struct {
 	version string    // its version
 	checked time.Time // when the lookup ran
 	down    time.Time // after a failed wake: not Ready until then
+	fails   int       // failed wakes in a row
 }
 
 // New returns a Queue that looks for codex on PATH and where the Codex CLI
@@ -133,25 +148,73 @@ func (q *Queue) WakeImages(ctx context.Context, home, thread, text string, image
 		}
 		args = append(args, "--image", img)
 	}
+	msg, err := run(ctx, exe, home, args)
+	if err != nil && !errors.Is(err, ErrUnconfirmed) && daemonRefused(msg) {
+		// Nothing was queued: name the daemon of this home, no look for it.
+		msg, err = run(ctx, exe, home, append(args, "--remote", "unix://"))
+	}
+	if errors.Is(err, ErrUnconfirmed) {
+		return fmt.Errorf("codex queue: %w", err)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err != nil {
+		q.down = q.now().Add(downFor[min(q.fails, len(downFor)-1)])
+		q.fails++
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return fmt.Errorf("codex queue: %w: %s", err, msg)
+	}
+	q.fails = 0
+	return nil
+}
+
+// Startup warnings can precede the refusal. A second error makes retry unsafe.
+func daemonRefused(msg string) bool {
+	found := false
+	for line := range strings.Lines(msg) {
+		line = strings.TrimSpace(line)
+		if line == daemonMissed {
+			found = true
+		} else if strings.HasPrefix(strings.ToLower(line), "error:") {
+			return false
+		}
+	}
+	return found
+}
+
+func responseLost(msg string) bool {
+	msg = strings.ToLower(msg)
+	if i := strings.LastIndex(msg, "\nerror:"); i >= 0 {
+		msg = msg[i+1:]
+	}
+	for _, s := range []string{"response lost", "lost response", "broken pipe", "connection reset", "unexpected eof", "end of file", "timed out waiting for response"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return msg == "eof" || strings.HasSuffix(msg, ": eof")
+}
+
+// run returns stderr only. A failed start or the daemon refusal is known
+// to precede submission. A timeout or lost response can follow it.
+func run(ctx context.Context, exe, home string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // G204: the codex binary found by Check; the thread id is a registered session id, images are absolute paths
 	cmd.Env = os.Environ()
 	if home != "" {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
 	}
 	hide(cmd)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		q.mu.Lock()
-		q.down = q.now().Add(downFor)
-		q.mu.Unlock()
-		msg := strings.TrimSpace(out.String())
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return fmt.Errorf("codex queue: %w: %s", err, msg)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	msg := strings.TrimSpace(stderr.String())
+	if err != nil && cmd.Process != nil && (ctx.Err() != nil || cmd.ProcessState == nil ||
+		!cmd.ProcessState.Exited() || runtime.GOOS == "windows" && int64(cmd.ProcessState.ExitCode()) >= 0x80000000 || responseLost(msg)) {
+		err = fmt.Errorf("%w: %w", ErrUnconfirmed, err)
 	}
-	return nil
+	return msg, err
 }
 
 // versionOf runs `exe --version` ("codex-cli 0.155.1") and returns the version.

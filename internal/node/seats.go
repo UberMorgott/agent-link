@@ -1048,6 +1048,10 @@ func (n *Node) SeatAsk(seat, id string, deadline time.Time) SeatAskState {
 	if s == nil || st.run[s.ID] != nil || s.RetryAt.IsZero() && !failed && !s.needsHuman() {
 		return SeatAskState{}
 	}
+	// A later hook can read a failed ask while the lease stays failed.
+	if !slices.ContainsFunc(s.Pending, func(p SeatPending) bool { return p.ID == id }) {
+		return SeatAskState{}
+	}
 	out := SeatAskState{Error: st.errs[s.ID]}
 	if s.Joined {
 		out.Error = "the open session never took the message"
