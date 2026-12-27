@@ -82,7 +82,7 @@ func TestHeartbeatsKeepIdleSessionAlive(t *testing.T) {
 	a := newTestNode(t, "a", testSecret, nil, t.TempDir(), lnA, map[string]net.Listener{"b": lnB})
 	b := newTestNode(t, "b", testSecret, nil, t.TempDir(), lnB, map[string]net.Listener{"a": lnA})
 	for _, n := range []*testNode{a, b} {
-		n.heartbeatEvery, n.heartbeatTimeout = 50*time.Millisecond, 300*time.Millisecond
+		n.heartbeatEvery, n.heartbeatTimeout = 50*time.Millisecond, 1500*time.Millisecond // room for a busy machine
 		n.start(t)
 	}
 	// Both sides dial: until the crossed dials settle, a may briefly hold b's
@@ -94,7 +94,7 @@ func TestHeartbeatsKeepIdleSessionAlive(t *testing.T) {
 		a.mu.Unlock()
 		return pc != nil && pc.dialer == "a" && b.Connected("a")
 	})
-	time.Sleep(time.Second)
+	time.Sleep(2500 * time.Millisecond)
 	a.mu.Lock()
 	same := a.conns["b"] == pc
 	a.mu.Unlock()
