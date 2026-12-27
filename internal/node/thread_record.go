@@ -221,7 +221,7 @@ func (r *ThreadRecord) clockOK(now time.Time, sweeping bool) bool {
 	if gap < 0 || gap > maxSweepGap {
 		return false
 	}
-	if now == now.Round(0) || r.sample == r.sample.Round(0) {
+	if now == now.Round(0) || r.sample == r.sample.Round(0) { //nolint:staticcheck // QF1009: == sees the missing monotonic reading, Equal does not
 		return sweeping || gap < time.Hour
 	}
 	return (gap - now.Sub(r.sample)).Abs() < time.Minute

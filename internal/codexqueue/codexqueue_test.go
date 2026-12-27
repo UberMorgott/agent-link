@@ -225,7 +225,7 @@ func TestQueueLostResponseDoesNotResubmit(t *testing.T) {
 	if !errors.Is(err, ErrUnconfirmed) || !q.Ready() {
 		t.Fatalf("lost response: %v", err)
 	}
-	got, err := os.ReadFile(out)
+	got, err := os.ReadFile(out) //nolint:gosec // G304: the test's own output file
 	if err != nil || strings.Contains(string(got), "--remote") {
 		t.Fatalf("unexpected submission %q: %v", got, err)
 	}
